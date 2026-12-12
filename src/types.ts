@@ -1,4 +1,5 @@
 export type RoomStatus = 'vacant' | 'occupied' | 'expiring' | 'maintenance';
+export type RoomPaymentStatus = 'paid' | 'upcoming' | 'debt';
 export type ExpenseCategory = 'electricity_water' | 'maintenance' | 'internet_cleaning' | 'management' | 'other';
 export type ResidenceStatus = 'unregistered' | 'registered' | 'expiring';
 export type AssetScope = 'building' | 'room';
@@ -6,6 +7,15 @@ export type AssetCondition = 'good' | 'maintenance' | 'broken';
 
 export type NavTab = 'overview' | 'buildings' | 'rooms' | 'residence' | 'assets';
 export type WaterMode = 'meter' | 'per_person';
+
+export interface RoomMember {
+  id: string;
+  fullName: string;
+  phone: string;
+  vehicleType: string;
+  licensePlate: string;
+  isRepresentative?: boolean;
+}
 
 export interface BuildingLeaseFile {
   id: string;
@@ -60,12 +70,16 @@ export interface Room {
   floor: number;
   area: number;
   occupants: number;
+  vehicleCount: number;
   rentPrice: number;
   status: RoomStatus;
   tenantName: string;
   tenantPhone: string;
+  contractStart: string;
   contractEnd: string;
   residenceExpiry: string;
+  paymentStatus: RoomPaymentStatus;
+  members: RoomMember[];
   imageUrl: string;
   description: string;
   elecOld: number;
@@ -134,6 +148,8 @@ export const LIMITS = {
   OP_NOTE_MAX: 1500,
   FLOORPLAN_NOTE_MAX: 1500,
   HOUSE_RULES_MAX: 4000,
+  PLATE_MAX: 32,
+  VEHICLE_TYPE_MAX: 48,
 } as const;
 
 export const ROOM_STATUS_META: Record<
@@ -176,6 +192,43 @@ export const ROOM_STATUS_META: Record<
   },
 };
 
+export const ROOM_PAYMENT_META: Record<
+  RoomPaymentStatus,
+  {
+    label: string;
+    shortLabel: string;
+    next: RoomPaymentStatus;
+    btnClass: string;
+    activeClass: string;
+    dotClass: string;
+  }
+> = {
+  upcoming: {
+    label: 'Sắp tới kỳ thu',
+    shortLabel: 'Sắp tới kỳ thu',
+    next: 'paid',
+    btnClass: 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300',
+    activeClass: 'bg-amber-500 text-white border-amber-600',
+    dotClass: 'bg-amber-500',
+  },
+  paid: {
+    label: 'Đã thu',
+    shortLabel: 'Đã thu',
+    next: 'debt',
+    btnClass: 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300',
+    activeClass: 'bg-emerald-600 text-white border-emerald-700',
+    dotClass: 'bg-emerald-600',
+  },
+  debt: {
+    label: 'Nợ / Chưa thu',
+    shortLabel: 'Nợ / Chưa thu',
+    next: 'upcoming',
+    btnClass: 'bg-rose-50 hover:bg-rose-100 text-rose-800 border-rose-300',
+    activeClass: 'bg-rose-600 text-white border-rose-700',
+    dotClass: 'bg-rose-600',
+  },
+};
+
 export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
   electricity_water: 'Điện / Nước tổng',
   maintenance: 'Sửa chữa / Bảo trì',
@@ -213,7 +266,7 @@ export function calculateRoomMonthlyTotal(room: Room, building?: Building): {
   const waterMode: WaterMode = building?.waterMode ?? 'meter';
   const waterPrice = building?.defaultWaterPrice ?? 22000;
   const waterPerPersonPrice = building?.waterPerPersonPrice ?? 100000;
-  const occupants = Math.max(1, Number(room.occupants) || 1);
+  const occupants = getEffectiveOccupants(room);
 
   const elecUsed = Math.max(0, (room.elecNew || 0) - (room.elecOld || 0));
   const waterUsed = Math.max(0, (room.waterNew || 0) - (room.waterOld || 0));
@@ -355,3 +408,100 @@ export function getResidenceWarning(room: Room): ResidenceWarning | null {
   };
 }
 
+export function countRoomVehicles(members: RoomMember[]): number {
+  return members.filter(
+    (m) =>
+      Boolean(m.licensePlate?.trim()) ||
+      (Boolean(m.vehicleType?.trim()) && m.vehicleType.trim() !== 'Không có xe')
+  ).length;
+}
+
+export function getEffectiveOccupants(room: Room): number {
+  if (Array.isArray(room.members) && room.members.length > 0) {
+    return room.members.length;
+  }
+  if (room.status === 'vacant' || room.status === 'maintenance') {
+    return 0;
+  }
+  return Math.max(1, Number(room.occupants) || 1);
+}
+
+export function getEffectiveVehicleCount(room: Room): number {
+  if (Array.isArray(room.members) && room.members.length > 0) {
+    return countRoomVehicles(room.members);
+  }
+  if (room.status === 'vacant' || room.status === 'maintenance') {
+    return 0;
+  }
+  return Math.max(0, Number(room.vehicleCount) || 0);
+}
+
+export function getRoomPaymentStatus(room: Room): RoomPaymentStatus {
+  if (room.paymentStatus === 'paid' || room.paymentStatus === 'upcoming' || room.paymentStatus === 'debt') {
+    if (room.isPaidThisMonth && room.paymentStatus !== 'paid') return 'paid';
+    if (!room.isPaidThisMonth && room.paymentStatus === 'paid') return 'upcoming';
+    return room.paymentStatus;
+  }
+  return room.isPaidThisMonth ? 'paid' : 'upcoming';
+}
+
+export interface ContractExpiryInfo {
+  daysLeft: number | null;
+  label: string;
+  shortLabel: string;
+  isWarning: boolean;
+  isOverdue: boolean;
+}
+
+export function getContractExpiryInfo(room: Room): ContractExpiryInfo | null {
+  if ((room.status === 'vacant' || room.status === 'maintenance') && !room.contractEnd) {
+    return null;
+  }
+  if (!room.contractEnd) {
+    return {
+      daysLeft: null,
+      label: 'Chưa có ngày hết hạn HĐ',
+      shortLabel: 'Chưa có HĐ',
+      isWarning: false,
+      isOverdue: false,
+    };
+  }
+  const daysLeft = getDaysUntil(room.contractEnd);
+  if (daysLeft === null) return null;
+
+  if (daysLeft < 0) {
+    const overdue = Math.abs(daysLeft);
+    return {
+      daysLeft,
+      label: `Quá hạn HĐ ${overdue} ngày`,
+      shortLabel: `Quá hạn ${overdue} ngày`,
+      isWarning: true,
+      isOverdue: true,
+    };
+  }
+  if (daysLeft === 0) {
+    return {
+      daysLeft: 0,
+      label: 'Hết hạn HĐ hôm nay',
+      shortLabel: 'Hết hạn hôm nay',
+      isWarning: true,
+      isOverdue: true,
+    };
+  }
+  if (daysLeft <= 30) {
+    return {
+      daysLeft,
+      label: `Sắp hết hạn HĐ (còn ${daysLeft} ngày)`,
+      shortLabel: `Còn ${daysLeft} ngày`,
+      isWarning: true,
+      isOverdue: false,
+    };
+  }
+  return {
+    daysLeft,
+    label: `Còn ${daysLeft} ngày`,
+    shortLabel: `Còn ${daysLeft} ngày`,
+    isWarning: false,
+    isOverdue: false,
+  };
+}

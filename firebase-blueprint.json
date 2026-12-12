@@ -190,6 +190,9 @@
         "occupants": {
           "type": "number"
         },
+        "vehicleCount": {
+          "type": "number"
+        },
         "rentPrice": {
           "type": "number"
         },
@@ -205,6 +208,10 @@
           "type": "string",
           "maxLength": 24
         },
+        "contractStart": {
+          "type": "string",
+          "maxLength": 24
+        },
         "contractEnd": {
           "type": "string",
           "maxLength": 24
@@ -212,6 +219,14 @@
         "residenceExpiry": {
           "type": "string",
           "maxLength": 24
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["paid", "upcoming", "debt"]
+        },
+        "members": {
+          "type": "array",
+          "items": { "type": "object" }
         },
         "imageUrl": {
           "type": "string",

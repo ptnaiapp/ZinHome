@@ -87,8 +87,9 @@ service cloud.firestore {
           'isPaidThisMonth', 'paidAmount', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'buildingId', 'code', 'floor', 'area', 'occupants', 'rentPrice', 'status',
-          'tenantName', 'tenantPhone', 'contractEnd', 'residenceExpiry', 'imageUrl', 'description',
+          'id', 'ownerId', 'buildingId', 'code', 'floor', 'area', 'occupants', 'vehicleCount',
+          'rentPrice', 'status', 'tenantName', 'tenantPhone', 'contractStart', 'contractEnd',
+          'residenceExpiry', 'paymentStatus', 'members', 'imageUrl', 'description',
           'elecOld', 'elecNew', 'waterOld', 'waterNew', 'serviceFee', 'parkingFee',
           'isPaidThisMonth', 'paidAmount', 'createdAt', 'updatedAt'
         ])
@@ -98,13 +99,17 @@ service cloud.firestore {
         && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
         && data.floor is number && data.floor >= 0 && data.floor <= 100
         && data.area is number && data.area >= 1 && data.area <= 1000
-        && (!('occupants' in data) || (data.occupants is number && data.occupants >= 1 && data.occupants <= 20))
+        && (!('occupants' in data) || (data.occupants is number && data.occupants >= 0 && data.occupants <= 20))
+        && (!('vehicleCount' in data) || (data.vehicleCount is number && data.vehicleCount >= 0 && data.vehicleCount <= 20))
         && data.rentPrice is number && data.rentPrice >= 0 && data.rentPrice <= 500000000
         && data.status in ['vacant', 'occupied', 'expiring', 'maintenance']
         && data.tenantName is string && data.tenantName.size() <= 120
         && data.tenantPhone is string && data.tenantPhone.size() <= 24
+        && (!('contractStart' in data) || (data.contractStart is string && data.contractStart.size() <= 24))
         && data.contractEnd is string && data.contractEnd.size() <= 24
         && (!('residenceExpiry' in data) || (data.residenceExpiry is string && data.residenceExpiry.size() <= 24))
+        && (!('paymentStatus' in data) || data.paymentStatus in ['paid', 'upcoming', 'debt'])
+        && (!('members' in data) || (data.members is list && data.members.size() <= 20 && (data.members.size() == 0 || data.members[0] is map)))
         && data.imageUrl is string && data.imageUrl.size() <= 300
         && data.description is string && data.description.size() <= 600
         && data.elecOld is number && data.elecOld >= 0 && data.elecOld <= 1000000
@@ -249,18 +254,23 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'code', 'floor', 'area', 'occupants', 'rentPrice', 'status',
-              'tenantName', 'tenantPhone', 'contractEnd', 'residenceExpiry', 'imageUrl', 'description', 'updatedAt'
+              'code', 'floor', 'area', 'occupants', 'vehicleCount', 'rentPrice', 'status',
+              'tenantName', 'tenantPhone', 'contractStart', 'contractEnd', 'residenceExpiry',
+              'paymentStatus', 'isPaidThisMonth', 'paidAmount', 'parkingFee', 'members',
+              'imageUrl', 'description', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
+              'paymentStatus', 'isPaidThisMonth', 'paidAmount', 'updatedAt'
+            ])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
               'residenceExpiry', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
-              'occupants', 'elecOld', 'elecNew', 'waterOld', 'waterNew', 'serviceFee',
-              'parkingFee', 'isPaidThisMonth', 'paidAmount', 'updatedAt'
+              'occupants', 'vehicleCount', 'elecOld', 'elecNew', 'waterOld', 'waterNew', 'serviceFee',
+              'parkingFee', 'paymentStatus', 'isPaidThisMonth', 'paidAmount', 'updatedAt'
             ])
           );
         allow delete: if isValidId(userId) && isValidId(roomId) && isVerifiedOwner(userId);

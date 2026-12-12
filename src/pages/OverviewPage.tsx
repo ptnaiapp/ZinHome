@@ -30,6 +30,7 @@ import {
   calculateRoomMonthlyTotal,
   createSafeId,
   formatVND,
+  getEffectiveOccupants,
 } from '../types';
 
 interface OverviewPageProps {
@@ -246,7 +247,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
     setBElecNew(String(rm.elecNew));
     setBWaterOld(String(rm.waterOld));
     setBWaterNew(String(rm.waterNew));
-    setBOccupants(String(rm.occupants || 1));
+    setBOccupants(String(getEffectiveOccupants(rm)));
     setBServiceFee(String(rm.serviceFee));
     setBParkingFee(String(rm.parkingFee));
     setCopiedModalInvoice(false);
@@ -277,6 +278,17 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
     [selectedBillingRoom, buildingMap]
   );
 
+  const resolvedModalOccupants = useMemo(() => {
+    if (!selectedBillingRoom) return 0;
+    if (selectedBillingRoom.members && selectedBillingRoom.members.length > 0) {
+      return selectedBillingRoom.members.length;
+    }
+    if (selectedBillingRoom.status === 'vacant' || selectedBillingRoom.status === 'maintenance') {
+      return Math.max(0, Number(bOccupants) || 0);
+    }
+    return Math.max(1, Number(bOccupants) || 1);
+  }, [selectedBillingRoom, bOccupants]);
+
   const modalBillingCalc = useMemo(() => {
     if (!selectedBillingRoom) {
       return {
@@ -292,7 +304,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
     return calculateRoomMonthlyTotal(
       {
         ...selectedBillingRoom,
-        occupants: Math.max(1, Number(bOccupants) || 1),
+        occupants: resolvedModalOccupants,
         elecOld: Number(bElecOld) || 0,
         elecNew: Number(bElecNew) || 0,
         waterOld: Number(bWaterOld) || 0,
@@ -305,7 +317,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
   }, [
     selectedBillingRoom,
     selectedBillingBuilding,
-    bOccupants,
+    resolvedModalOccupants,
     bElecOld,
     bElecNew,
     bWaterOld,
@@ -330,8 +342,8 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
     const waterPrice = bld?.defaultWaterPrice ?? 22000;
     const waterLine =
       calc.waterMode === 'per_person'
-        ? `3. Tiền nước trọn gói: ${calc.occupants} người x ${formatVND(bld?.waterPerPersonPrice ?? 100000)} = ${formatVND(calc.waterCost)}`
-        : `3. Tiền nước: ${merged.waterNew} - ${merged.waterOld} = ${calc.waterUsed} m³ x ${formatVND(waterPrice)} = ${formatVND(calc.waterCost)}`;
+        ? `3. Tiền nước: ${calc.occupants} người × ${formatVND(bld?.waterPerPersonPrice ?? 100000)} = ${formatVND(calc.waterCost)}`
+        : `3. Tiền nước: ${merged.waterNew} - ${merged.waterOld} = ${calc.waterUsed} m³ × ${formatVND(waterPrice)} = ${formatVND(calc.waterCost)}`;
 
     return [
       `THÔNG BÁO TIỀN PHÒNG THÁNG 12 — ${room.code} (${bld?.name || 'Zin Home'})`,
@@ -381,7 +393,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
   const handleSaveQuickBilling = async (markPaid: boolean) => {
     if (!selectedBillingRoom) return;
     await updateRoomBilling(selectedBillingRoom.id, {
-      occupants: Math.max(1, Number(bOccupants) || 1),
+      occupants: resolvedModalOccupants,
       elecOld: Math.max(0, Number(bElecOld) || 0),
       elecNew: Math.max(0, Number(bElecNew) || 0),
       waterOld: Math.max(0, Number(bWaterOld) || 0),
@@ -399,7 +411,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
   const handleCopyModalInvoice = async () => {
     if (!selectedBillingRoom) return;
     const text = buildZaloBillText(selectedBillingRoom, {
-      occupants: Math.max(1, Number(bOccupants) || 1),
+      occupants: resolvedModalOccupants,
       elecOld: Math.max(0, Number(bElecOld) || 0),
       elecNew: Math.max(0, Number(bElecNew) || 0),
       waterOld: Math.max(0, Number(bWaterOld) || 0),
@@ -1314,24 +1326,41 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 {selectedBillingBuilding?.waterMode === 'per_person' ? (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-700">Nước theo đầu người</span>
+                      <span className="font-semibold text-slate-700">Bao nước theo đầu người</span>
                       <span className="text-[#0D9488] font-medium tabular-nums">
                         {formatVND(selectedBillingBuilding.waterPerPersonPrice)}/người/tháng
                       </span>
                     </div>
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">Số người đang ở</label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={20}
-                        value={bOccupants}
-                        onChange={(e) => setBOccupants(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
-                      />
+                      <label className="block text-[11px] text-slate-500 mb-1">
+                        Số người đang ở thực tế
+                      </label>
+                      {selectedBillingRoom.members && selectedBillingRoom.members.length > 0 ? (
+                        <div className="min-h-[42px] px-3 py-2 rounded-xl border border-teal-200 bg-teal-50/70 text-sm font-semibold text-slate-900 flex items-center justify-between tabular-nums">
+                          <span>{selectedBillingRoom.members.length} người</span>
+                          <span className="text-[11px] font-medium text-[#0D9488]">
+                            Theo danh sách thành viên
+                          </span>
+                        </div>
+                      ) : (
+                        <input
+                          type="number"
+                          min={
+                            selectedBillingRoom.status === 'vacant' ||
+                            selectedBillingRoom.status === 'maintenance'
+                              ? 0
+                              : 1
+                          }
+                          max={20}
+                          value={bOccupants}
+                          onChange={(e) => setBOccupants(e.target.value)}
+                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        />
+                      )}
                     </div>
                     <p className="text-xs text-slate-600 tabular-nums">
-                      Tính tiền: {modalBillingCalc.occupants} người ={' '}
+                      Tiền nước: {modalBillingCalc.occupants} người ×{' '}
+                      {formatVND(selectedBillingBuilding.waterPerPersonPrice)} ={' '}
                       <span className="font-semibold text-slate-900">
                         {formatVND(modalBillingCalc.waterCost)}
                       </span>
@@ -1368,7 +1397,8 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                       </div>
                     </div>
                     <p className="text-xs text-slate-600 tabular-nums">
-                      Tiêu thụ: {modalBillingCalc.waterUsed} m³ ={' '}
+                      Tiền nước: {modalBillingCalc.waterUsed} m³ ×{' '}
+                      {formatVND(selectedBillingBuilding?.defaultWaterPrice || 22000)} ={' '}
                       <span className="font-semibold text-slate-900">
                         {formatVND(modalBillingCalc.waterCost)}
                       </span>

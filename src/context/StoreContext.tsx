@@ -26,6 +26,10 @@ import {
   LIMITS,
   ResidenceRecord,
   Room,
+  RoomMember,
+  RoomPaymentStatus,
+  calculateRoomMonthlyTotal,
+  countRoomVehicles,
 } from '../types';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -60,6 +64,7 @@ interface StoreContextValue extends WorkspaceData {
 
   saveRoom: (room: Room, isNew: boolean) => Promise<void>;
   updateRoomStatus: (roomId: string, status: Room['status']) => Promise<void>;
+  updateRoomPaymentStatus: (roomId: string, paymentStatus: RoomPaymentStatus) => Promise<void>;
   updateRoomResidenceExpiry: (roomId: string, residenceExpiry: string) => Promise<void>;
   updateRoomBilling: (
     roomId: string,
@@ -73,7 +78,14 @@ interface StoreContextValue extends WorkspaceData {
       | 'parkingFee'
       | 'isPaidThisMonth'
       | 'paidAmount'
-    > & { occupants?: number }
+    > & {
+      occupants?: number;
+      vehicleCount?: number;
+      paymentStatus?: RoomPaymentStatus;
+      members?: RoomMember[];
+      tenantName?: string;
+      tenantPhone?: string;
+    }
   ) => Promise<void>;
   deleteRoom: (roomId: string) => Promise<void>;
 
@@ -138,14 +150,72 @@ function normalizeBuildingRecord(b: Partial<Building>, fallback?: Building): Bui
   };
 }
 
-function normalizeRoomRecord(r: Room, fallback?: Room): Room {
+function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room): Room {
+  const status = r.status || fallback?.status || 'vacant';
+  const isPaid = Boolean(r.isPaidThisMonth);
+  let paymentStatus: RoomPaymentStatus = fallback?.paymentStatus || (isPaid ? 'paid' : 'upcoming');
+  if (r.paymentStatus === 'paid' || r.paymentStatus === 'upcoming' || r.paymentStatus === 'debt') {
+    paymentStatus = r.paymentStatus;
+  }
+  if (isPaid) {
+    paymentStatus = 'paid';
+  } else if (paymentStatus === 'paid') {
+    paymentStatus = 'upcoming';
+  }
+
+  let members: RoomMember[] = [];
+  if (Array.isArray(r.members)) {
+    members = r.members;
+  } else if (fallback?.members && fallback.members.length > 0) {
+    members = fallback.members;
+  } else if ((status === 'occupied' || status === 'expiring') && r.tenantName) {
+    members = [
+      {
+        id: `mem_${r.id}_1`,
+        fullName: r.tenantName,
+        phone: r.tenantPhone || '',
+        vehicleType: (Number(r.parkingFee) || 0) > 0 ? 'Xe máy' : 'Không có xe',
+        licensePlate: '',
+        isRepresentative: true,
+      },
+    ];
+  }
+
+  const occupants =
+    members.length > 0
+      ? members.length
+      : r.occupants !== undefined
+        ? Math.max(0, Number(r.occupants) || 0)
+        : fallback?.occupants ?? (status === 'vacant' || status === 'maintenance' ? 0 : 1);
+
+  const vehicleCount =
+    members.length > 0
+      ? countRoomVehicles(members)
+      : r.vehicleCount !== undefined
+        ? Math.max(0, Number(r.vehicleCount) || 0)
+        : fallback?.vehicleCount ?? 0;
+
   return {
-    ...r,
-    occupants: Math.max(1, Number(r.occupants) || fallback?.occupants || 1),
+    ...(fallback as Room),
+    ...(r as Room),
+    status,
+    occupants,
+    vehicleCount,
+    contractStart:
+      typeof r.contractStart === 'string'
+        ? r.contractStart
+        : fallback?.contractStart ?? '',
+    contractEnd:
+      typeof r.contractEnd === 'string'
+        ? r.contractEnd
+        : fallback?.contractEnd ?? '',
     residenceExpiry:
       typeof r.residenceExpiry === 'string'
         ? r.residenceExpiry
         : fallback?.residenceExpiry ?? '',
+    paymentStatus,
+    members,
+    isPaidThisMonth: paymentStatus === 'paid',
   };
 }
 
@@ -515,27 +585,99 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const saveRoom = useCallback(
     async (room: Room, isNew: boolean) => {
       const uid = user?.uid || 'trial_user';
+      let cleanMembers: RoomMember[] = (room.members || []).slice(0, 20).map((m) => ({
+        id: clampStr(m.id || `mem_${Date.now()}`, 64),
+        fullName: clampStr((m.fullName || '').trim(), LIMITS.NAME_MAX),
+        phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
+        vehicleType: clampStr((m.vehicleType || 'Không có xe').trim(), LIMITS.VEHICLE_TYPE_MAX),
+        licensePlate: clampStr((m.licensePlate || '').trim().toUpperCase(), LIMITS.PLATE_MAX),
+        isRepresentative: Boolean(m.isRepresentative),
+      }));
+
+      if (room.status === 'vacant' && !room.tenantName.trim()) {
+        cleanMembers = [];
+      } else if (
+        cleanMembers.length === 0 &&
+        (room.status === 'occupied' || room.status === 'expiring') &&
+        room.tenantName.trim()
+      ) {
+        cleanMembers = [
+          {
+            id: `mem_${room.id}_1`,
+            fullName: clampStr(room.tenantName.trim(), LIMITS.NAME_MAX),
+            phone: clampStr(room.tenantPhone.trim(), LIMITS.PHONE_MAX),
+            vehicleType: (Number(room.parkingFee) || 0) > 0 ? 'Xe máy' : 'Không có xe',
+            licensePlate: '',
+            isRepresentative: true,
+          },
+        ];
+      }
+
+      const repMember =
+        cleanMembers.find((m) => m.isRepresentative) || cleanMembers[0] || null;
+
+      const cleanOccupants =
+        cleanMembers.length > 0
+          ? cleanMembers.length
+          : room.status === 'vacant' || room.status === 'maintenance'
+            ? Math.min(20, Math.max(0, Number(room.occupants) || 0))
+            : Math.min(20, Math.max(1, Number(room.occupants) || 1));
+
+      const cleanVehicles =
+        cleanMembers.length > 0
+          ? countRoomVehicles(cleanMembers)
+          : Math.min(20, Math.max(0, Number(room.vehicleCount) || 0));
+
+      const cleanPaymentStatus: RoomPaymentStatus =
+        room.paymentStatus === 'paid' ||
+        room.paymentStatus === 'upcoming' ||
+        room.paymentStatus === 'debt'
+          ? room.paymentStatus
+          : room.isPaidThisMonth
+            ? 'paid'
+            : 'upcoming';
+      const isPaid = cleanPaymentStatus === 'paid';
+      const targetBuilding = data.buildings.find((b) => b.id === room.buildingId);
+      const provisionalRoom: Room = {
+        ...room,
+        occupants: cleanOccupants,
+        vehicleCount: cleanVehicles,
+      };
+      const cleanPaidAmount = isPaid
+        ? Math.max(
+            0,
+            Number(room.paidAmount) > 0
+              ? Number(room.paidAmount)
+              : calculateRoomMonthlyTotal(provisionalRoom, targetBuilding).total
+          )
+        : 0;
+
       const clean: Room = {
         ...room,
         ownerId: uid,
         code: clampStr(room.code.trim(), LIMITS.CODE_MAX),
         floor: Math.max(0, Number(room.floor) || 1),
         area: Math.max(1, Number(room.area) || 1),
-        occupants: Math.min(20, Math.max(1, Number(room.occupants) || 1)),
+        occupants: cleanOccupants,
+        vehicleCount: cleanVehicles,
         rentPrice: Math.max(0, Number(room.rentPrice) || 0),
-        tenantName: clampStr(room.tenantName.trim(), LIMITS.NAME_MAX),
-        tenantPhone: clampStr(room.tenantPhone.trim(), LIMITS.PHONE_MAX),
-        contractEnd: clampStr(room.contractEnd.trim(), LIMITS.DATE_MAX),
+        tenantName: clampStr((room.tenantName || repMember?.fullName || '').trim(), LIMITS.NAME_MAX),
+        tenantPhone: clampStr((room.tenantPhone || repMember?.phone || '').trim(), LIMITS.PHONE_MAX),
+        contractStart: clampStr((room.contractStart || '').trim(), LIMITS.DATE_MAX),
+        contractEnd: clampStr((room.contractEnd || '').trim(), LIMITS.DATE_MAX),
         residenceExpiry: clampStr((room.residenceExpiry || '').trim(), LIMITS.DATE_MAX),
-        imageUrl: clampStr(room.imageUrl.trim(), LIMITS.URL_MAX),
-        description: clampStr(room.description.trim(), LIMITS.DESC_MAX),
+        paymentStatus: cleanPaymentStatus,
+        members: cleanMembers,
+        imageUrl: clampStr((room.imageUrl || '').trim(), LIMITS.URL_MAX),
+        description: clampStr((room.description || '').trim(), LIMITS.DESC_MAX),
         elecOld: Math.max(0, Number(room.elecOld) || 0),
         elecNew: Math.max(0, Number(room.elecNew) || 0),
         waterOld: Math.max(0, Number(room.waterOld) || 0),
         waterNew: Math.max(0, Number(room.waterNew) || 0),
         serviceFee: Math.max(0, Number(room.serviceFee) || 0),
         parkingFee: Math.max(0, Number(room.parkingFee) || 0),
-        paidAmount: Math.max(0, Number(room.paidAmount) || 0),
+        isPaidThisMonth: isPaid,
+        paidAmount: cleanPaidAmount,
       };
 
       setData((prev) => ({
@@ -561,12 +703,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               floor: clean.floor,
               area: clean.area,
               occupants: clean.occupants,
+              vehicleCount: clean.vehicleCount,
               rentPrice: clean.rentPrice,
               status: clean.status,
               tenantName: clean.tenantName,
               tenantPhone: clean.tenantPhone,
+              contractStart: clean.contractStart,
               contractEnd: clean.contractEnd,
               residenceExpiry: clean.residenceExpiry,
+              paymentStatus: clean.paymentStatus,
+              isPaidThisMonth: clean.isPaidThisMonth,
+              paidAmount: clean.paidAmount,
+              elecOld: clean.elecOld,
+              elecNew: clean.elecNew,
+              waterOld: clean.waterOld,
+              waterNew: clean.waterNew,
+              serviceFee: clean.serviceFee,
+              parkingFee: clean.parkingFee,
+              members: clean.members,
               imageUrl: clean.imageUrl,
               description: clean.description,
               updatedAt: serverTimestamp(),
@@ -580,7 +734,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       showToast(isNew ? `Đã thêm phòng ${clean.code}` : `Đã lưu thông tin ${clean.code}`);
     },
-    [user, showToast]
+    [user, data.buildings, showToast]
   );
 
   const updateRoomStatus = useCallback(
@@ -608,6 +762,60 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       showToast('Đã cập nhật trạng thái phòng');
     },
     [user, showToast]
+  );
+
+  const updateRoomPaymentStatus = useCallback(
+    async (roomId: string, paymentStatus: RoomPaymentStatus) => {
+      const uid = user?.uid || 'trial_user';
+      const targetRoom = data.rooms.find((r) => r.id === roomId);
+      const targetBuilding = targetRoom
+        ? data.buildings.find((b) => b.id === targetRoom.buildingId)
+        : undefined;
+      const isPaid = paymentStatus === 'paid';
+      const nextPaidAmount =
+        isPaid && targetRoom
+          ? calculateRoomMonthlyTotal(targetRoom, targetBuilding).total
+          : 0;
+
+      setData((prev) => ({
+        ...prev,
+        rooms: prev.rooms.map((r) =>
+          r.id === roomId
+            ? {
+                ...r,
+                paymentStatus,
+                isPaidThisMonth: isPaid,
+                paidAmount: nextPaidAmount,
+              }
+            : r
+        ),
+      }));
+
+      if (user) {
+        setSyncing(true);
+        const path = `users/${uid}/rooms/${roomId}`;
+        try {
+          await updateDoc(doc(db, 'users', uid, 'rooms', roomId), {
+            paymentStatus,
+            isPaidThisMonth: isPaid,
+            paidAmount: nextPaidAmount,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, path);
+        } finally {
+          setSyncing(false);
+        }
+      }
+
+      const labelMap: Record<RoomPaymentStatus, string> = {
+        paid: `Đã thu tiền phòng ${targetRoom?.code || ''}`.trim(),
+        upcoming: `Chuyển ${targetRoom?.code || 'phòng'} sang Sắp tới kỳ thu`,
+        debt: `Đánh dấu ${targetRoom?.code || 'phòng'} Nợ / Chưa thu`,
+      };
+      showToast(labelMap[paymentStatus]);
+    },
+    [user, data.rooms, data.buildings, showToast]
   );
 
   const updateRoomResidenceExpiry = useCallback(
@@ -663,26 +871,70 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         | 'parkingFee'
         | 'isPaidThisMonth'
         | 'paidAmount'
-      > & { occupants?: number }
+      > & {
+        occupants?: number;
+        vehicleCount?: number;
+        paymentStatus?: RoomPaymentStatus;
+        members?: RoomMember[];
+        tenantName?: string;
+        tenantPhone?: string;
+      }
     ) => {
       const uid = user?.uid || 'trial_user';
-      const cleanBilling: Record<string, number | boolean> = {
+      const existingRoom = data.rooms.find((r) => r.id === roomId);
+      const isPaid = Boolean(billing.isPaidThisMonth);
+      const resolvedPaymentStatus: RoomPaymentStatus =
+        billing.paymentStatus ||
+        (isPaid
+          ? 'paid'
+          : existingRoom?.paymentStatus === 'debt'
+            ? 'debt'
+            : 'upcoming');
+
+      const cleanBilling: Partial<Room> = {
         elecOld: Math.max(0, Number(billing.elecOld) || 0),
         elecNew: Math.max(0, Number(billing.elecNew) || 0),
         waterOld: Math.max(0, Number(billing.waterOld) || 0),
         waterNew: Math.max(0, Number(billing.waterNew) || 0),
         serviceFee: Math.max(0, Number(billing.serviceFee) || 0),
         parkingFee: Math.max(0, Number(billing.parkingFee) || 0),
-        isPaidThisMonth: Boolean(billing.isPaidThisMonth),
-        paidAmount: Math.max(0, Number(billing.paidAmount) || 0),
+        paymentStatus: resolvedPaymentStatus,
+        isPaidThisMonth: isPaid,
+        paidAmount: isPaid ? Math.max(0, Number(billing.paidAmount) || 0) : 0,
       };
-      if (billing.occupants !== undefined) {
-        cleanBilling.occupants = Math.min(20, Math.max(1, Number(billing.occupants) || 1));
+      if (billing.members !== undefined) {
+        const cleanMembers = billing.members.slice(0, 20).map((m) => ({
+          id: clampStr(m.id || `mem_${Date.now()}`, 64),
+          fullName: clampStr((m.fullName || '').trim(), LIMITS.NAME_MAX),
+          phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
+          vehicleType: clampStr((m.vehicleType || 'Không có xe').trim(), LIMITS.VEHICLE_TYPE_MAX),
+          licensePlate: clampStr((m.licensePlate || '').trim().toUpperCase(), LIMITS.PLATE_MAX),
+          isRepresentative: Boolean(m.isRepresentative),
+        }));
+        cleanBilling.members = cleanMembers;
+        if (cleanMembers.length > 0) {
+          cleanBilling.occupants = cleanMembers.length;
+          cleanBilling.vehicleCount = countRoomVehicles(cleanMembers);
+        }
+      }
+      if (billing.occupants !== undefined && cleanBilling.occupants === undefined) {
+        cleanBilling.occupants = Math.min(20, Math.max(0, Number(billing.occupants) || 0));
+      }
+      if (billing.vehicleCount !== undefined && cleanBilling.vehicleCount === undefined) {
+        cleanBilling.vehicleCount = Math.min(20, Math.max(0, Number(billing.vehicleCount) || 0));
+      }
+      if (billing.tenantName !== undefined) {
+        cleanBilling.tenantName = clampStr(billing.tenantName.trim(), LIMITS.NAME_MAX);
+      }
+      if (billing.tenantPhone !== undefined) {
+        cleanBilling.tenantPhone = clampStr(billing.tenantPhone.trim(), LIMITS.PHONE_MAX);
       }
 
       setData((prev) => ({
         ...prev,
-        rooms: prev.rooms.map((r) => (r.id === roomId ? { ...r, ...cleanBilling } : r)),
+        rooms: prev.rooms.map((r) =>
+          r.id === roomId ? { ...r, ...cleanBilling } : r
+        ),
       }));
 
       if (user) {
@@ -705,7 +957,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           : 'Đã lưu chỉ số điện nước'
       );
     },
-    [user, showToast]
+    [user, data.rooms, showToast]
   );
 
   const deleteRoom = useCallback(
@@ -1013,6 +1265,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         deleteBuilding,
         saveRoom,
         updateRoomStatus,
+        updateRoomPaymentStatus,
         updateRoomResidenceExpiry,
         updateRoomBilling,
         deleteRoom,
