@@ -1,0 +1,486 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Landlord workspace profile and onboarding state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "seeded": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "seeded", "createdAt", "updatedAt"]
+    },
+    "Building": {
+      "title": "Building",
+      "description": "Rental property building with default utility rates.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "address": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "defaultElecPrice": {
+          "type": "number"
+        },
+        "defaultWaterPrice": {
+          "type": "number"
+        },
+        "defaultServiceFee": {
+          "type": "number"
+        },
+        "defaultParkingFee": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "address",
+        "defaultElecPrice",
+        "defaultWaterPrice",
+        "defaultServiceFee",
+        "defaultParkingFee",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Individual rental unit with occupancy status, pricing, and monthly billing meters.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buildingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "floor": {
+          "type": "number"
+        },
+        "area": {
+          "type": "number"
+        },
+        "rentPrice": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["vacant", "occupied", "expiring", "maintenance"]
+        },
+        "tenantName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "tenantPhone": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "contractEnd": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "residenceExpiry": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "elecOld": {
+          "type": "number"
+        },
+        "elecNew": {
+          "type": "number"
+        },
+        "waterOld": {
+          "type": "number"
+        },
+        "waterNew": {
+          "type": "number"
+        },
+        "serviceFee": {
+          "type": "number"
+        },
+        "parkingFee": {
+          "type": "number"
+        },
+        "isPaidThisMonth": {
+          "type": "boolean"
+        },
+        "paidAmount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "buildingId",
+        "code",
+        "floor",
+        "area",
+        "rentPrice",
+        "status",
+        "tenantName",
+        "tenantPhone",
+        "contractEnd",
+        "residenceExpiry",
+        "imageUrl",
+        "description",
+        "elecOld",
+        "elecNew",
+        "waterOld",
+        "waterNew",
+        "serviceFee",
+        "parkingFee",
+        "isPaidThisMonth",
+        "paidAmount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Monthly operating expense item for a building.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buildingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "enum": ["electricity_water", "maintenance", "internet_cleaning", "management", "other"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "expenseDate": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "buildingId", "title", "category", "amount", "expenseDate", "createdAt", "updatedAt"]
+    },
+    "ResidenceRecord": {
+      "title": "ResidenceRecord",
+      "description": "Tenant temporary residence registration and document references (CCCD & contract).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buildingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "tenantName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "cccdNumber": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unregistered", "registered", "expiring"]
+        },
+        "registeredDate": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "cccdFrontRef": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "cccdBackRef": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "contractRef": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "buildingId",
+        "roomId",
+        "roomCode",
+        "tenantName",
+        "cccdNumber",
+        "phone",
+        "status",
+        "registeredDate",
+        "expiryDate",
+        "cccdFrontRef",
+        "cccdBackRef",
+        "contractRef",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AssetItem": {
+      "title": "AssetItem",
+      "description": "Shared building equipment or in-room appliance inventory.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "buildingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["building", "room"]
+        },
+        "roomId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "roomCode": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["good", "maintenance", "broken"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "buildingId",
+        "scope",
+        "roomId",
+        "roomCode",
+        "name",
+        "category",
+        "quantity",
+        "condition",
+        "note",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Private landlord profile document."
+    },
+    "/users/{userId}/buildings/{buildingId}": {
+      "schema": { "$ref": "Building" },
+      "description": "Buildings owned by the landlord."
+    },
+    "/users/{userId}/rooms/{roomId}": {
+      "schema": { "$ref": "Room" },
+      "description": "Rental rooms belonging to a building owned by the landlord."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "Expense" },
+      "description": "Monthly operating expenses for the landlord's buildings."
+    },
+    "/users/{userId}/residences/{residenceId}": {
+      "schema": { "$ref": "ResidenceRecord" },
+      "description": "Temporary residence registrations and ID/contract document references."
+    },
+    "/users/{userId}/assets/{assetId}": {
+      "schema": { "$ref": "AssetItem" },
+      "description": "Building and room inventory assets."
+    }
+  }
+}

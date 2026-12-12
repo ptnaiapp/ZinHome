@@ -1,0 +1,6 @@
+{
+  "name": "Zin Home",
+  "description": "Ứng dụng quản lý nhà trọ, căn hộ dịch vụ, tính tiền điện nước, tạm trú và tài sản phòng trọ.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
