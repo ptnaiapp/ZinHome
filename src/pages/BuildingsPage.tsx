@@ -72,7 +72,9 @@ function BuildingCoverImage({ refOrUrl, alt }: { refOrUrl: string; alt: string }
 }
 
 export function BuildingsPage() {
-  const { buildings, rooms, saveBuilding } = useStore();
+  const { buildings, rooms, saveBuilding, activePermissions } = useStore();
+  const canCreateBuilding = activePermissions.buildings.create;
+  const canViewLandlordAndLease = activePermissions.buildings.viewLandlordAndLease;
   const [activeBuildingId, setActiveBuildingId] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
 
@@ -171,17 +173,19 @@ export function BuildingsPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            resetCreateForm();
-            setShowCreateModal(true);
-          }}
-          className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>+ Thêm tòa nhà</span>
-        </button>
+        {canCreateBuilding && (
+          <button
+            type="button"
+            onClick={() => {
+              resetCreateForm();
+              setShowCreateModal(true);
+            }}
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>+ Thêm tòa nhà</span>
+          </button>
+        )}
       </div>
 
       {/* Buildings Grid */}
@@ -192,13 +196,15 @@ export function BuildingsPage() {
           <p className="text-sm text-slate-500 max-w-md mx-auto">
             Hãy thêm tòa nhà đầu tiên để lưu hồ sơ chủ nhà, cấu hình điện nước, thiết bị PCCC và quản lý phòng.
           </p>
-          <button
-            type="button"
-            onClick={() => setShowCreateModal(true)}
-            className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0D9488] text-white text-sm font-semibold"
-          >
-            + Thêm tòa nhà đầu tiên
-          </button>
+          {canCreateBuilding && (
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0D9488] text-white text-sm font-semibold"
+            >
+              + Thêm tòa nhà đầu tiên
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
@@ -251,9 +257,10 @@ export function BuildingsPage() {
                     </div>
 
                     {/* Quick Warning Alerts */}
-                    {alerts.hasAnyWarning && (
+                    {((canViewLandlordAndLease && Boolean(alerts.leaseAlertLabel)) ||
+                      Boolean(alerts.pcccAlertLabel)) && (
                       <div className="space-y-1.5">
-                        {alerts.leaseAlertLabel && (
+                        {canViewLandlordAndLease && alerts.leaseAlertLabel && (
                           <div
                             className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 ${
                               alerts.leaseSeverity === 'danger'
@@ -301,7 +308,11 @@ export function BuildingsPage() {
                   <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
                     <span className="text-slate-500 truncate inline-flex items-center gap-1">
                       <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                      {bld.landlordName ? `Chủ nhà: ${bld.landlordName}` : 'Chưa cập nhật chủ nhà'}
+                      {canViewLandlordAndLease
+                        ? bld.landlordName
+                          ? `Chủ nhà: ${bld.landlordName}`
+                          : 'Chưa cập nhật chủ nhà'
+                        : 'Thông tin chủ nhà được bảo mật'}
                     </span>
                     <span className="font-semibold text-[#0D9488] shrink-0 whitespace-nowrap">
                       Chi tiết &rarr;

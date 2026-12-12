@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -20,6 +20,9 @@ import {
   setDoc,
 } from 'firebase/firestore';
 import {
+  AccountPermissions,
+  AccountRole,
+  AccountStatus,
   AssetItem,
   Building,
   Expense,
@@ -28,17 +31,21 @@ import {
   Room,
   RoomMember,
   RoomPaymentStatus,
+  StaffAccount,
   calculateRoomMonthlyTotal,
   countRoomVehicles,
+  normalizeAccountPermissions,
 } from '../types';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
   BUILDING_EXTERIOR_SAMPLE,
   DEFAULT_HOUSE_RULES,
+  getDefaultSampleAccounts,
   getInitialSampleData,
 } from '../data/sampleData';
 
 const TRIAL_STORAGE_KEY = 'zinhome_trial_data_v1';
+const ACTIVE_ACCOUNT_STORAGE_KEY = 'zinhome_active_account_v1';
 
 interface WorkspaceData {
   buildings: Building[];
@@ -46,9 +53,13 @@ interface WorkspaceData {
   expenses: Expense[];
   residences: ResidenceRecord[];
   assets: AssetItem[];
+  accounts: StaffAccount[];
 }
 
 interface StoreContextValue extends WorkspaceData {
+  allBuildings: Building[];
+  activeAccount: StaffAccount;
+  activePermissions: AccountPermissions;
   authReady: boolean;
   user: User | null;
   loadingData: boolean;
@@ -58,6 +69,15 @@ interface StoreContextValue extends WorkspaceData {
   signInWithGoogle: () => Promise<void>;
   signOutUser: () => Promise<void>;
   resetTrialData: () => void;
+
+  switchActiveAccount: (accountId: string) => void;
+  loginStaffAccount: (
+    identifier: string,
+    accessCode: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  saveAccount: (account: StaffAccount, isNew: boolean) => Promise<void>;
+  toggleAccountStatus: (accountId: string, status: AccountStatus) => Promise<void>;
+  deleteAccount: (accountId: string) => Promise<void>;
 
   saveBuilding: (building: Building, isNew: boolean) => Promise<void>;
   deleteBuilding: (buildingId: string) => Promise<void>;
@@ -219,21 +239,73 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
   };
 }
 
+function normalizeAccountRecord(
+  a: Partial<StaffAccount> & { id: string },
+  fallback?: StaffAccount
+): StaffAccount {
+  const role: AccountRole =
+    a.role === 'admin' ||
+    a.role === 'manager' ||
+    a.role === 'accountant' ||
+    a.role === 'staff' ||
+    a.role === 'viewer'
+      ? a.role
+      : fallback?.role || 'viewer';
+  const status: AccountStatus =
+    a.status === 'locked' || a.status === 'active'
+      ? a.status
+      : fallback?.status || 'active';
+  const buildingScope =
+    a.buildingScope === 'specific' || a.buildingScope === 'all'
+      ? a.buildingScope
+      : fallback?.buildingScope || 'all';
+  const allowedBuildingIds = Array.isArray(a.allowedBuildingIds)
+    ? a.allowedBuildingIds.filter((id): id is string => typeof id === 'string')
+    : fallback?.allowedBuildingIds || [];
+
+  return {
+    id: a.id || fallback?.id || '',
+    ownerId: a.ownerId || fallback?.ownerId || 'trial_user',
+    fullName: a.fullName || fallback?.fullName || 'Người dùng Zin Home',
+    username: a.username || fallback?.username || 'user',
+    email: a.email ?? fallback?.email ?? '',
+    phone: a.phone ?? fallback?.phone ?? '',
+    accessCode: a.accessCode ?? fallback?.accessCode ?? '',
+    role,
+    status,
+    buildingScope,
+    allowedBuildingIds,
+    permissions: normalizeAccountPermissions(role, a.permissions || fallback?.permissions),
+    note: a.note ?? fallback?.note ?? '',
+    createdAt: typeof a.createdAt === 'string' ? a.createdAt : fallback?.createdAt || '2026-12-12',
+  };
+}
+
 function loadTrialData(): WorkspaceData {
   try {
     const raw = localStorage.getItem(TRIAL_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as WorkspaceData;
+      const parsed = JSON.parse(raw) as Partial<WorkspaceData>;
       if (parsed && Array.isArray(parsed.buildings) && Array.isArray(parsed.rooms)) {
         const sampleSeed = getInitialSampleData('trial_user');
         const sampleBuildingsById = new Map(sampleSeed.buildings.map((b) => [b.id, b]));
         const sampleRoomsById = new Map(sampleSeed.rooms.map((r) => [r.id, r]));
+        const sampleAccountsById = new Map(sampleSeed.accounts.map((a) => [a.id, a]));
+        const rawAccounts =
+          Array.isArray(parsed.accounts) && parsed.accounts.length > 0
+            ? parsed.accounts
+            : sampleSeed.accounts;
         return {
-          ...parsed,
           buildings: parsed.buildings.map((b) =>
             normalizeBuildingRecord(b, sampleBuildingsById.get(b.id))
           ),
           rooms: parsed.rooms.map((r) => normalizeRoomRecord(r, sampleRoomsById.get(r.id))),
+          expenses: Array.isArray(parsed.expenses) ? parsed.expenses : sampleSeed.expenses,
+          residences: Array.isArray(parsed.residences) ? parsed.residences : sampleSeed.residences,
+          assets: Array.isArray(parsed.assets) ? parsed.assets : sampleSeed.assets,
+          accounts: rawAccounts.map((a) =>
+            normalizeAccountRecord(a, sampleAccountsById.get(a.id))
+          ),
         };
       }
     }
@@ -241,6 +313,14 @@ function loadTrialData(): WorkspaceData {
     // Fallback to fresh sample data
   }
   return getInitialSampleData('trial_user');
+}
+
+function loadStoredActiveAccountId(): string {
+  try {
+    return localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY) || 'acc_admin';
+  } catch {
+    return 'acc_admin';
+  }
 }
 
 function clampStr(val: string, max: number): string {
@@ -255,6 +335,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const [data, setData] = useState<WorkspaceData>(() => loadTrialData());
+  const [activeAccountId, setActiveAccountId] = useState<string>(() =>
+    loadStoredActiveAccountId()
+  );
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -342,6 +425,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             updatedAt: now,
           });
         }
+        for (const acc of seed.accounts) {
+          batch.set(doc(db, 'users', uid, 'accounts', acc.id), {
+            ...acc,
+            ownerId: uid,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
 
         try {
           await batch.commit();
@@ -367,17 +458,44 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       };
 
-      const [rawBuildings, rawRooms, expenses, residences, assets] = await Promise.all([
+      const [rawBuildings, rawRooms, expenses, residences, assets, rawAccounts] = await Promise.all([
         fetchCol<Building>('buildings'),
         fetchCol<Room>('rooms'),
         fetchCol<Expense>('expenses'),
         fetchCol<ResidenceRecord>('residences'),
         fetchCol<AssetItem>('assets'),
+        fetchCol<StaffAccount>('accounts'),
       ]);
 
       const sampleFallback = getInitialSampleData(uid);
       const sampleBuildingsById = new Map(sampleFallback.buildings.map((b) => [b.id, b]));
       const sampleRoomsById = new Map(sampleFallback.rooms.map((r) => [r.id, r]));
+      const sampleAccountsById = new Map(sampleFallback.accounts.map((a) => [a.id, a]));
+
+      let accounts: StaffAccount[];
+      if (rawAccounts.length === 0) {
+        const defaultAccs = getDefaultSampleAccounts(uid);
+        const batch = writeBatch(db);
+        const now = serverTimestamp();
+        for (const acc of defaultAccs) {
+          batch.set(doc(db, 'users', uid, 'accounts', acc.id), {
+            ...acc,
+            ownerId: uid,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        try {
+          await batch.commit();
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `users/${uid}/accounts_seed`);
+        }
+        accounts = defaultAccs;
+      } else {
+        accounts = rawAccounts.map((a) =>
+          normalizeAccountRecord(a, sampleAccountsById.get(a.id))
+        );
+      }
 
       const buildings = rawBuildings.map((b) =>
         normalizeBuildingRecord(b, sampleBuildingsById.get(b.id))
@@ -386,7 +504,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         normalizeRoomRecord(r, sampleRoomsById.get(r.id))
       );
 
-      setData({ buildings, rooms, expenses, residences, assets });
+      setData({ buildings, rooms, expenses, residences, assets, accounts });
     } finally {
       setLoadingData(false);
     }
@@ -424,9 +542,255 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const resetTrialData = useCallback(() => {
     const fresh = getInitialSampleData('trial_user');
     setData(fresh);
-    localStorage.setItem(TRIAL_STORAGE_KEY, JSON.stringify(fresh));
+    setActiveAccountId('acc_admin');
+    try {
+      localStorage.setItem(TRIAL_STORAGE_KEY, JSON.stringify(fresh));
+      localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, 'acc_admin');
+    } catch {
+      // Ignore storage error
+    }
     showToast('Đã khôi phục dữ liệu mẫu ban đầu');
   }, [showToast]);
+
+  const activeAccount = useMemo<StaffAccount>(() => {
+    const found = data.accounts.find((a) => a.id === activeAccountId);
+    if (found) return found;
+    const activeAdmin =
+      data.accounts.find((a) => a.role === 'admin' && a.status === 'active') ||
+      data.accounts[0];
+    if (activeAdmin) return activeAdmin;
+    return getDefaultSampleAccounts(user?.uid || 'trial_user')[0];
+  }, [data.accounts, activeAccountId, user]);
+
+  const activePermissions = useMemo<AccountPermissions>(
+    () => normalizeAccountPermissions(activeAccount.role, activeAccount.permissions),
+    [activeAccount]
+  );
+
+  const scopedWorkspace = useMemo(() => {
+    const isUnrestricted =
+      activeAccount.role === 'admin' || activeAccount.buildingScope === 'all';
+    if (isUnrestricted) {
+      return {
+        buildings: data.buildings,
+        rooms: data.rooms,
+        expenses: data.expenses,
+        residences: data.residences,
+        assets: data.assets,
+      };
+    }
+    const allowedSet = new Set(activeAccount.allowedBuildingIds);
+    return {
+      buildings: data.buildings.filter((b) => allowedSet.has(b.id)),
+      rooms: data.rooms.filter((r) => allowedSet.has(r.buildingId)),
+      expenses: data.expenses.filter((e) => allowedSet.has(e.buildingId)),
+      residences: data.residences.filter((res) => allowedSet.has(res.buildingId)),
+      assets: data.assets.filter((a) => allowedSet.has(a.buildingId)),
+    };
+  }, [data, activeAccount]);
+
+  const switchActiveAccount = useCallback(
+    (accountId: string) => {
+      const target = data.accounts.find((a) => a.id === accountId);
+      if (!target) return;
+      setActiveAccountId(target.id);
+      try {
+        localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, target.id);
+      } catch {
+        // Ignore storage error
+      }
+      if (target.status === 'locked') {
+        showToast(`Tài khoản ${target.fullName} đang bị tạm khóa`);
+      } else {
+        showToast(`Đã chuyển sang tài khoản ${target.fullName}`);
+      }
+    },
+    [data.accounts, showToast]
+  );
+
+  const loginStaffAccount = useCallback(
+    async (
+      identifier: string,
+      accessCode: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const needle = identifier.trim().toLowerCase();
+      const pass = accessCode.trim();
+      if (!needle) {
+        return { ok: false, error: 'Vui lòng nhập tên đăng nhập, email hoặc số điện thoại.' };
+      }
+      const match = data.accounts.find(
+        (acc) =>
+          acc.username.toLowerCase() === needle ||
+          acc.email.toLowerCase() === needle ||
+          acc.phone.replace(/\s+/g, '') === needle.replace(/\s+/g, '')
+      );
+      if (!match) {
+        return { ok: false, error: 'Không tìm thấy tài khoản phù hợp.' };
+      }
+      if (match.accessCode && match.accessCode !== pass) {
+        return { ok: false, error: 'Mã truy cập / mật khẩu chưa chính xác.' };
+      }
+      if (match.status === 'locked') {
+        return {
+          ok: false,
+          error: 'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ Admin để mở khóa.',
+        };
+      }
+      setActiveAccountId(match.id);
+      try {
+        localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, match.id);
+      } catch {
+        // Ignore storage error
+      }
+      showToast(`Đăng nhập thành công: ${match.fullName}`);
+      return { ok: true };
+    },
+    [data.accounts, showToast]
+  );
+
+  const saveAccount = useCallback(
+    async (account: StaffAccount, isNew: boolean) => {
+      const uid = user?.uid || 'trial_user';
+      const role = account.role;
+      const cleanPermissions = normalizeAccountPermissions(role, account.permissions);
+      const cleanBuildingIds =
+        account.buildingScope === 'specific'
+          ? Array.from(new Set(account.allowedBuildingIds)).slice(0, 50)
+          : [];
+
+      const clean: StaffAccount = {
+        id: account.id,
+        ownerId: uid,
+        fullName: clampStr(account.fullName.trim(), LIMITS.NAME_MAX),
+        username: clampStr(account.username.trim().toLowerCase(), 80),
+        email: clampStr(account.email.trim(), 160),
+        phone: clampStr(account.phone.trim(), LIMITS.PHONE_MAX),
+        accessCode: clampStr(account.accessCode.trim(), 64),
+        role,
+        status: account.status === 'locked' ? 'locked' : 'active',
+        buildingScope: account.buildingScope === 'specific' ? 'specific' : 'all',
+        allowedBuildingIds: cleanBuildingIds,
+        permissions: cleanPermissions,
+        note: clampStr(account.note.trim(), LIMITS.NOTE_MAX),
+        createdAt: account.createdAt || '2026-12-12',
+      };
+
+      setData((prev) => ({
+        ...prev,
+        accounts: isNew
+          ? [clean, ...prev.accounts]
+          : prev.accounts.map((a) => (a.id === clean.id ? clean : a)),
+      }));
+
+      if (user) {
+        setSyncing(true);
+        const path = `users/${uid}/accounts/${clean.id}`;
+        try {
+          if (isNew) {
+            await setDoc(doc(db, 'users', uid, 'accounts', clean.id), {
+              id: clean.id,
+              ownerId: clean.ownerId,
+              fullName: clean.fullName,
+              username: clean.username,
+              email: clean.email,
+              phone: clean.phone,
+              accessCode: clean.accessCode,
+              role: clean.role,
+              status: clean.status,
+              buildingScope: clean.buildingScope,
+              allowedBuildingIds: clean.allowedBuildingIds,
+              permissions: clean.permissions,
+              note: clean.note,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await updateDoc(doc(db, 'users', uid, 'accounts', clean.id), {
+              fullName: clean.fullName,
+              username: clean.username,
+              email: clean.email,
+              phone: clean.phone,
+              accessCode: clean.accessCode,
+              role: clean.role,
+              status: clean.status,
+              buildingScope: clean.buildingScope,
+              allowedBuildingIds: clean.allowedBuildingIds,
+              permissions: clean.permissions,
+              note: clean.note,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (err) {
+          handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
+        } finally {
+          setSyncing(false);
+        }
+      }
+      showToast(
+        isNew
+          ? `Đã cấp tài khoản mới cho ${clean.fullName}`
+          : `Đã cập nhật phân quyền cho ${clean.fullName}`
+      );
+    },
+    [user, showToast]
+  );
+
+  const toggleAccountStatus = useCallback(
+    async (accountId: string, status: AccountStatus) => {
+      const uid = user?.uid || 'trial_user';
+      const target = data.accounts.find((a) => a.id === accountId);
+      setData((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.id === accountId ? { ...a, status } : a
+        ),
+      }));
+
+      if (user) {
+        setSyncing(true);
+        const path = `users/${uid}/accounts/${accountId}`;
+        try {
+          await updateDoc(doc(db, 'users', uid, 'accounts', accountId), {
+            status,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.UPDATE, path);
+        } finally {
+          setSyncing(false);
+        }
+      }
+      showToast(
+        status === 'locked'
+          ? `Đã tạm khóa tài khoản ${target?.fullName || ''}`.trim()
+          : `Đã mở khóa tài khoản ${target?.fullName || ''}`.trim()
+      );
+    },
+    [user, data.accounts, showToast]
+  );
+
+  const deleteAccount = useCallback(
+    async (accountId: string) => {
+      const uid = user?.uid || 'trial_user';
+      setData((prev) => ({
+        ...prev,
+        accounts: prev.accounts.filter((a) => a.id !== accountId),
+      }));
+
+      if (user) {
+        setSyncing(true);
+        try {
+          await deleteDoc(doc(db, 'users', uid, 'accounts', accountId));
+        } catch (err) {
+          handleFirestoreError(err, OperationType.DELETE, `users/${uid}/accounts/${accountId}`);
+        } finally {
+          setSyncing(false);
+        }
+      }
+      showToast('Đã xóa tài khoản người dùng');
+    },
+    [user, showToast]
+  );
 
   const saveBuilding = useCallback(
     async (building: Building, isNew: boolean) => {
@@ -554,6 +918,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         .map((a) => a.id);
 
       setData((prev) => ({
+        ...prev,
         buildings: prev.buildings.filter((b) => b.id !== buildingId),
         rooms: prev.rooms.filter((r) => r.buildingId !== buildingId),
         expenses: prev.expenses.filter((e) => e.buildingId !== buildingId),
@@ -1251,7 +1616,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   return (
     <StoreContext.Provider
       value={{
-        ...data,
+        buildings: scopedWorkspace.buildings,
+        rooms: scopedWorkspace.rooms,
+        expenses: scopedWorkspace.expenses,
+        residences: scopedWorkspace.residences,
+        assets: scopedWorkspace.assets,
+        accounts: data.accounts,
+        allBuildings: data.buildings,
+        activeAccount,
+        activePermissions,
         authReady,
         user,
         loadingData,
@@ -1261,6 +1634,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         signInWithGoogle,
         signOutUser,
         resetTrialData,
+        switchActiveAccount,
+        loginStaffAccount,
+        saveAccount,
+        toggleAccountStatus,
+        deleteAccount,
         saveBuilding,
         deleteBuilding,
         saveRoom,

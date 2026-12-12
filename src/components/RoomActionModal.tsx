@@ -68,6 +68,7 @@ export function RoomActionModal({
   onClose,
 }: RoomActionModalProps) {
   const {
+    activePermissions,
     updateRoomStatus,
     updateRoomPaymentStatus,
     updateRoomResidenceExpiry,
@@ -76,6 +77,14 @@ export function RoomActionModal({
     deleteRoom,
     showToast,
   } = useStore();
+
+  const canEditRoom = activePermissions.rooms.edit;
+  const canDeleteRoom = activePermissions.rooms.delete;
+  const canUpdatePayment = activePermissions.rooms.updatePayment;
+  const canEditMembers = activePermissions.rooms.editMembers;
+  const canCalcBilling = activePermissions.rooms.calculateBilling;
+  const canEditResExpiry =
+    activePermissions.rooms.edit || activePermissions.residence.edit;
 
   const [activeTab, setActiveTab] = useState<RoomModalTab>(initialTab);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -364,6 +373,7 @@ export function RoomActionModal({
 
   const handleSaveInfo = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEditRoom) return;
     await persistRoomAndMembers(true);
   };
 
@@ -509,8 +519,9 @@ export function RoomActionModal({
                       <button
                         key={ps}
                         type="button"
+                        disabled={!canUpdatePayment}
                         onClick={() => setPaymentStatus(ps)}
-                        className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors ${
+                        className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-70 disabled:cursor-not-allowed ${
                           selected ? meta.activeClass : meta.btnClass
                         }`}
                       >
@@ -534,9 +545,10 @@ export function RoomActionModal({
                   <input
                     type="text"
                     required
+                    disabled={!canEditRoom}
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
                 <div>
@@ -544,9 +556,10 @@ export function RoomActionModal({
                     Trạng thái phòng
                   </label>
                   <select
+                    disabled={!canEditRoom}
                     value={status}
                     onChange={(e) => setStatus(e.target.value as RoomStatus)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
                   >
                     {(Object.keys(ROOM_STATUS_META) as RoomStatus[]).map((st) => (
                       <option key={st} value={st}>
@@ -560,9 +573,10 @@ export function RoomActionModal({
                   <input
                     type="number"
                     min={0}
+                    disabled={!canEditRoom}
                     value={floor}
                     onChange={(e) => setFloor(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
                 <div>
@@ -572,9 +586,10 @@ export function RoomActionModal({
                   <input
                     type="number"
                     min={1}
+                    disabled={!canEditRoom}
                     value={area}
                     onChange={(e) => setArea(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
                 <div>
@@ -585,9 +600,10 @@ export function RoomActionModal({
                     type="number"
                     min={0}
                     step={50000}
+                    disabled={!canEditRoom}
                     value={rentPrice}
                     onChange={(e) => setRentPrice(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
                 <div>
@@ -605,7 +621,7 @@ export function RoomActionModal({
                       onClick={() => setActiveTab('members')}
                       className="min-h-[42px] px-3 py-2 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-[#0F766E] text-xs font-semibold whitespace-nowrap"
                     >
-                      Sửa thành viên
+                      {canEditMembers ? 'Sửa thành viên' : 'Xem thành viên'}
                     </button>
                   </div>
                 </div>
@@ -615,9 +631,10 @@ export function RoomActionModal({
                   </label>
                   <input
                     type="date"
+                    disabled={!canEditRoom}
                     value={contractStart}
                     onChange={(e) => setContractStart(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
                 <div>
@@ -640,26 +657,31 @@ export function RoomActionModal({
                   <div className="flex items-center gap-1.5">
                     <input
                       type="date"
+                      disabled={!canEditRoom}
                       value={contractEnd}
                       onChange={(e) => setContractEnd(e.target.value)}
-                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                     />
-                    <button
-                      type="button"
-                      onClick={() => handleExtendContractMonths(6)}
-                      title="Gia hạn thêm 6 tháng"
-                      className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
-                    >
-                      +6T
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleExtendContractMonths(12)}
-                      title="Gia hạn thêm 12 tháng"
-                      className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
-                    >
-                      +12T
-                    </button>
+                    {canEditRoom && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleExtendContractMonths(6)}
+                          title="Gia hạn thêm 6 tháng"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+                        >
+                          +6T
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleExtendContractMonths(12)}
+                          title="Gia hạn thêm 12 tháng"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+                        >
+                          +12T
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
                 <div>
@@ -668,10 +690,11 @@ export function RoomActionModal({
                   </label>
                   <input
                     type="text"
+                    disabled={!canEditRoom}
                     value={tenantName}
                     onChange={(e) => setTenantName(e.target.value)}
                     placeholder="Để trống nếu chưa có khách"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
                 <div>
@@ -681,10 +704,11 @@ export function RoomActionModal({
                   <div className="flex items-center gap-1.5">
                     <input
                       type="tel"
+                      disabled={!canEditRoom}
                       value={tenantPhone}
                       onChange={(e) => setTenantPhone(e.target.value)}
                       placeholder="09xx xxx xxx"
-                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                     />
                     {tenantPhone.trim() && (
                       <>
@@ -717,12 +741,13 @@ export function RoomActionModal({
                   </label>
                   <input
                     type="date"
+                    disabled={!canEditRoom}
                     value={residenceExpiry}
                     onChange={(e) => {
                       setResidenceExpiry(e.target.value);
                       setQuickResExpiry(e.target.value);
                     }}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
                 <div>
@@ -730,9 +755,10 @@ export function RoomActionModal({
                     Chọn ảnh mẫu phòng
                   </label>
                   <select
+                    disabled={!canEditRoom}
                     value={imageUrl}
                     onChange={(e) => setImageUrl(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
                   >
                     {ROOM_PRESET_IMAGES.map((img) => (
                       <option key={img.url} value={img.url}>
@@ -747,46 +773,51 @@ export function RoomActionModal({
                   </label>
                   <textarea
                     rows={2}
+                    disabled={!canEditRoom}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
               </div>
 
               <div className="pt-3 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                {!confirmDelete ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(true)}
-                    className="min-h-[44px] px-4 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>Xóa phòng</span>
-                  </button>
+                {canDeleteRoom ? (
+                  !confirmDelete ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(true)}
+                      className="min-h-[44px] px-4 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Xóa phòng</span>
+                    </button>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-semibold text-rose-700">
+                        Xóa phòng {room.code}?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteRoom(room.id);
+                          onClose();
+                        }}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                      >
+                        Đồng ý xóa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(false)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] text-xs font-medium text-slate-700"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  )
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold text-rose-700">
-                      Xóa phòng {room.code}?
-                    </span>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await deleteRoom(room.id);
-                        onClose();
-                      }}
-                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-                    >
-                      Đồng ý xóa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(false)}
-                      className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] text-xs font-medium text-slate-700"
-                    >
-                      Hủy
-                    </button>
-                  </div>
+                  <span />
                 )}
 
                 <div className="flex justify-end gap-2.5">
@@ -797,12 +828,14 @@ export function RoomActionModal({
                   >
                     Đóng
                   </button>
-                  <button
-                    type="submit"
-                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold"
-                  >
-                    Lưu thay đổi
-                  </button>
+                  {canEditRoom && (
+                    <button
+                      type="submit"
+                      className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold"
+                    >
+                      Lưu thay đổi
+                    </button>
+                  )}
                 </div>
               </div>
             </form>
@@ -866,7 +899,7 @@ export function RoomActionModal({
                               <UserCheck className="w-3.5 h-3.5" />
                               Đại diện phòng
                             </span>
-                          ) : (
+                          ) : canEditMembers ? (
                             <button
                               type="button"
                               onClick={() => handleSetRepresentative(member.id)}
@@ -874,7 +907,7 @@ export function RoomActionModal({
                             >
                               Đặt làm đại diện
                             </button>
-                          )}
+                          ) : null}
                         </div>
 
                         <div className="flex items-center gap-1.5">
@@ -887,14 +920,16 @@ export function RoomActionModal({
                               <span>Gọi</span>
                             </a>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveMember(member.id)}
-                            className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-500 text-xs font-semibold inline-flex items-center gap-1"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Xóa</span>
-                          </button>
+                          {canEditMembers && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveMember(member.id)}
+                              className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-500 text-xs font-semibold inline-flex items-center gap-1"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Xóa</span>
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -905,12 +940,13 @@ export function RoomActionModal({
                           </label>
                           <input
                             type="text"
+                            disabled={!canEditMembers}
                             value={member.fullName}
                             onChange={(e) =>
                               handleUpdateMember(member.id, { fullName: e.target.value })
                             }
                             placeholder="Nguyễn Văn A"
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white disabled:bg-slate-100 text-sm focus:outline-none focus:border-[#0D9488]"
                           />
                         </div>
                         <div>
@@ -919,12 +955,13 @@ export function RoomActionModal({
                           </label>
                           <input
                             type="tel"
+                            disabled={!canEditMembers}
                             value={member.phone}
                             onChange={(e) =>
                               handleUpdateMember(member.id, { phone: e.target.value })
                             }
                             placeholder="09xx xxx xxx"
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white disabled:bg-slate-100 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                           />
                         </div>
                         <div>
@@ -932,6 +969,7 @@ export function RoomActionModal({
                             Loại xe
                           </label>
                           <select
+                            disabled={!canEditMembers}
                             value={member.vehicleType || 'Không có xe'}
                             onChange={(e) =>
                               handleUpdateMember(member.id, {
@@ -940,7 +978,7 @@ export function RoomActionModal({
                                   e.target.value === 'Không có xe' ? '' : member.licensePlate,
                               })
                             }
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white disabled:bg-slate-100 text-sm focus:outline-none focus:border-[#0D9488]"
                           >
                             {VEHICLE_TYPES.map((vt) => (
                               <option key={vt} value={vt}>
@@ -956,7 +994,7 @@ export function RoomActionModal({
                           <input
                             type="text"
                             value={member.licensePlate}
-                            disabled={member.vehicleType === 'Không có xe'}
+                            disabled={!canEditMembers || member.vehicleType === 'Không có xe'}
                             onChange={(e) =>
                               handleUpdateMember(member.id, {
                                 licensePlate: e.target.value.toUpperCase(),
@@ -977,60 +1015,62 @@ export function RoomActionModal({
               )}
 
               {/* Add Member Form */}
-              <form
-                onSubmit={handleAddMember}
-                className="p-4 rounded-xl border border-slate-200 bg-white space-y-3"
-              >
-                <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                  <Plus className="w-4 h-4 text-[#0D9488]" />
-                  <span>Thêm người ở mới vào phòng {room.code}</span>
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                  <input
-                    type="text"
-                    required
-                    value={newMemberName}
-                    onChange={(e) => setNewMemberName(e.target.value)}
-                    placeholder="Họ và tên *"
-                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
-                  />
-                  <input
-                    type="tel"
-                    value={newMemberPhone}
-                    onChange={(e) => setNewMemberPhone(e.target.value)}
-                    placeholder="Số điện thoại"
-                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
-                  />
-                  <select
-                    value={newMemberVehicleType}
-                    onChange={(e) => setNewMemberVehicleType(e.target.value)}
-                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
-                  >
-                    {VEHICLE_TYPES.map((vt) => (
-                      <option key={vt} value={vt}>
-                        {vt}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    value={newMemberPlate}
-                    disabled={newMemberVehicleType === 'Không có xe'}
-                    onChange={(e) => setNewMemberPlate(e.target.value.toUpperCase())}
-                    placeholder="Biển số xe (VD: 59B1-482.19)"
-                    className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono uppercase disabled:bg-slate-100 focus:outline-none focus:border-[#0D9488]"
-                  />
-                </div>
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Thêm thành viên</span>
-                  </button>
-                </div>
-              </form>
+              {canEditMembers && (
+                <form
+                  onSubmit={handleAddMember}
+                  className="p-4 rounded-xl border border-slate-200 bg-white space-y-3"
+                >
+                  <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <Plus className="w-4 h-4 text-[#0D9488]" />
+                    <span>Thêm người ở mới vào phòng {room.code}</span>
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    <input
+                      type="text"
+                      required
+                      value={newMemberName}
+                      onChange={(e) => setNewMemberName(e.target.value)}
+                      placeholder="Họ và tên *"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    />
+                    <input
+                      type="tel"
+                      value={newMemberPhone}
+                      onChange={(e) => setNewMemberPhone(e.target.value)}
+                      placeholder="Số điện thoại"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    />
+                    <select
+                      value={newMemberVehicleType}
+                      onChange={(e) => setNewMemberVehicleType(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    >
+                      {VEHICLE_TYPES.map((vt) => (
+                        <option key={vt} value={vt}>
+                          {vt}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={newMemberPlate}
+                      disabled={newMemberVehicleType === 'Không có xe'}
+                      onChange={(e) => setNewMemberPlate(e.target.value.toUpperCase())}
+                      placeholder="Biển số xe (VD: 59B1-482.19)"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono uppercase disabled:bg-slate-100 focus:outline-none focus:border-[#0D9488]"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm thành viên</span>
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {/* Save Members Footer */}
               <div className="pt-2 flex justify-end gap-2.5">
@@ -1041,13 +1081,15 @@ export function RoomActionModal({
                 >
                   Đóng
                 </button>
-                <button
-                  type="button"
-                  onClick={() => persistRoomAndMembers(true)}
-                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold"
-                >
-                  Lưu thành viên & Đồng bộ phí
-                </button>
+                {canEditMembers && (
+                  <button
+                    type="button"
+                    onClick={() => persistRoomAndMembers(true)}
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold"
+                  >
+                    Lưu thành viên & Đồng bộ phí
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -1070,9 +1112,10 @@ export function RoomActionModal({
                       <input
                         type="number"
                         min={0}
+                        disabled={!canCalcBilling}
                         value={elecOld}
                         onChange={(e) => setElecOld(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
                       />
                     </div>
                     <div>
@@ -1080,9 +1123,10 @@ export function RoomActionModal({
                       <input
                         type="number"
                         min={0}
+                        disabled={!canCalcBilling}
                         value={elecNew}
                         onChange={(e) => setElecNew(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
                       />
                     </div>
                   </div>
@@ -1115,28 +1159,31 @@ export function RoomActionModal({
                             onClick={() => setActiveTab('members')}
                             className="text-xs text-[#0D9488] underline shrink-0 ml-2"
                           >
-                            Sửa
+                            {canEditMembers ? 'Sửa' : 'Xem'}
                           </button>
                         </div>
                       ) : status === 'vacant' || status === 'maintenance' ? (
                         <div className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-slate-50 text-sm font-medium text-slate-600 flex items-center justify-between tabular-nums">
                           <span>0 người (Phòng chưa có khách)</span>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab('members')}
-                            className="text-xs font-semibold text-[#0D9488] underline shrink-0 ml-2"
-                          >
-                            Thêm người
-                          </button>
+                          {canEditMembers && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('members')}
+                              className="text-xs font-semibold text-[#0D9488] underline shrink-0 ml-2"
+                            >
+                              Thêm người
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <input
                           type="number"
                           min={1}
                           max={20}
+                          disabled={!canCalcBilling}
                           value={occupants}
                           onChange={(e) => setOccupants(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
                         />
                       )}
                     </div>
@@ -1165,9 +1212,10 @@ export function RoomActionModal({
                         <input
                           type="number"
                           min={0}
+                          disabled={!canCalcBilling}
                           value={waterOld}
                           onChange={(e) => setWaterOld(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
                         />
                       </div>
                       <div>
@@ -1175,9 +1223,10 @@ export function RoomActionModal({
                         <input
                           type="number"
                           min={0}
+                          disabled={!canCalcBilling}
                           value={waterNew}
                           onChange={(e) => setWaterNew(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
                         />
                       </div>
                     </div>
@@ -1203,9 +1252,10 @@ export function RoomActionModal({
                     type="number"
                     min={0}
                     step={10000}
+                    disabled={!canCalcBilling}
                     value={serviceFee}
                     onChange={(e) => setServiceFee(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
                 <div>
@@ -1213,23 +1263,26 @@ export function RoomActionModal({
                     <label className="block text-xs font-semibold text-slate-700">
                       Phí gửi xe ({syncedCounts.vehicles} xe)
                     </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setParkingFee(String(syncedCounts.vehicles * building.defaultParkingFee))
-                      }
-                      className="text-[11px] font-semibold text-[#0D9488] hover:underline tabular-nums"
-                    >
-                      Tính theo {syncedCounts.vehicles} xe
-                    </button>
+                    {canCalcBilling && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setParkingFee(String(syncedCounts.vehicles * building.defaultParkingFee))
+                        }
+                        className="text-[11px] font-semibold text-[#0D9488] hover:underline tabular-nums"
+                      >
+                        Tính theo {syncedCounts.vehicles} xe
+                      </button>
+                    )}
                   </div>
                   <input
                     type="number"
                     min={0}
                     step={10000}
+                    disabled={!canCalcBilling}
                     value={parkingFee}
                     onChange={(e) => setParkingFee(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
               </div>
@@ -1270,7 +1323,7 @@ export function RoomActionModal({
 
               {/* Action Buttons */}
               <div className="space-y-2.5 pt-2">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className={`grid grid-cols-1 ${canCalcBilling ? 'sm:grid-cols-2' : ''} gap-2.5`}>
                   <button
                     type="button"
                     onClick={handleCopyBill}
@@ -1279,50 +1332,66 @@ export function RoomActionModal({
                     {copiedBill ? <Check className="w-4 h-4 text-[#0D9488]" /> : <Copy className="w-4 h-4" />}
                     <span>{copiedBill ? 'Đã sao chép' : 'Copy phiếu báo'}</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSaveMeters(paymentStatus)}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] bg-slate-50 hover:bg-slate-100 text-slate-800 text-sm font-semibold transition-colors"
-                  >
-                    Lưu chỉ số điện nước
-                  </button>
+                  {canCalcBilling && (
+                    <button
+                      type="button"
+                      onClick={() => handleSaveMeters(paymentStatus)}
+                      className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] bg-slate-50 hover:bg-slate-100 text-slate-800 text-sm font-semibold transition-colors"
+                    >
+                      Lưu chỉ số điện nước
+                    </button>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleSaveMeters('upcoming')}
-                    className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors ${
-                      paymentStatus === 'upcoming'
-                        ? ROOM_PAYMENT_META.upcoming.activeClass
-                        : ROOM_PAYMENT_META.upcoming.btnClass
-                    }`}
-                  >
-                    Sắp tới kỳ thu
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSaveMeters('paid')}
-                    className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors ${
-                      paymentStatus === 'paid'
-                        ? ROOM_PAYMENT_META.paid.activeClass
-                        : ROOM_PAYMENT_META.paid.btnClass
-                    }`}
-                  >
-                    Đã thu tiền
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSaveMeters('debt')}
-                    className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors ${
-                      paymentStatus === 'debt'
-                        ? ROOM_PAYMENT_META.debt.activeClass
-                        : ROOM_PAYMENT_META.debt.btnClass
-                    }`}
-                  >
-                    Nợ / Chưa thu
-                  </button>
-                </div>
+                {canUpdatePayment && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        canCalcBilling
+                          ? handleSaveMeters('upcoming')
+                          : (setPaymentStatus('upcoming'), updateRoomPaymentStatus(room.id, 'upcoming'))
+                      }
+                      className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors ${
+                        paymentStatus === 'upcoming'
+                          ? ROOM_PAYMENT_META.upcoming.activeClass
+                          : ROOM_PAYMENT_META.upcoming.btnClass
+                      }`}
+                    >
+                      Sắp tới kỳ thu
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        canCalcBilling
+                          ? handleSaveMeters('paid')
+                          : (setPaymentStatus('paid'), updateRoomPaymentStatus(room.id, 'paid'))
+                      }
+                      className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors ${
+                        paymentStatus === 'paid'
+                          ? ROOM_PAYMENT_META.paid.activeClass
+                          : ROOM_PAYMENT_META.paid.btnClass
+                      }`}
+                    >
+                      Đã thu tiền
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        canCalcBilling
+                          ? handleSaveMeters('debt')
+                          : (setPaymentStatus('debt'), updateRoomPaymentStatus(room.id, 'debt'))
+                      }
+                      className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors ${
+                        paymentStatus === 'debt'
+                          ? ROOM_PAYMENT_META.debt.activeClass
+                          : ROOM_PAYMENT_META.debt.btnClass
+                      }`}
+                    >
+                      Nợ / Chưa thu
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1342,11 +1411,12 @@ export function RoomActionModal({
                       <button
                         key={st}
                         type="button"
+                        disabled={!canEditRoom}
                         onClick={() => {
                           setStatus(st);
                           updateRoomStatus(room.id, st);
                         }}
-                        className={`min-h-[54px] px-4 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors ${
+                        className={`min-h-[54px] px-4 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors disabled:opacity-75 disabled:cursor-not-allowed ${
                           selected
                             ? `${meta.cardBg} ${meta.cardBorder} ring-2 ring-[#0D9488]/30`
                             : 'bg-white border-[#E2E8F0] hover:bg-slate-50'
@@ -1378,11 +1448,12 @@ export function RoomActionModal({
                       <button
                         key={ps}
                         type="button"
+                        disabled={!canUpdatePayment}
                         onClick={() => {
                           setPaymentStatus(ps);
                           updateRoomPaymentStatus(room.id, ps);
                         }}
-                        className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors ${
+                        className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-70 disabled:cursor-not-allowed ${
                           selected ? meta.activeClass : meta.btnClass
                         }`}
                       >
@@ -1442,75 +1513,80 @@ export function RoomActionModal({
                   <div className="flex flex-col sm:flex-row gap-2.5">
                     <input
                       type="date"
+                      disabled={!canEditResExpiry}
                       value={quickResExpiry}
                       onChange={(e) => {
                         setQuickResExpiry(e.target.value);
                         setResidenceExpiry(e.target.value);
                       }}
-                      className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                     />
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleExtendResMonths(6)}
-                        className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
-                      >
-                        +6 tháng
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleExtendResMonths(12)}
-                        className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
-                      >
-                        +12 tháng
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => updateRoomResidenceExpiry(room.id, quickResExpiry)}
-                        className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold whitespace-nowrap"
-                      >
-                        Lưu hạn
-                      </button>
-                    </div>
+                    {canEditResExpiry && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleExtendResMonths(6)}
+                          className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                        >
+                          +6 tháng
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleExtendResMonths(12)}
+                          className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                        >
+                          +12 tháng
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateRoomResidenceExpiry(room.id, quickResExpiry)}
+                          className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold whitespace-nowrap"
+                        >
+                          Lưu hạn
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-slate-100">
-                {!confirmDelete ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDelete(true)}
-                    className="min-h-[44px] px-4 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                    <span>Xóa phòng này</span>
-                  </button>
-                ) : (
-                  <div className="flex flex-wrap items-center gap-3">
-                    <span className="text-sm font-medium text-rose-700">
-                      Xác nhận xóa phòng {room.code}?
-                    </span>
+              {canDeleteRoom && (
+                <div className="pt-4 border-t border-slate-100">
+                  {!confirmDelete ? (
                     <button
                       type="button"
-                      onClick={async () => {
-                        await deleteRoom(room.id);
-                        onClose();
-                      }}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                      onClick={() => setConfirmDelete(true)}
+                      className="min-h-[44px] px-4 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-sm font-semibold inline-flex items-center gap-2 transition-colors"
                     >
-                      Đồng ý xóa
+                      <Trash2 className="w-4 h-4" />
+                      <span>Xóa phòng này</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(false)}
-                      className="min-h-[40px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-xs font-medium text-slate-700"
-                    >
-                      Hủy
-                    </button>
-                  </div>
-                )}
-              </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="text-sm font-medium text-rose-700">
+                        Xác nhận xóa phòng {room.code}?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await deleteRoom(room.id);
+                          onClose();
+                        }}
+                        className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                      >
+                        Đồng ý xóa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(false)}
+                        className="min-h-[40px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-xs font-medium text-slate-700"
+                      >
+                        Hủy
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>

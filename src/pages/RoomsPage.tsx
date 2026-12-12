@@ -44,8 +44,21 @@ interface RoomsPageProps {
 }
 
 export function RoomsPage({ onNavigate }: RoomsPageProps) {
-  const { buildings, rooms, saveRoom, deleteRoom, updateRoomPaymentStatus, showToast } =
-    useStore();
+  const {
+    buildings,
+    rooms,
+    activePermissions,
+    saveRoom,
+    deleteRoom,
+    updateRoomPaymentStatus,
+    showToast,
+  } = useStore();
+
+  const canViewBuildings = activePermissions.buildings.view;
+  const canCreateRoom = activePermissions.rooms.create;
+  const canEditRoom = activePermissions.rooms.edit;
+  const canDeleteRoom = activePermissions.rooms.delete;
+  const canUpdatePayment = activePermissions.rooms.updatePayment;
 
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>(
     buildings[0]?.id || ''
@@ -298,7 +311,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {onNavigate && (
+          {onNavigate && canViewBuildings && (
             <button
               type="button"
               onClick={() => onNavigate('buildings')}
@@ -308,7 +321,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
               <span>Giá & Hồ sơ tòa nhà</span>
             </button>
           )}
-          {activeBuilding && (
+          {activeBuilding && canCreateRoom && (
             <button
               type="button"
               onClick={handleOpenAddModal}
@@ -360,7 +373,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
           <p className="text-sm text-slate-500">
             Hãy thêm tòa nhà ở mục Tòa nhà trước khi tạo sơ đồ phòng và tính tiền hàng tháng.
           </p>
-          {onNavigate && (
+          {onNavigate && canViewBuildings && (
             <button
               type="button"
               onClick={() => onNavigate('buildings')}
@@ -678,15 +691,24 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     {/* Footer: 1-tap 3-color Payment Button + Edit/Delete */}
                     <div className="pt-2.5 border-t border-black/10 flex items-center justify-between gap-2">
                       {isOccupiedLike || room.isPaidThisMonth ? (
-                        <button
-                          type="button"
-                          onClick={(e) => handleCyclePayment(e, room)}
-                          title="Bấm để chuyển nhanh: Sắp tới kỳ thu → Đã thu → Nợ / Chưa thu"
-                          className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${paymentMeta.btnClass}`}
-                        >
-                          <span className={`w-2 h-2 rounded-full shrink-0 ${paymentMeta.dotClass}`} />
-                          <span>{paymentMeta.label}</span>
-                        </button>
+                        canUpdatePayment ? (
+                          <button
+                            type="button"
+                            onClick={(e) => handleCyclePayment(e, room)}
+                            title="Bấm để chuyển nhanh: Sắp tới kỳ thu → Đã thu → Nợ / Chưa thu"
+                            className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${paymentMeta.btnClass}`}
+                          >
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${paymentMeta.dotClass}`} />
+                            <span>{paymentMeta.label}</span>
+                          </button>
+                        ) : (
+                          <span
+                            className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${paymentMeta.btnClass}`}
+                          >
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${paymentMeta.dotClass}`} />
+                            <span>{paymentMeta.label}</span>
+                          </span>
+                        )
                       ) : (
                         <span className="text-xs font-medium text-slate-500">
                           {room.status === 'maintenance' ? 'Đang sửa chữa' : 'Sẵn sàng cho thuê'}
@@ -700,24 +722,26 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                             e.stopPropagation();
                             setActiveRoomModal({ roomId: room.id, tab: 'edit' });
                           }}
-                          title="Chi tiết & Sửa phòng"
-                          aria-label={`Sửa phòng ${room.code}`}
+                          title={canEditRoom ? 'Chi tiết & Sửa phòng' : 'Xem chi tiết phòng'}
+                          aria-label={canEditRoom ? `Sửa phòng ${room.code}` : `Xem phòng ${room.code}`}
                           className="min-h-[36px] min-w-[36px] px-2 rounded-lg bg-white/90 border border-slate-200 hover:bg-white text-slate-700 inline-flex items-center justify-center transition-colors"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRoomPendingDelete(room);
-                          }}
-                          title="Xóa phòng"
-                          aria-label={`Xóa phòng ${room.code}`}
-                          className="min-h-[36px] min-w-[36px] px-2 rounded-lg bg-white/90 border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-500 inline-flex items-center justify-center transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteRoom && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setRoomPendingDelete(room);
+                            }}
+                            title="Xóa phòng"
+                            aria-label={`Xóa phòng ${room.code}`}
+                            className="min-h-[36px] min-w-[36px] px-2 rounded-lg bg-white/90 border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-500 inline-flex items-center justify-center transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -879,17 +903,28 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                       {/* Right Block: 1-tap Payment Status + Actions */}
                       <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2 pt-2.5 lg:pt-0 border-t lg:border-t-0 border-slate-100 shrink-0">
                         {isOccupiedLike || room.isPaidThisMonth ? (
-                          <button
-                            type="button"
-                            onClick={(e) => handleCyclePayment(e, room)}
-                            title="Bấm để chuyển nhanh: Sắp tới kỳ thu → Đã thu → Nợ / Chưa thu"
-                            className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${paymentMeta.btnClass}`}
-                          >
+                          canUpdatePayment ? (
+                            <button
+                              type="button"
+                              onClick={(e) => handleCyclePayment(e, room)}
+                              title="Bấm để chuyển nhanh: Sắp tới kỳ thu → Đã thu → Nợ / Chưa thu"
+                              className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${paymentMeta.btnClass}`}
+                            >
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${paymentMeta.dotClass}`}
+                              />
+                              <span>{paymentMeta.label}</span>
+                            </button>
+                          ) : (
                             <span
-                              className={`w-2 h-2 rounded-full shrink-0 ${paymentMeta.dotClass}`}
-                            />
-                            <span>{paymentMeta.label}</span>
-                          </button>
+                              className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${paymentMeta.btnClass}`}
+                            >
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${paymentMeta.dotClass}`}
+                              />
+                              <span>{paymentMeta.label}</span>
+                            </span>
+                          )
                         ) : (
                           <span className="text-xs font-medium text-slate-400 px-2">
                             {room.status === 'maintenance' ? 'Đang bảo trì' : 'Phòng trống'}
@@ -908,18 +943,20 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                             <Edit3 className="w-3.5 h-3.5 text-[#0D9488]" />
                             <span>Chi tiết</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setRoomPendingDelete(room);
-                            }}
-                            title="Xóa phòng"
-                            aria-label={`Xóa phòng ${room.code}`}
-                            className="min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E2E8F0] hover:border-rose-300 hover:text-rose-600 text-slate-500 inline-flex items-center justify-center transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteRoom && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRoomPendingDelete(room);
+                              }}
+                              title="Xóa phòng"
+                              aria-label={`Xóa phòng ${room.code}`}
+                              className="min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E2E8F0] hover:border-rose-300 hover:text-rose-600 text-slate-500 inline-flex items-center justify-center transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -932,7 +969,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
       )}
 
       {/* Add Room Modal */}
-      {showAddRoom && activeBuilding && (
+      {showAddRoom && canCreateRoom && activeBuilding && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl max-h-[92vh] flex flex-col">
             <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
@@ -1178,7 +1215,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
       )}
 
       {/* Delete Room Confirmation Dialog */}
-      {roomPendingDelete && (
+      {roomPendingDelete && canDeleteRoom && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-sm rounded-2xl border border-[#E2E8F0] shadow-xl p-5 space-y-4">
             <div className="space-y-1.5">

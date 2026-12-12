@@ -5,8 +5,67 @@ export type ResidenceStatus = 'unregistered' | 'registered' | 'expiring';
 export type AssetScope = 'building' | 'room';
 export type AssetCondition = 'good' | 'maintenance' | 'broken';
 
-export type NavTab = 'overview' | 'buildings' | 'rooms' | 'residence' | 'assets';
+export type NavTab = 'overview' | 'buildings' | 'rooms' | 'residence' | 'assets' | 'accounts';
 export type WaterMode = 'meter' | 'per_person';
+
+export type AccountRole = 'admin' | 'manager' | 'accountant' | 'staff' | 'viewer';
+export type AccountStatus = 'active' | 'locked';
+export type BuildingScopeMode = 'all' | 'specific';
+
+export interface AccountPermissions {
+  overview: {
+    view: boolean;
+    viewProfitAndExpenses: boolean;
+  };
+  buildings: {
+    view: boolean;
+    create: boolean;
+    edit: boolean;
+    delete: boolean;
+    viewLandlordAndLease: boolean;
+  };
+  rooms: {
+    view: boolean;
+    create: boolean;
+    edit: boolean;
+    delete: boolean;
+    updatePayment: boolean;
+    editMembers: boolean;
+    calculateBilling: boolean;
+  };
+  residence: {
+    view: boolean;
+    create: boolean;
+    edit: boolean;
+    delete: boolean;
+  };
+  assets: {
+    view: boolean;
+    create: boolean;
+    edit: boolean;
+    delete: boolean;
+  };
+  accounts: {
+    manage: boolean;
+  };
+}
+
+export interface StaffAccount {
+  id: string;
+  ownerId: string;
+  fullName: string;
+  username: string;
+  email: string;
+  phone: string;
+  accessCode: string;
+  role: AccountRole;
+  status: AccountStatus;
+  buildingScope: BuildingScopeMode;
+  allowedBuildingIds: string[];
+  permissions: AccountPermissions;
+  note: string;
+  createdAt: string;
+}
 
 export interface RoomMember {
   id: string;
@@ -503,5 +562,184 @@ export function getContractExpiryInfo(room: Room): ContractExpiryInfo | null {
     shortLabel: `Còn ${daysLeft} ngày`,
     isWarning: false,
     isOverdue: false,
+  };
+}
+
+export const ACCOUNT_ROLE_META: Record<
+  AccountRole,
+  {
+    label: string;
+    shortLabel: string;
+    description: string;
+    badgeClass: string;
+  }
+> = {
+  admin: {
+    label: 'Admin (Quản trị viên)',
+    shortLabel: 'Admin',
+    description: 'Toàn quyền hệ thống, xem tài chính, hợp đồng gốc và quản lý tài khoản.',
+    badgeClass: 'bg-teal-50 text-[#0F766E] border-teal-200',
+  },
+  manager: {
+    label: 'Quản lý vận hành',
+    shortLabel: 'Quản lý',
+    description: 'Quản lý tòa nhà, phòng, khách thuê, tạm trú và tài sản thiết bị.',
+    badgeClass: 'bg-sky-50 text-sky-800 border-sky-200',
+  },
+  accountant: {
+    label: 'Kế toán / Thu tiền',
+    shortLabel: 'Kế toán',
+    description: 'Theo dõi thu chi, lợi nhuận, chốt điện nước và cập nhật trạng thái thu tiền.',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  },
+  staff: {
+    label: 'NV chốt điện nước & tạm trú',
+    shortLabel: 'Nhân viên',
+    description: 'Chốt chỉ số điện nước, cập nhật thành viên/xe, tạm trú và kiểm tra tài sản.',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
+  viewer: {
+    label: 'Chỉ xem / Cộng tác viên',
+    shortLabel: 'Chỉ xem',
+    description: 'Chỉ xem thông tin phòng trống, cơ bản theo tòa nhà được cấp.',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+};
+
+export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissions {
+  switch (role) {
+    case 'admin':
+      return {
+        overview: { view: true, viewProfitAndExpenses: true },
+        buildings: { view: true, create: true, edit: true, delete: true, viewLandlordAndLease: true },
+        rooms: {
+          view: true,
+          create: true,
+          edit: true,
+          delete: true,
+          updatePayment: true,
+          editMembers: true,
+          calculateBilling: true,
+        },
+        residence: { view: true, create: true, edit: true, delete: true },
+        assets: { view: true, create: true, edit: true, delete: true },
+        accounts: { manage: true },
+      };
+    case 'manager':
+      return {
+        overview: { view: true, viewProfitAndExpenses: false },
+        buildings: { view: true, create: false, edit: true, delete: false, viewLandlordAndLease: false },
+        rooms: {
+          view: true,
+          create: true,
+          edit: true,
+          delete: false,
+          updatePayment: true,
+          editMembers: true,
+          calculateBilling: true,
+        },
+        residence: { view: true, create: true, edit: true, delete: false },
+        assets: { view: true, create: true, edit: true, delete: false },
+        accounts: { manage: false },
+      };
+    case 'accountant':
+      return {
+        overview: { view: true, viewProfitAndExpenses: true },
+        buildings: { view: true, create: false, edit: false, delete: false, viewLandlordAndLease: false },
+        rooms: {
+          view: true,
+          create: false,
+          edit: false,
+          delete: false,
+          updatePayment: true,
+          editMembers: false,
+          calculateBilling: true,
+        },
+        residence: { view: true, create: false, edit: false, delete: false },
+        assets: { view: true, create: false, edit: false, delete: false },
+        accounts: { manage: false },
+      };
+    case 'staff':
+      return {
+        overview: { view: true, viewProfitAndExpenses: false },
+        buildings: { view: true, create: false, edit: false, delete: false, viewLandlordAndLease: false },
+        rooms: {
+          view: true,
+          create: false,
+          edit: false,
+          delete: false,
+          updatePayment: false,
+          editMembers: true,
+          calculateBilling: true,
+        },
+        residence: { view: true, create: true, edit: true, delete: false },
+        assets: { view: true, create: false, edit: true, delete: false },
+        accounts: { manage: false },
+      };
+    case 'viewer':
+    default:
+      return {
+        overview: { view: true, viewProfitAndExpenses: false },
+        buildings: { view: true, create: false, edit: false, delete: false, viewLandlordAndLease: false },
+        rooms: {
+          view: true,
+          create: false,
+          edit: false,
+          delete: false,
+          updatePayment: false,
+          editMembers: false,
+          calculateBilling: false,
+        },
+        residence: { view: false, create: false, edit: false, delete: false },
+        assets: { view: true, create: false, edit: false, delete: false },
+        accounts: { manage: false },
+      };
+  }
+}
+
+export function normalizeAccountPermissions(
+  role: AccountRole,
+  raw?: Partial<AccountPermissions> | null
+): AccountPermissions {
+  const base = getDefaultPermissionsForRole(role);
+  if (!raw) return base;
+  return {
+    overview: {
+      view: raw.overview?.view ?? base.overview.view,
+      viewProfitAndExpenses:
+        raw.overview?.viewProfitAndExpenses ?? base.overview.viewProfitAndExpenses,
+    },
+    buildings: {
+      view: raw.buildings?.view ?? base.buildings.view,
+      create: raw.buildings?.create ?? base.buildings.create,
+      edit: raw.buildings?.edit ?? base.buildings.edit,
+      delete: raw.buildings?.delete ?? base.buildings.delete,
+      viewLandlordAndLease:
+        raw.buildings?.viewLandlordAndLease ?? base.buildings.viewLandlordAndLease,
+    },
+    rooms: {
+      view: raw.rooms?.view ?? base.rooms.view,
+      create: raw.rooms?.create ?? base.rooms.create,
+      edit: raw.rooms?.edit ?? base.rooms.edit,
+      delete: raw.rooms?.delete ?? base.rooms.delete,
+      updatePayment: raw.rooms?.updatePayment ?? base.rooms.updatePayment,
+      editMembers: raw.rooms?.editMembers ?? base.rooms.editMembers,
+      calculateBilling: raw.rooms?.calculateBilling ?? base.rooms.calculateBilling,
+    },
+    residence: {
+      view: raw.residence?.view ?? base.residence.view,
+      create: raw.residence?.create ?? base.residence.create,
+      edit: raw.residence?.edit ?? base.residence.edit,
+      delete: raw.residence?.delete ?? base.residence.delete,
+    },
+    assets: {
+      view: raw.assets?.view ?? base.assets.view,
+      create: raw.assets?.create ?? base.assets.create,
+      edit: raw.assets?.edit ?? base.assets.edit,
+      delete: raw.assets?.delete ?? base.assets.delete,
+    },
+    accounts: {
+      manage: role === 'admin',
+    },
   };
 }

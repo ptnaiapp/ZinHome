@@ -72,7 +72,16 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
     deleteExpense,
     saveResidence,
     showToast,
+    activePermissions,
   } = useStore();
+
+  const canViewFinance = activePermissions.overview.viewProfitAndExpenses;
+  const canCalcBilling = activePermissions.rooms.calculateBilling;
+  const canUpdatePayment = activePermissions.rooms.updatePayment;
+  const canManageContracts = activePermissions.rooms.create || activePermissions.rooms.edit;
+  const canEditRoom = activePermissions.rooms.edit;
+  const canViewRooms = activePermissions.rooms.view;
+  const canViewResidence = activePermissions.residence.view;
 
   const directoryRef = useRef<HTMLElement | null>(null);
 
@@ -582,49 +591,62 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => openQuickBillingModal('meters')}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-          >
-            <Zap className="w-4 h-4 shrink-0" />
-            <span>+ Chốt điện nước</span>
-          </button>
+          {canCalcBilling && (
+            <button
+              type="button"
+              onClick={() => openQuickBillingModal('meters')}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <Zap className="w-4 h-4 shrink-0" />
+              <span>+ Chốt điện nước</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => openQuickBillingModal('invoice')}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-teal-50 hover:bg-teal-100/80 border border-teal-200 text-[#0F766E] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-          >
-            <MessageSquareText className="w-4 h-4 shrink-0" />
-            <span>+ Tạo hóa đơn & Gửi Zalo</span>
-          </button>
+          {canCalcBilling && (
+            <button
+              type="button"
+              onClick={() => openQuickBillingModal('invoice')}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-teal-50 hover:bg-teal-100/80 border border-teal-200 text-[#0F766E] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <MessageSquareText className="w-4 h-4 shrink-0" />
+              <span>+ Tạo hóa đơn & Gửi Zalo</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={openNewContractModal}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[#E2E8F0] text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-          >
-            <UserPlus className="w-4 h-4 text-[#0D9488] shrink-0" />
-            <span>+ Thêm khách / Hợp đồng</span>
-          </button>
+          {canManageContracts && (
+            <button
+              type="button"
+              onClick={openNewContractModal}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[#E2E8F0] text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <UserPlus className="w-4 h-4 text-[#0D9488] shrink-0" />
+              <span>+ Thêm khách / Hợp đồng</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setExpBuildingId(buildings[0]?.id || '');
-              setShowExpenseModal(true);
-            }}
-            className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[#E2E8F0] text-slate-600 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-          >
-            <Receipt className="w-4 h-4 text-slate-400 shrink-0" />
-            <span>Quản lý chi phí tháng</span>
-          </button>
+          {canViewFinance && (
+            <button
+              type="button"
+              onClick={() => {
+                setExpBuildingId(buildings[0]?.id || '');
+                setShowExpenseModal(true);
+              }}
+              className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[#E2E8F0] text-slate-600 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <Receipt className="w-4 h-4 text-slate-400 shrink-0" />
+              <span>Quản lý chi phí tháng</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* TẦNG 2: Hàng 4 thẻ chỉ số KPI */}
-      <section aria-label="Thống kê tổng quan" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* TẦNG 2: Hàng thẻ chỉ số KPI */}
+      <section
+        aria-label="Thống kê tổng quan"
+        className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${
+          canViewFinance ? 'xl:grid-cols-4' : 'xl:grid-cols-2'
+        }`}
+      >
         {/* Thẻ 1 - Tỷ lệ lấp phòng (clickable -> scroll & filter vacant) */}
         <button
           type="button"
@@ -690,60 +712,64 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
           </div>
         </div>
 
-        {/* Thẻ 3 - Tổng chi phí tháng (clickable -> expense modal) */}
-        <button
-          type="button"
-          onClick={() => {
-            setExpBuildingId(buildings[0]?.id || '');
-            setShowExpenseModal(true);
-          }}
-          className="zin-card p-5 text-left flex flex-col justify-between gap-4 hover:border-[#0D9488]/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D9488]"
-        >
-          <div className="flex items-center justify-between gap-3 w-full">
-            <span className="text-sm font-medium text-slate-500">Tổng chi phí tháng</span>
-            <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-              <Receipt className="w-4 h-4" />
+        {/* Thẻ 3 - Tổng chi phí tháng (chỉ hiện nếu có quyền xem tài chính) */}
+        {canViewFinance && (
+          <button
+            type="button"
+            onClick={() => {
+              setExpBuildingId(buildings[0]?.id || '');
+              setShowExpenseModal(true);
+            }}
+            className="zin-card p-5 text-left flex flex-col justify-between gap-4 hover:border-[#0D9488]/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D9488]"
+          >
+            <div className="flex items-center justify-between gap-3 w-full">
+              <span className="text-sm font-medium text-slate-500">Tổng chi phí tháng</span>
+              <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                <Receipt className="w-4 h-4" />
+              </div>
             </div>
-          </div>
-          <div className="w-full">
-            <p className="text-2xl sm:text-[28px] font-bold text-slate-900 tabular-nums tracking-tight">
-              {formatVND(stats.totalExpense)}
-            </p>
-            <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-              Gồm {expenses.length} khoản chi vận hành & bảo trì · Bấm để xem
-            </p>
-          </div>
-        </button>
+            <div className="w-full">
+              <p className="text-2xl sm:text-[28px] font-bold text-slate-900 tabular-nums tracking-tight">
+                {formatVND(stats.totalExpense)}
+              </p>
+              <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
+                Gồm {expenses.length} khoản chi vận hành & bảo trì · Bấm để xem
+              </p>
+            </div>
+          </button>
+        )}
 
-        {/* Thẻ 4 - Lợi nhuận ròng tạm tính */}
-        <div className="zin-card p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-sm font-medium text-slate-500">Lợi nhuận ròng tạm tính</span>
-            <div
-              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                stats.netProfit >= 0
-                  ? 'bg-emerald-50 text-[#0D9488]'
-                  : 'bg-rose-50 text-rose-600'
-              }`}
-            >
-              <TrendingUp className="w-4 h-4" />
+        {/* Thẻ 4 - Lợi nhuận ròng tạm tính (chỉ hiện nếu có quyền xem tài chính) */}
+        {canViewFinance && (
+          <div className="zin-card p-5 flex flex-col justify-between gap-4">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm font-medium text-slate-500">Lợi nhuận ròng tạm tính</span>
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  stats.netProfit >= 0
+                    ? 'bg-emerald-50 text-[#0D9488]'
+                    : 'bg-rose-50 text-rose-600'
+                }`}
+              >
+                <TrendingUp className="w-4 h-4" />
+              </div>
+            </div>
+            <div>
+              <p
+                className={`text-2xl sm:text-[28px] font-bold tabular-nums tracking-tight ${
+                  stats.netProfit >= 0 ? 'text-[#0D9488]' : 'text-rose-600'
+                }`}
+              >
+                {formatVND(stats.netProfit)}
+              </p>
+              <p className="text-xs text-slate-500 mt-1.5">
+                {stats.netProfit >= 0
+                  ? 'Thực thu tháng này trừ tổng chi phí'
+                  : 'Chi phí hiện đang vượt số tiền đã thu'}
+              </p>
             </div>
           </div>
-          <div>
-            <p
-              className={`text-2xl sm:text-[28px] font-bold tabular-nums tracking-tight ${
-                stats.netProfit >= 0 ? 'text-[#0D9488]' : 'text-rose-600'
-              }`}
-            >
-              {formatVND(stats.netProfit)}
-            </p>
-            <p className="text-xs text-slate-500 mt-1.5">
-              {stats.netProfit >= 0
-                ? 'Thực thu tháng này trừ tổng chi phí'
-                : 'Chi phí hiện đang vượt số tiền đã thu'}
-            </p>
-          </div>
-        </div>
+        )}
       </section>
 
       {/* TẦNG 3: Khu vực "Việc cần xử lý ngay" (Action Center - 2 cột) */}
@@ -840,14 +866,16 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                             </>
                           )}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleQuickMarkPaid(room)}
-                          className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Đã thu</span>
-                        </button>
+                        {canUpdatePayment && (
+                          <button
+                            type="button"
+                            onClick={() => handleQuickMarkPaid(room)}
+                            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Đã thu</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -917,26 +945,28 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRenewRoom(room);
-                            setRenewDate(addMonthsIso(room.contractEnd, 6));
-                          }}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Gia hạn</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmVacantRoom(room)}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
-                        >
-                          Báo trống
-                        </button>
-                      </div>
+                      {canEditRoom && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenewRoom(room);
+                              setRenewDate(addMonthsIso(room.contractEnd, 6));
+                            }}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Gia hạn</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmVacantRoom(room)}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                          >
+                            Báo trống
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -971,14 +1001,16 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                         </p>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => onOpenResidence(res.id)}
-                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap self-start sm:self-auto shrink-0"
-                      >
-                        <FileCheck2 className="w-3.5 h-3.5 text-[#0D9488]" />
-                        <span>Mở hồ sơ</span>
-                      </button>
+                      {canViewResidence && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenResidence(res.id)}
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap self-start sm:self-auto shrink-0"
+                        >
+                          <FileCheck2 className="w-3.5 h-3.5 text-[#0D9488]" />
+                          <span>Mở hồ sơ</span>
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -1077,13 +1109,15 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
             <p className="text-sm text-slate-500 max-w-md mx-auto">
               Bạn có thể chuyển sang tab "Tất cả phòng" hoặc vào mục Sơ đồ phòng để kiểm tra chi tiết.
             </p>
-            <button
-              type="button"
-              onClick={() => onNavigate('rooms')}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
-            >
-              Mở sơ đồ phòng
-            </button>
+            {canViewRooms && (
+              <button
+                type="button"
+                onClick={() => onNavigate('rooms')}
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
+              >
+                Mở sơ đồ phòng
+              </button>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
@@ -1195,16 +1229,19 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                           )}
                         </button>
                       ) : (
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openQuickBillingModal('invoice', room)}
-                            className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
-                          >
-                            <Calculator className="w-3.5 h-3.5 text-[#0D9488]" />
-                            <span>Tính tiền / Hóa đơn</span>
-                          </button>
-                          {!room.isPaidThisMonth &&
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {canCalcBilling && (
+                            <button
+                              type="button"
+                              onClick={() => openQuickBillingModal('invoice', room)}
+                              className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                            >
+                              <Calculator className="w-3.5 h-3.5 text-[#0D9488]" />
+                              <span>Tính tiền / Hóa đơn</span>
+                            </button>
+                          )}
+                          {canUpdatePayment &&
+                          !room.isPaidThisMonth &&
                           (room.status === 'occupied' || room.status === 'expiring') ? (
                             <button
                               type="button"
@@ -1214,7 +1251,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                               <Check className="w-3.5 h-3.5" />
                               <span>Đánh dấu đã thu</span>
                             </button>
-                          ) : (
+                          ) : canViewRooms ? (
                             <button
                               type="button"
                               onClick={() => onNavigate('rooms')}
@@ -1222,6 +1259,10 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                             >
                               <span>Xem sơ đồ phòng</span>
                             </button>
+                          ) : (
+                            <span className="min-h-[42px] px-3 py-2 rounded-xl bg-slate-50 text-slate-500 text-xs font-medium inline-flex items-center justify-center">
+                              Chỉ xem thông tin
+                            </span>
                           )}
                         </div>
                       )}
@@ -1456,20 +1497,24 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                   )}
                   <span>{copiedModalInvoice ? 'Đã sao chép' : 'Copy gửi Zalo'}</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleSaveQuickBilling(selectedBillingRoom.isPaidThisMonth)}
-                  className="min-h-[46px] px-3.5 py-2.5 rounded-xl border border-[#E2E8F0] bg-slate-50 hover:bg-slate-100 text-slate-800 text-sm font-semibold transition-colors"
-                >
-                  Lưu chỉ số
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSaveQuickBilling(true)}
-                  className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
-                >
-                  Đã thu tiền
-                </button>
+                {canCalcBilling && (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveQuickBilling(selectedBillingRoom.isPaidThisMonth)}
+                    className="min-h-[46px] px-3.5 py-2.5 rounded-xl border border-[#E2E8F0] bg-slate-50 hover:bg-slate-100 text-slate-800 text-sm font-semibold transition-colors"
+                  >
+                    Lưu chỉ số
+                  </button>
+                )}
+                {canUpdatePayment && (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveQuickBilling(true)}
+                    className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
+                  >
+                    Đã thu tiền
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1726,7 +1771,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
       )}
 
       {/* MODAL 5: Monthly Expenses Modal */}
-      {showExpenseModal && (
+      {showExpenseModal && canViewFinance && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl max-h-[90vh] flex flex-col">
             <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">

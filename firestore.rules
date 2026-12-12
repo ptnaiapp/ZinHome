@@ -198,6 +198,36 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAccount(data, userId, accountId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'fullName', 'username', 'email', 'phone', 'accessCode',
+          'role', 'status', 'buildingScope', 'allowedBuildingIds', 'permissions', 'note',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'fullName', 'username', 'email', 'phone', 'accessCode',
+          'role', 'status', 'buildingScope', 'allowedBuildingIds', 'permissions', 'note',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id == accountId && isValidId(data.id)
+        && data.ownerId is string && data.ownerId == userId
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.username is string && data.username.size() >= 1 && data.username.size() <= 80
+        && data.email is string && data.email.size() <= 160
+        && data.phone is string && data.phone.size() <= 24
+        && data.accessCode is string && data.accessCode.size() <= 64
+        && data.role in ['admin', 'manager', 'accountant', 'staff', 'viewer']
+        && data.status in ['active', 'locked']
+        && data.buildingScope in ['all', 'specific']
+        && data.allowedBuildingIds is list
+        && data.allowedBuildingIds.size() <= 50
+        && (data.allowedBuildingIds.size() == 0 || (data.allowedBuildingIds[0] is string && data.allowedBuildingIds[0].size() <= 128))
+        && data.permissions is map
+        && data.note is string && data.note.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       allow get: if isValidId(userId) && isVerifiedOwner(userId);
       allow list: if false;
@@ -256,7 +286,8 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'code', 'floor', 'area', 'occupants', 'vehicleCount', 'rentPrice', 'status',
               'tenantName', 'tenantPhone', 'contractStart', 'contractEnd', 'residenceExpiry',
-              'paymentStatus', 'isPaidThisMonth', 'paidAmount', 'parkingFee', 'members',
+              'paymentStatus', 'isPaidThisMonth', 'paidAmount', 'elecOld', 'elecNew',
+              'waterOld', 'waterNew', 'serviceFee', 'parkingFee', 'members',
               'imageUrl', 'description', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
@@ -270,7 +301,8 @@ service cloud.firestore {
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
               'occupants', 'vehicleCount', 'elecOld', 'elecNew', 'waterOld', 'waterNew', 'serviceFee',
-              'parkingFee', 'paymentStatus', 'isPaidThisMonth', 'paidAmount', 'updatedAt'
+              'parkingFee', 'paymentStatus', 'isPaidThisMonth', 'paidAmount', 'members',
+              'tenantName', 'tenantPhone', 'updatedAt'
             ])
           );
         allow delete: if isValidId(userId) && isValidId(roomId) && isVerifiedOwner(userId);
@@ -347,6 +379,30 @@ service cloud.firestore {
             ])
           );
         allow delete: if isValidId(userId) && isValidId(assetId) && isVerifiedOwner(userId);
+      }
+
+      match /accounts/{accountId} {
+        allow get: if isValidId(userId) && isValidId(accountId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(accountId) && isVerifiedOwner(userId)
+          && isValidAccount(incoming(), userId, accountId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(accountId) && isVerifiedOwner(userId)
+          && isValidAccount(incoming(), userId, accountId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'username', 'email', 'phone', 'accessCode',
+              'role', 'status', 'buildingScope', 'allowedBuildingIds',
+              'permissions', 'note', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(userId) && isValidId(accountId) && isVerifiedOwner(userId);
       }
     }
   }

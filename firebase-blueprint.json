@@ -530,6 +530,91 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StaffAccount": {
+      "title": "StaffAccount",
+      "description": "Internal operator or staff account with role preset, building access scope, active/locked status, and granular menu permissions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "accessCode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "manager", "accountant", "staff", "viewer"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "locked"]
+        },
+        "buildingScope": {
+          "type": "string",
+          "enum": ["all", "specific"]
+        },
+        "allowedBuildingIds": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 128 }
+        },
+        "permissions": {
+          "type": "object"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "fullName",
+        "username",
+        "role",
+        "status",
+        "buildingScope",
+        "allowedBuildingIds",
+        "permissions",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -556,6 +641,10 @@
     "/users/{userId}/assets/{assetId}": {
       "schema": { "$ref": "AssetItem" },
       "description": "Building and room inventory assets."
+    },
+    "/users/{userId}/accounts/{accountId}": {
+      "schema": { "$ref": "StaffAccount" },
+      "description": "Staff/operator accounts and role-based permissions managed by the admin."
     }
   }
 }

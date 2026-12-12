@@ -1,4 +1,12 @@
-import { AssetItem, Building, Expense, ResidenceRecord, Room } from '../types';
+import {
+  AssetItem,
+  Building,
+  Expense,
+  ResidenceRecord,
+  Room,
+  StaffAccount,
+  getDefaultPermissionsForRole,
+} from '../types';
 
 export const ROOM_PRESET_IMAGES = [
   {
@@ -30,12 +38,98 @@ export const DEFAULT_HOUSE_RULES = `NỘI QUY TÒA NHÀ ZIN HOME
 5. Phân loại và bỏ rác đúng nơi quy định vào khung giờ thu gom hàng ngày.
 6. Thanh toán tiền phòng và dịch vụ từ ngày 01 đến ngày 05 hàng tháng.`;
 
+export function getDefaultSampleAccounts(ownerId: string): StaffAccount[] {
+  return [
+    {
+      id: 'acc_admin',
+      ownerId,
+      fullName: 'Phạm Thanh Nam',
+      username: 'admin',
+      email: 'admin@zinhome.vn',
+      phone: '0909 100 200',
+      accessCode: '123456',
+      role: 'admin',
+      status: 'active',
+      buildingScope: 'all',
+      allowedBuildingIds: [],
+      permissions: getDefaultPermissionsForRole('admin'),
+      note: 'Tài khoản quản trị cao nhất toàn hệ thống Zin Home.',
+      createdAt: '2026-01-10',
+    },
+    {
+      id: 'acc_manager',
+      ownerId,
+      fullName: 'Trần Minh Quân',
+      username: 'quan.vanhanh',
+      email: 'quan.vh@zinhome.vn',
+      phone: '0908 312 455',
+      accessCode: '111222',
+      role: 'manager',
+      status: 'active',
+      buildingScope: 'all',
+      allowedBuildingIds: [],
+      permissions: getDefaultPermissionsForRole('manager'),
+      note: 'Quản lý vận hành chung, ẩn số liệu lợi nhuận và hợp đồng gốc chủ nhà.',
+      createdAt: '2026-03-15',
+    },
+    {
+      id: 'acc_accountant',
+      ownerId,
+      fullName: 'Lê Thị Thu Hà',
+      username: 'ha.ketoan',
+      email: 'ha.kt@zinhome.vn',
+      phone: '0912 667 890',
+      accessCode: '222333',
+      role: 'accountant',
+      status: 'active',
+      buildingScope: 'all',
+      allowedBuildingIds: [],
+      permissions: getDefaultPermissionsForRole('accountant'),
+      note: 'Phụ trách tổng hợp thu chi, chốt điện nước và thu tiền phòng.',
+      createdAt: '2026-04-02',
+    },
+    {
+      id: 'acc_staff_bt',
+      ownerId,
+      fullName: 'Nguyễn Hoàng Phúc',
+      username: 'phuc.binhthanh',
+      email: 'phuc.bt@zinhome.vn',
+      phone: '0933 445 811',
+      accessCode: '333444',
+      role: 'staff',
+      status: 'active',
+      buildingScope: 'specific',
+      allowedBuildingIds: ['bld_binhthanh'],
+      permissions: getDefaultPermissionsForRole('staff'),
+      note: 'Chỉ phụ trách tòa nhà Bình Thạnh: chốt điện nước, tạm trú & kiểm tra tài sản.',
+      createdAt: '2026-06-20',
+    },
+    {
+      id: 'acc_viewer_locked',
+      ownerId,
+      fullName: 'Đỗ Ngọc Linh',
+      username: 'linh.ctv',
+      email: 'linh.ctv@zinhome.vn',
+      phone: '0977 201 334',
+      accessCode: '444555',
+      role: 'viewer',
+      status: 'locked',
+      buildingScope: 'specific',
+      allowedBuildingIds: ['bld_phunhuan'],
+      permissions: getDefaultPermissionsForRole('viewer'),
+      note: 'Cộng tác viên dẫn khách tòa Phú Nhuận (đang tạm khóa quyền truy cập).',
+      createdAt: '2026-08-05',
+    },
+  ];
+}
+
 export function getInitialSampleData(ownerId: string): {
   buildings: Building[];
   rooms: Room[];
   expenses: Expense[];
   residences: ResidenceRecord[];
   assets: AssetItem[];
+  accounts: StaffAccount[];
 } {
   const buildings: Building[] = [
     {
@@ -836,5 +930,7 @@ export function getInitialSampleData(ownerId: string): {
     },
   ];
 
-  return { buildings, rooms, expenses, residences, assets };
+  const accounts = getDefaultSampleAccounts(ownerId);
+
+  return { buildings, rooms, expenses, residences, assets, accounts };
 }

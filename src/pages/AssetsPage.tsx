@@ -42,10 +42,15 @@ export function AssetsPage() {
     buildings,
     rooms,
     assets,
+    activePermissions,
     saveAsset,
     updateAssetCondition,
     deleteAsset,
   } = useStore();
+
+  const canCreate = activePermissions.assets.create;
+  const canEdit = activePermissions.assets.edit;
+  const canDelete = activePermissions.assets.delete;
 
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>('all');
   const [scopeFilter, setScopeFilter] = useState<'all' | AssetScope>('all');
@@ -113,8 +118,11 @@ export function AssetsPage() {
     setModalOpen(true);
   };
 
+  const canSubmitModal = editingAsset ? canEdit : canCreate;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canSubmitModal) return;
     if (!formBuildingId || !formName.trim()) return;
 
     const assignedRoom =
@@ -155,15 +163,17 @@ export function AssetsPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          disabled={buildings.length === 0}
-          className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Thêm tài sản</span>
-        </button>
+        {canCreate && (
+          <button
+            type="button"
+            onClick={openCreateModal}
+            disabled={buildings.length === 0}
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Thêm tài sản</span>
+          </button>
+        )}
       </div>
 
       {/* Filters Bar */}
@@ -273,44 +283,56 @@ export function AssetsPage() {
                 <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${CONDITION_DOT[ast.condition]}`} />
-                    <select
-                      aria-label={`Tình trạng của ${ast.name}`}
-                      value={ast.condition}
-                      onChange={(e) =>
-                        updateAssetCondition(
-                          ast.id,
-                          e.target.value as AssetCondition,
-                          ast.note
-                        )
-                      }
-                      className={`min-h-[38px] pr-2 py-1 text-xs font-semibold bg-transparent focus:outline-none cursor-pointer ${CONDITION_COLOR[ast.condition]}`}
-                    >
-                      {(Object.keys(ASSET_CONDITION_LABELS) as AssetCondition[]).map((c) => (
-                        <option key={c} value={c} className="text-slate-900">
-                          {ASSET_CONDITION_LABELS[c]}
-                        </option>
-                      ))}
-                    </select>
+                    {canEdit ? (
+                      <select
+                        aria-label={`Tình trạng của ${ast.name}`}
+                        value={ast.condition}
+                        onChange={(e) =>
+                          updateAssetCondition(
+                            ast.id,
+                            e.target.value as AssetCondition,
+                            ast.note
+                          )
+                        }
+                        className={`min-h-[38px] pr-2 py-1 text-xs font-semibold bg-transparent focus:outline-none cursor-pointer ${CONDITION_COLOR[ast.condition]}`}
+                      >
+                        {(Object.keys(ASSET_CONDITION_LABELS) as AssetCondition[]).map((c) => (
+                          <option key={c} value={c} className="text-slate-900">
+                            {ASSET_CONDITION_LABELS[c]}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <span className={`py-1 text-xs font-semibold ${CONDITION_COLOR[ast.condition]}`}>
+                        {ASSET_CONDITION_LABELS[ast.condition]}
+                      </span>
+                    )}
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(ast)}
-                      aria-label={`Chỉnh sửa ${ast.name}`}
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
-                    >
-                      <Edit3 className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteAsset(ast.id)}
-                      aria-label={`Xóa ${ast.name}`}
-                      className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                  {(canEdit || canDelete) && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(ast)}
+                          aria-label={`Chỉnh sửa ${ast.name}`}
+                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => deleteAsset(ast.id)}
+                          aria-label={`Xóa ${ast.name}`}
+                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               </article>
             );
@@ -319,7 +341,7 @@ export function AssetsPage() {
       )}
 
       {/* Add / Edit Asset Modal */}
-      {modalOpen && (
+      {modalOpen && canSubmitModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl max-h-[90vh] flex flex-col">
             <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">

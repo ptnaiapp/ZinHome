@@ -119,7 +119,13 @@ export function BuildingDetailModal({
   vacantCount,
   onClose,
 }: BuildingDetailModalProps) {
-  const { saveBuilding, deleteBuilding, showToast } = useStore();
+  const { saveBuilding, deleteBuilding, showToast, activePermissions } = useStore();
+  const canEdit = activePermissions.buildings.edit;
+  const canDelete = activePermissions.buildings.delete;
+  const canViewLandlordAndLease = activePermissions.buildings.viewLandlordAndLease;
+  const canAddPccc = activePermissions.buildings.edit || activePermissions.assets.create;
+  const canEditPccc = activePermissions.buildings.edit || activePermissions.assets.edit;
+  const canDeletePccc = activePermissions.buildings.edit || activePermissions.assets.delete;
   const [activeTab, setActiveTab] = useState<DetailTab>('media');
   const [draft, setDraft] = useState<Building>(() => ({ ...building }));
   const [slideIdx, setSlideIdx] = useState<number>(building.coverImageIndex || 0);
@@ -417,11 +423,15 @@ export function BuildingDetailModal({
   const tabs: { id: DetailTab; label: string; alertDot?: boolean }[] = [
     { id: 'media', label: 'Ảnh & Mặt bằng' },
     { id: 'info', label: 'Thông tin & Giá DV' },
-    {
-      id: 'landlord',
-      label: 'Chủ nhà & HĐ',
-      alertDot: alerts.leaseSeverity !== 'none',
-    },
+    ...(canViewLandlordAndLease
+      ? [
+          {
+            id: 'landlord' as const,
+            label: 'Chủ nhà & HĐ',
+            alertDot: alerts.leaseSeverity !== 'none',
+          },
+        ]
+      : []),
     {
       id: 'pccc',
       label: `Thiết bị PCCC (${draft.pcccItems.length})`,
@@ -494,25 +504,27 @@ export function BuildingDetailModal({
                       Chọn ảnh làm ảnh bìa hiển thị ngoài danh sách hoặc phóng to để xem chi tiết.
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      ref={slideUploadRef}
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      onChange={handleUploadSlideImages}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      disabled={uploadingMedia}
-                      onClick={() => slideUploadRef.current?.click()}
-                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
-                    >
-                      <ImagePlus className="w-4 h-4" />
-                      <span>{uploadingMedia ? 'Đang xử lý...' : 'Tải ảnh từ máy'}</span>
-                    </button>
-                  </div>
+                  {canEdit && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={slideUploadRef}
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={handleUploadSlideImages}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingMedia}
+                        onClick={() => slideUploadRef.current?.click()}
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <ImagePlus className="w-4 h-4" />
+                        <span>{uploadingMedia ? 'Đang xử lý...' : 'Tải ảnh từ máy'}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Main Carousel Viewer */}
@@ -585,7 +597,7 @@ export function BuildingDetailModal({
                               <span className="hidden sm:inline">Phóng to</span>
                             </button>
                           )}
-                          {draft.coverImageIndex !== safeSlideIdx && (
+                          {canEdit && draft.coverImageIndex !== safeSlideIdx && (
                             <button
                               type="button"
                               onClick={() => handleSetCover(safeSlideIdx)}
@@ -595,14 +607,16 @@ export function BuildingDetailModal({
                               <span>Đặt ảnh bìa</span>
                             </button>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveSlideImage(safeSlideIdx)}
-                            aria-label="Xóa ảnh đang xem"
-                            className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-rose-50 text-rose-600 text-xs font-semibold inline-flex items-center gap-1 shadow-sm"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSlideImage(safeSlideIdx)}
+                              aria-label="Xóa ảnh đang xem"
+                              className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-rose-50 text-rose-600 text-xs font-semibold inline-flex items-center gap-1 shadow-sm"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -640,25 +654,27 @@ export function BuildingDetailModal({
                 )}
 
                 {/* Add by URL */}
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <div className="relative flex-1">
-                    <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="url"
-                      value={imageUrlInput}
-                      onChange={(e) => setImageUrlInput(e.target.value)}
-                      placeholder="Hoặc dán đường dẫn ảnh (https://...)"
-                      className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
-                    />
+                {canEdit && (
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="url"
+                        value={imageUrlInput}
+                        onChange={(e) => setImageUrlInput(e.target.value)}
+                        placeholder="Hoặc dán đường dẫn ảnh (https://...)"
+                        className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAddSlideUrl}
+                      className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap"
+                    >
+                      + Thêm link ảnh
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleAddSlideUrl}
-                    className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap"
-                  >
-                    + Thêm link ảnh
-                  </button>
-                </div>
+                )}
               </section>
 
               {/* Floor Plan Section */}
@@ -673,24 +689,26 @@ export function BuildingDetailModal({
                       Lưu sơ đồ mặt bằng từng tầng để tiện tra cứu khi vận hành hoặc dẫn khách xem phòng.
                     </p>
                   </div>
-                  <div>
-                    <input
-                      ref={floorPlanUploadRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleUploadFloorPlan}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      disabled={uploadingMedia}
-                      onClick={() => floorPlanUploadRef.current?.click()}
-                      className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <Upload className="w-3.5 h-3.5 text-[#0D9488]" />
-                      <span>Tải ảnh mặt bằng</span>
-                    </button>
-                  </div>
+                  {canEdit && (
+                    <div>
+                      <input
+                        ref={floorPlanUploadRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleUploadFloorPlan}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingMedia}
+                        onClick={() => floorPlanUploadRef.current?.click()}
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Upload className="w-3.5 h-3.5 text-[#0D9488]" />
+                        <span>Tải ảnh mặt bằng</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
@@ -719,19 +737,21 @@ export function BuildingDetailModal({
                             <Maximize2 className="w-3.5 h-3.5" />
                             <span>Phóng to</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              if (draft.floorPlanImage.startsWith('idb_')) {
-                                await deleteLocalFileData(draft.floorPlanImage);
-                              }
-                              await persistDraftImmediate({ ...draft, floorPlanImage: '' });
-                            }}
-                            aria-label="Xóa ảnh mặt bằng"
-                            className="min-h-[34px] px-2 py-1 rounded-lg bg-white/95 border border-[#E2E8F0] text-rose-600 text-xs font-semibold shadow-xs"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (draft.floorPlanImage.startsWith('idb_')) {
+                                  await deleteLocalFileData(draft.floorPlanImage);
+                                }
+                                await persistDraftImmediate({ ...draft, floorPlanImage: '' });
+                              }}
+                              aria-label="Xóa ảnh mặt bằng"
+                              className="min-h-[34px] px-2 py-1 rounded-lg bg-white/95 border border-[#E2E8F0] text-rose-600 text-xs font-semibold shadow-xs"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ) : (
@@ -749,28 +769,31 @@ export function BuildingDetailModal({
                       </label>
                       <textarea
                         rows={4}
+                        disabled={!canEdit}
                         value={draft.floorPlanNote}
                         onChange={(e) => setDraft({ ...draft, floorPlanNote: e.target.value })}
                         placeholder="Ví dụ: Tầng 1 để xe + 2 phòng, tầng 2-4 mỗi tầng 4 phòng, lối thoát hiểm phía sau..."
-                        className="w-full px-3 py-2.5 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#E2E8F0] text-sm disabled:bg-slate-50 focus:outline-none focus:border-[#0D9488]"
                       />
                     </div>
-                    <div className="flex gap-2">
-                      <input
-                        type="url"
-                        value={floorPlanUrlInput}
-                        onChange={(e) => setFloorPlanUrlInput(e.target.value)}
-                        placeholder="Hoặc dán link ảnh mặt bằng..."
-                        className="flex-1 min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs focus:outline-none focus:border-[#0D9488]"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleSetFloorPlanUrl}
-                        className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
-                      >
-                        Áp dụng link
-                      </button>
-                    </div>
+                    {canEdit && (
+                      <div className="flex gap-2">
+                        <input
+                          type="url"
+                          value={floorPlanUrlInput}
+                          onChange={(e) => setFloorPlanUrlInput(e.target.value)}
+                          placeholder="Hoặc dán link ảnh mặt bằng..."
+                          className="flex-1 min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs focus:outline-none focus:border-[#0D9488]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSetFloorPlanUrl}
+                          className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                        >
+                          Áp dụng link
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </section>
@@ -779,7 +802,7 @@ export function BuildingDetailModal({
 
           {/* TAB 2: THÔNG TIN CƠ BẢN & CẤU HÌNH GIÁ ĐIỆN, NƯỚC, DỊCH VỤ */}
           {activeTab === 'info' && (
-            <div className="space-y-6">
+            <fieldset disabled={!canEdit} className="space-y-6 disabled:opacity-90">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -983,11 +1006,11 @@ export function BuildingDetailModal({
                   </div>
                 </div>
               </div>
-            </div>
+            </fieldset>
           )}
 
           {/* TAB 3: CHỦ NHÀ & HỢP ĐỒNG THUÊ NGUYÊN CĂN */}
-          {activeTab === 'landlord' && (
+          {activeTab === 'landlord' && canViewLandlordAndLease && (
             <div className="space-y-6">
               {/* Lease Status Banner */}
               {alerts.leaseAlertLabel && (
@@ -1102,25 +1125,27 @@ export function BuildingDetailModal({
                       Hỗ trợ tải lên nhiều trang ảnh chụp (JPG, PNG) hoặc tệp PDF hợp đồng để xem và tải về bất cứ lúc nào.
                     </p>
                   </div>
-                  <div>
-                    <input
-                      ref={leaseFileUploadRef}
-                      type="file"
-                      accept="image/*,.pdf,application/pdf"
-                      multiple
-                      onChange={handleUploadLeaseFiles}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      disabled={uploadingMedia}
-                      onClick={() => leaseFileUploadRef.current?.click()}
-                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <Upload className="w-4 h-4" />
-                      <span>{uploadingMedia ? 'Đang tải...' : 'Tải lên Hợp đồng (Ảnh / PDF)'}</span>
-                    </button>
-                  </div>
+                  {canEdit && (
+                    <div>
+                      <input
+                        ref={leaseFileUploadRef}
+                        type="file"
+                        accept="image/*,.pdf,application/pdf"
+                        multiple
+                        onChange={handleUploadLeaseFiles}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        disabled={uploadingMedia}
+                        onClick={() => leaseFileUploadRef.current?.click()}
+                        className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <Upload className="w-4 h-4" />
+                        <span>{uploadingMedia ? 'Đang tải...' : 'Tải lên Hợp đồng (Ảnh / PDF)'}</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {draft.leaseFiles.length === 0 ? (
@@ -1172,14 +1197,16 @@ export function BuildingDetailModal({
                               <Download className="w-3.5 h-3.5" />
                               <span className="hidden sm:inline">Tải xuống</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteLeaseFile(file)}
-                              aria-label={`Xóa ${file.name}`}
-                              className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-rose-200 hover:bg-rose-50 text-rose-600 text-xs font-semibold"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteLeaseFile(file)}
+                                aria-label={`Xóa ${file.name}`}
+                                className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-rose-200 hover:bg-rose-50 text-rose-600 text-xs font-semibold"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -1203,14 +1230,16 @@ export function BuildingDetailModal({
                     Tự động cảnh báo các thiết bị sắp đến hạn nạp sạc, thay pin hoặc quá hạn kiểm định trong 30 ngày.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => openPcccForm()}
-                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Thêm thiết bị PCCC</span>
-                </button>
+                {canAddPccc && (
+                  <button
+                    type="button"
+                    onClick={() => openPcccForm()}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Thêm thiết bị PCCC</span>
+                  </button>
+                )}
               </div>
 
               {showAddPccc && (
@@ -1375,35 +1404,41 @@ export function BuildingDetailModal({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleExtendPccc(item, 6)}
-                            className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
-                          >
-                            +6 tháng
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleExtendPccc(item, 12)}
-                            className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
-                          >
-                            +12 tháng
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openPcccForm(item)}
-                            className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
-                          >
-                            Sửa
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeletePccc(item.id)}
-                            aria-label={`Xóa ${item.name}`}
-                            className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 text-xs font-semibold"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canEditPccc && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleExtendPccc(item, 6)}
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                              >
+                                +6 tháng
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleExtendPccc(item, 12)}
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                              >
+                                +12 tháng
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openPcccForm(item)}
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                              >
+                                Sửa
+                              </button>
+                            </>
+                          )}
+                          {canDeletePccc && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePccc(item.id)}
+                              aria-label={`Xóa ${item.name}`}
+                              className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 text-xs font-semibold"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -1424,13 +1459,15 @@ export function BuildingDetailModal({
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setDraft({ ...draft, houseRules: DEFAULT_HOUSE_RULES })}
-                    className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700"
-                  >
-                    Dùng mẫu chuẩn
-                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, houseRules: DEFAULT_HOUSE_RULES })}
+                      className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                    >
+                      Dùng mẫu chuẩn
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleCopyHouseRules}
@@ -1444,10 +1481,11 @@ export function BuildingDetailModal({
 
               <textarea
                 rows={11}
+                disabled={!canEdit}
                 value={draft.houseRules}
                 onChange={(e) => setDraft({ ...draft, houseRules: e.target.value })}
                 placeholder="Nhập nội quy giờ giấc, gửi xe, PCCC, giữ vệ sinh chung..."
-                className="w-full px-4 py-3 rounded-2xl border border-[#E2E8F0] text-sm leading-relaxed focus:outline-none focus:border-[#0D9488]"
+                className="w-full px-4 py-3 rounded-2xl border border-[#E2E8F0] text-sm leading-relaxed disabled:bg-slate-50 focus:outline-none focus:border-[#0D9488]"
               />
             </div>
           )}
@@ -1456,7 +1494,7 @@ export function BuildingDetailModal({
         {/* Modal Footer */}
         <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div>
-            {!confirmDelete ? (
+            {canDelete && (!confirmDelete ? (
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}
@@ -1488,7 +1526,7 @@ export function BuildingDetailModal({
                   Hủy
                 </button>
               </div>
-            )}
+            ))}
           </div>
 
           <div className="flex items-center gap-2.5 ml-auto">
@@ -1499,14 +1537,16 @@ export function BuildingDetailModal({
             >
               Đóng
             </button>
-            <button
-              type="button"
-              onClick={() => handleSaveAll()}
-              className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold inline-flex items-center gap-1.5"
-            >
-              <UserCheck className="w-4 h-4" />
-              <span>Lưu hồ sơ tòa nhà</span>
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => handleSaveAll()}
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold inline-flex items-center gap-1.5"
+              >
+                <UserCheck className="w-4 h-4" />
+                <span>Lưu hồ sơ tòa nhà</span>
+              </button>
+            )}
           </div>
         </div>
       </div>
