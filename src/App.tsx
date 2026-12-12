@@ -3,14 +3,21 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { OverviewPage } from './pages/OverviewPage';
-import { BuildingsRoomsPage } from './pages/BuildingsRoomsPage';
+import { BuildingsPage } from './pages/BuildingsPage';
+import { RoomsPage } from './pages/RoomsPage';
 import { ResidencePage } from './pages/ResidencePage';
 import { AssetsPage } from './pages/AssetsPage';
 import { NavTab } from './types';
 
 function MainAppContent() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [targetResidenceId, setTargetResidenceId] = useState<string | null>(null);
   const { loadingData } = useStore();
+
+  const handleOpenResidence = (residenceId: string) => {
+    setTargetResidenceId(residenceId);
+    setActiveTab('residence');
+  };
 
   return (
     <Layout activeTab={activeTab} onChangeTab={setActiveTab}>
@@ -25,9 +32,20 @@ function MainAppContent() {
         </div>
       ) : (
         <>
-          {activeTab === 'overview' && <OverviewPage onNavigate={setActiveTab} />}
-          {activeTab === 'buildings' && <BuildingsRoomsPage />}
-          {activeTab === 'residence' && <ResidencePage />}
+          {activeTab === 'overview' && (
+            <OverviewPage
+              onNavigate={setActiveTab}
+              onOpenResidence={handleOpenResidence}
+            />
+          )}
+          {activeTab === 'buildings' && <BuildingsPage />}
+          {activeTab === 'rooms' && <RoomsPage onNavigate={setActiveTab} />}
+          {activeTab === 'residence' && (
+            <ResidencePage
+              initialResidenceId={targetResidenceId}
+              onConsumeInitial={() => setTargetResidenceId(null)}
+            />
+          )}
           {activeTab === 'assets' && <AssetsPage />}
         </>
       )}

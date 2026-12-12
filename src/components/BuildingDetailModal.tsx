@@ -1,0 +1,1590 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  Eye,
+  FileText,
+  Flame,
+  ImagePlus,
+  Link2,
+  Map as MapIcon,
+  Maximize2,
+  Phone,
+  Plus,
+  ShieldCheck,
+  Star,
+  Trash2,
+  Upload,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import {
+  Building,
+  BuildingLeaseFile,
+  PcccItem,
+  WaterMode,
+  createSafeId,
+  formatVND,
+  getBuildingAlerts,
+  getDaysUntil,
+} from '../types';
+import { useStore } from '../context/StoreContext';
+import {
+  deleteLocalFileData,
+  getLocalDocImage,
+  readLeaseAttachmentFile,
+  compressImageFile,
+  saveLocalDocImage,
+} from '../lib/documentStorage';
+import { DEFAULT_HOUSE_RULES } from '../data/sampleData';
+
+interface BuildingDetailModalProps {
+  building: Building;
+  roomCount: number;
+  vacantCount: number;
+  onClose: () => void;
+}
+
+type DetailTab = 'media' | 'info' | 'landlord' | 'pccc' | 'rules';
+
+function useResolvedSrc(refOrUrl: string): string {
+  const [src, setSrc] = useState<string>(() =>
+    refOrUrl && (refOrUrl.startsWith('/') || refOrUrl.startsWith('http') || refOrUrl.startsWith('data:'))
+      ? refOrUrl
+      : ''
+  );
+
+  useEffect(() => {
+    let active = true;
+    if (!refOrUrl) {
+      setSrc('');
+      return;
+    }
+    if (refOrUrl.startsWith('/') || refOrUrl.startsWith('http') || refOrUrl.startsWith('data:')) {
+      setSrc(refOrUrl);
+      return;
+    }
+    getLocalDocImage(refOrUrl).then((resolved) => {
+      if (active) setSrc(resolved || '');
+    });
+    return () => {
+      active = false;
+    };
+  }, [refOrUrl]);
+
+  return src;
+}
+
+function SlideThumbnail({
+  refOrUrl,
+  isActive,
+  isCover,
+  onSelect,
+}: {
+  refOrUrl: string;
+  isActive: boolean;
+  isCover: boolean;
+  onSelect: () => void;
+}) {
+  const src = useResolvedSrc(refOrUrl);
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      className={`relative w-20 h-14 rounded-xl overflow-hidden border-2 shrink-0 transition-all ${
+        isActive ? 'border-[#0D9488] ring-2 ring-[#0D9488]/25' : 'border-[#E2E8F0] opacity-80 hover:opacity-100'
+      }`}
+    >
+      {src ? (
+        <img src={src} alt="Ảnh thu nhỏ tòa nhà" className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+      ) : (
+        <div className="w-full h-full bg-slate-100" />
+      )}
+      {isCover && (
+        <span className="absolute top-1 left-1 w-4 h-4 rounded-full bg-[#0D9488] text-white flex items-center justify-center">
+          <Star className="w-2.5 h-2.5 fill-current" />
+        </span>
+      )}
+    </button>
+  );
+}
+
+export function BuildingDetailModal({
+  building,
+  roomCount,
+  vacantCount,
+  onClose,
+}: BuildingDetailModalProps) {
+  const { saveBuilding, deleteBuilding, showToast } = useStore();
+  const [activeTab, setActiveTab] = useState<DetailTab>('media');
+  const [draft, setDraft] = useState<Building>(() => ({ ...building }));
+  const [slideIdx, setSlideIdx] = useState<number>(building.coverImageIndex || 0);
+  const [imageUrlInput, setImageUrlInput] = useState('');
+  const [floorPlanUrlInput, setFloorPlanUrlInput] = useState('');
+  const [zoomImageSrc, setZoomImageSrc] = useState<string | null>(null);
+  const [zoomTitle, setZoomTitle] = useState('');
+  const [viewerLeaseFile, setViewerLeaseFile] = useState<{
+    file: BuildingLeaseFile;
+    dataUrl: string;
+  } | null>(null);
+  const [copiedPhone, setCopiedPhone] = useState(false);
+  const [copiedRules, setCopiedRules] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [uploadingMedia, setUploadingMedia] = useState(false);
+
+  // PCCC form state
+  const [showAddPccc, setShowAddPccc] = useState(false);
+  const [editingPcccId, setEditingPcccId] = useState<string | null>(null);
+  const [pName, setPName] = useState('');
+  const [pQty, setPQty] = useState('2');
+  const [pLocation, setPLocation] = useState('');
+  const [pLastChecked, setPLastChecked] = useState('2026-12-12');
+  const [pExpiryDate, setPExpiryDate] = useState('');
+  const [pNote, setPNote] = useState('');
+
+  const slideUploadRef = useRef<HTMLInputElement | null>(null);
+  const floorPlanUploadRef = useRef<HTMLInputElement | null>(null);
+  const leaseFileUploadRef = useRef<HTMLInputElement | null>(null);
+
+  const safeSlideIdx =
+    draft.images.length > 0 ? Math.min(Math.max(0, slideIdx), draft.images.length - 1) : 0;
+  const activeSlideSrc = useResolvedSrc(draft.images[safeSlideIdx] || '');
+  const floorPlanSrc = useResolvedSrc(draft.floorPlanImage || '');
+
+  const alerts = useMemo(() => getBuildingAlerts(draft), [draft]);
+
+  const persistDraftImmediate = async (next: Building) => {
+    setDraft(next);
+    await saveBuilding(next, false);
+  };
+
+  const handleSaveAll = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!draft.name.trim() || !draft.address.trim()) {
+      showToast('Vui lòng nhập đầy đủ tên và địa chỉ tòa nhà');
+      return;
+    }
+    await saveBuilding(draft, false);
+    onClose();
+  };
+
+  // --- Media handlers ---
+  const handleUploadSlideImages = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setUploadingMedia(true);
+    try {
+      const addedRefs: string[] = [];
+      for (const file of Array.from(files)) {
+        if (draft.images.length + addedRefs.length >= 15) break;
+        const dataUrl = await compressImageFile(file);
+        const key = createSafeId('idb_bld_img');
+        await saveLocalDocImage(key, dataUrl);
+        addedRefs.push(key);
+      }
+      if (addedRefs.length > 0) {
+        const nextImages = [...draft.images, ...addedRefs].slice(0, 15);
+        const next = { ...draft, images: nextImages };
+        await persistDraftImmediate(next);
+        setSlideIdx(nextImages.length - 1);
+      }
+    } catch {
+      showToast('Không thể đọc tệp ảnh vừa chọn');
+    } finally {
+      setUploadingMedia(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleAddSlideUrl = async () => {
+    const url = imageUrlInput.trim();
+    if (!url) return;
+    if (draft.images.length >= 15) {
+      showToast('Tối đa 15 ảnh trong bộ sưu tập tòa nhà');
+      return;
+    }
+    const nextImages = [...draft.images, url];
+    const next = { ...draft, images: nextImages };
+    setImageUrlInput('');
+    await persistDraftImmediate(next);
+    setSlideIdx(nextImages.length - 1);
+  };
+
+  const handleSetCover = async (idx: number) => {
+    const next = { ...draft, coverImageIndex: idx };
+    await persistDraftImmediate(next);
+  };
+
+  const handleRemoveSlideImage = async (idx: number) => {
+    const removed = draft.images[idx];
+    if (removed?.startsWith('idb_')) {
+      await deleteLocalFileData(removed);
+    }
+    const nextImages = draft.images.filter((_, i) => i !== idx);
+    const nextCover =
+      nextImages.length === 0
+        ? 0
+        : draft.coverImageIndex >= nextImages.length
+          ? 0
+          : draft.coverImageIndex;
+    const next = { ...draft, images: nextImages, coverImageIndex: nextCover };
+    setSlideIdx(Math.max(0, Math.min(idx, nextImages.length - 1)));
+    await persistDraftImmediate(next);
+  };
+
+  const handleUploadFloorPlan = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingMedia(true);
+    try {
+      const dataUrl = await compressImageFile(file);
+      const key = createSafeId('idb_bld_plan');
+      await saveLocalDocImage(key, dataUrl);
+      if (draft.floorPlanImage.startsWith('idb_')) {
+        await deleteLocalFileData(draft.floorPlanImage);
+      }
+      await persistDraftImmediate({ ...draft, floorPlanImage: key });
+    } catch {
+      showToast('Không thể tải ảnh mặt bằng');
+    } finally {
+      setUploadingMedia(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSetFloorPlanUrl = async () => {
+    const url = floorPlanUrlInput.trim();
+    if (!url) return;
+    setFloorPlanUrlInput('');
+    await persistDraftImmediate({ ...draft, floorPlanImage: url });
+  };
+
+  // --- Lease File handlers ---
+  const handleUploadLeaseFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    setUploadingMedia(true);
+    try {
+      const added: BuildingLeaseFile[] = [];
+      for (const file of Array.from(files)) {
+        if (draft.leaseFiles.length + added.length >= 15) break;
+        const { dataUrl, mimeType, sizeLabel } = await readLeaseAttachmentFile(file);
+        const key = createSafeId('idb_lease');
+        await saveLocalDocImage(key, dataUrl);
+        added.push({
+          id: createSafeId('lf'),
+          name: file.name,
+          mimeType,
+          fileRef: key,
+          uploadedAt: '2026-12-12',
+          sizeLabel,
+        });
+      }
+      if (added.length > 0) {
+        await persistDraftImmediate({
+          ...draft,
+          leaseFiles: [...added, ...draft.leaseFiles].slice(0, 15),
+        });
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể tải tệp hợp đồng');
+    } finally {
+      setUploadingMedia(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleViewLeaseFile = async (file: BuildingLeaseFile) => {
+    const resolved = await getLocalDocImage(file.fileRef);
+    if (!resolved) {
+      showToast('Không tìm thấy dữ liệu tệp trên thiết bị này');
+      return;
+    }
+    setViewerLeaseFile({ file, dataUrl: resolved });
+  };
+
+  const handleDownloadLeaseFile = async (file: BuildingLeaseFile) => {
+    const resolved = await getLocalDocImage(file.fileRef);
+    if (!resolved) {
+      showToast('Không tìm thấy tệp để tải xuống');
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = resolved;
+    link.download = file.name || 'hop-dong-thue-nguyen-can';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleDeleteLeaseFile = async (file: BuildingLeaseFile) => {
+    if (file.fileRef.startsWith('idb_')) {
+      await deleteLocalFileData(file.fileRef);
+    }
+    await persistDraftImmediate({
+      ...draft,
+      leaseFiles: draft.leaseFiles.filter((f) => f.id !== file.id),
+    });
+  };
+
+  // --- PCCC handlers ---
+  const openPcccForm = (item?: PcccItem) => {
+    if (item) {
+      setEditingPcccId(item.id);
+      setPName(item.name);
+      setPQty(String(item.quantity));
+      setPLocation(item.location);
+      setPLastChecked(item.lastChecked || '2026-12-12');
+      setPExpiryDate(item.expiryDate || '');
+      setPNote(item.note || '');
+    } else {
+      setEditingPcccId(null);
+      setPName('');
+      setPQty('2');
+      setPLocation('');
+      setPLastChecked('2026-12-12');
+      setPExpiryDate('2027-06-12');
+      setPNote('');
+    }
+    setShowAddPccc(true);
+  };
+
+  const handleSavePccc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pName.trim()) return;
+    const item: PcccItem = {
+      id: editingPcccId || createSafeId('pccc'),
+      name: pName.trim(),
+      quantity: Math.max(1, Number(pQty) || 1),
+      location: pLocation.trim(),
+      lastChecked: pLastChecked,
+      expiryDate: pExpiryDate,
+      note: pNote.trim(),
+    };
+    const nextList = editingPcccId
+      ? draft.pcccItems.map((p) => (p.id === editingPcccId ? item : p))
+      : [item, ...draft.pcccItems];
+    setShowAddPccc(false);
+    setEditingPcccId(null);
+    await persistDraftImmediate({ ...draft, pcccItems: nextList });
+  };
+
+  const handleExtendPccc = async (item: PcccItem, months: number) => {
+    const base = item.expiryDate ? new Date(item.expiryDate) : new Date();
+    const target = new Date(base.getFullYear(), base.getMonth() + months, base.getDate());
+    const nextExpiry = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}-${String(target.getDate()).padStart(2, '0')}`;
+    const nextList = draft.pcccItems.map((p) =>
+      p.id === item.id ? { ...p, lastChecked: '2026-12-12', expiryDate: nextExpiry } : p
+    );
+    await persistDraftImmediate({ ...draft, pcccItems: nextList });
+  };
+
+  const handleDeletePccc = async (id: string) => {
+    await persistDraftImmediate({
+      ...draft,
+      pcccItems: draft.pcccItems.filter((p) => p.id !== id),
+    });
+  };
+
+  // --- Copy handlers ---
+  const handleCopyPhone = async () => {
+    if (!draft.landlordPhone) return;
+    try {
+      await navigator.clipboard.writeText(draft.landlordPhone);
+      setCopiedPhone(true);
+      showToast('Đã sao chép số điện thoại chủ nhà');
+      setTimeout(() => setCopiedPhone(false), 2000);
+    } catch {
+      showToast('Không thể sao chép vào bộ nhớ tạm');
+    }
+  };
+
+  const handleCopyHouseRules = async () => {
+    try {
+      await navigator.clipboard.writeText(draft.houseRules || DEFAULT_HOUSE_RULES);
+      setCopiedRules(true);
+      showToast('Đã sao chép nội quy tòa nhà để gửi Zalo');
+      setTimeout(() => setCopiedRules(false), 2000);
+    } catch {
+      showToast('Không thể sao chép vào bộ nhớ tạm');
+    }
+  };
+
+  const tabs: { id: DetailTab; label: string; alertDot?: boolean }[] = [
+    { id: 'media', label: 'Ảnh & Mặt bằng' },
+    { id: 'info', label: 'Thông tin & Giá DV' },
+    {
+      id: 'landlord',
+      label: 'Chủ nhà & HĐ',
+      alertDot: alerts.leaseSeverity !== 'none',
+    },
+    {
+      id: 'pccc',
+      label: `Thiết bị PCCC (${draft.pcccItems.length})`,
+      alertDot: alerts.pcccWarningCount > 0,
+    },
+    { id: 'rules', label: 'Nội quy' },
+  ];
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full sm:max-w-4xl rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-2xl max-h-[93vh] flex flex-col overflow-hidden">
+        {/* Modal Header */}
+        <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-start justify-between gap-3 bg-white shrink-0">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h2 className="text-lg font-bold text-slate-900 truncate">{draft.name || 'Hồ sơ tòa nhà'}</h2>
+              <span className="text-xs font-semibold text-[#0D9488] bg-teal-50 px-2.5 py-1 rounded-lg tabular-nums">
+                {roomCount} phòng · Còn {vacantCount} trống
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-1 truncate">{draft.address}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng hồ sơ tòa nhà"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 shrink-0"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="px-5 pt-2 border-b border-[#E2E8F0] flex items-center gap-1 overflow-x-auto bg-slate-50/50 shrink-0">
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`min-h-[42px] px-3.5 py-2 text-xs sm:text-sm font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'border-[#0D9488] text-[#0D9488] bg-white rounded-t-lg'
+                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {tab.alertDot && (
+                  <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Body */}
+        <div className="p-5 overflow-y-auto flex-1 space-y-6">
+          {/* TAB 1: HÌNH ẢNH SLIDE & MẶT BẰNG */}
+          {activeTab === 'media' && (
+            <div className="space-y-7">
+              {/* Carousel */}
+              <section className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Bộ sưu tập hình ảnh tòa nhà ({draft.images.length}/15)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Chọn ảnh làm ảnh bìa hiển thị ngoài danh sách hoặc phóng to để xem chi tiết.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={slideUploadRef}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      onChange={handleUploadSlideImages}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={() => slideUploadRef.current?.click()}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      <ImagePlus className="w-4 h-4" />
+                      <span>{uploadingMedia ? 'Đang xử lý...' : 'Tải ảnh từ máy'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Main Carousel Viewer */}
+                {draft.images.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-10 text-center space-y-2">
+                    <ImagePlus className="w-8 h-8 text-slate-400 mx-auto" />
+                    <p className="text-sm font-medium text-slate-600">Chưa có hình ảnh nào cho tòa nhà</p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="relative aspect-[16/9] w-full rounded-2xl overflow-hidden bg-slate-100 border border-[#E2E8F0]">
+                      {activeSlideSrc ? (
+                        <img
+                          src={activeSlideSrc}
+                          alt={`${draft.name} - ảnh ${safeSlideIdx + 1}`}
+                          onClick={() => {
+                            setZoomImageSrc(activeSlideSrc);
+                            setZoomTitle(`${draft.name} (${safeSlideIdx + 1}/${draft.images.length})`);
+                          }}
+                          className="w-full h-full object-cover cursor-zoom-in"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-xs text-slate-400">
+                          Đang tải ảnh...
+                        </div>
+                      )}
+
+                      {/* Left / Right Nav */}
+                      {draft.images.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSlideIdx((prev) => (prev - 1 + draft.images.length) % draft.images.length)
+                            }
+                            aria-label="Ảnh trước"
+                            className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 hover:bg-white text-slate-900 shadow-md flex items-center justify-center transition-colors"
+                          >
+                            <ChevronLeft className="w-5 h-5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSlideIdx((prev) => (prev + 1) % draft.images.length)}
+                            aria-label="Ảnh tiếp theo"
+                            className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 hover:bg-white text-slate-900 shadow-md flex items-center justify-center transition-colors"
+                          >
+                            <ChevronRight className="w-5 h-5" />
+                          </button>
+                        </>
+                      )}
+
+                      {/* Top Action Bar inside Slide */}
+                      <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
+                        <span className="px-2.5 py-1 rounded-lg bg-slate-900/70 text-white text-xs font-semibold tabular-nums">
+                          {safeSlideIdx + 1} / {draft.images.length}
+                          {draft.coverImageIndex === safeSlideIdx ? ' · Ảnh bìa' : ''}
+                        </span>
+                        <div className="flex items-center gap-1.5 pointer-events-auto">
+                          {activeSlideSrc && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setZoomImageSrc(activeSlideSrc);
+                                setZoomTitle(`${draft.name} — Ảnh ${safeSlideIdx + 1}`);
+                              }}
+                              className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-white text-slate-800 text-xs font-semibold inline-flex items-center gap-1 shadow-sm"
+                            >
+                              <Maximize2 className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">Phóng to</span>
+                            </button>
+                          )}
+                          {draft.coverImageIndex !== safeSlideIdx && (
+                            <button
+                              type="button"
+                              onClick={() => handleSetCover(safeSlideIdx)}
+                              className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-white text-[#0D9488] text-xs font-semibold inline-flex items-center gap-1 shadow-sm"
+                            >
+                              <Star className="w-3.5 h-3.5" />
+                              <span>Đặt ảnh bìa</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveSlideImage(safeSlideIdx)}
+                            aria-label="Xóa ảnh đang xem"
+                            className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-rose-50 text-rose-600 text-xs font-semibold inline-flex items-center gap-1 shadow-sm"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Indicator Dots */}
+                      {draft.images.length > 1 && (
+                        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/45">
+                          {draft.images.map((_, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => setSlideIdx(idx)}
+                              aria-label={`Chuyển tới ảnh ${idx + 1}`}
+                              className={`h-2 rounded-full transition-all ${
+                                idx === safeSlideIdx ? 'w-5 bg-white' : 'w-2 bg-white/55 hover:bg-white/80'
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Thumbnails */}
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                      {draft.images.map((img, idx) => (
+                        <SlideThumbnail
+                          key={`${img}_${idx}`}
+                          refOrUrl={img}
+                          isActive={idx === safeSlideIdx}
+                          isCover={idx === draft.coverImageIndex}
+                          onSelect={() => setSlideIdx(idx)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Add by URL */}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="url"
+                      value={imageUrlInput}
+                      onChange={(e) => setImageUrlInput(e.target.value)}
+                      placeholder="Hoặc dán đường dẫn ảnh (https://...)"
+                      className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddSlideUrl}
+                    className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap"
+                  >
+                    + Thêm link ảnh
+                  </button>
+                </div>
+              </section>
+
+              {/* Floor Plan Section */}
+              <section className="pt-6 border-t border-slate-100 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <MapIcon className="w-4 h-4 text-[#0D9488]" />
+                      <span>Mặt bằng tòa nhà & Ghi chú kết cấu</span>
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Lưu sơ đồ mặt bằng từng tầng để tiện tra cứu khi vận hành hoặc dẫn khách xem phòng.
+                    </p>
+                  </div>
+                  <div>
+                    <input
+                      ref={floorPlanUploadRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleUploadFloorPlan}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={() => floorPlanUploadRef.current?.click()}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#0D9488]" />
+                      <span>Tải ảnh mặt bằng</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
+                  <div className="rounded-2xl border border-[#E2E8F0] bg-slate-50 overflow-hidden">
+                    {floorPlanSrc ? (
+                      <div className="relative aspect-[4/3] w-full">
+                        <img
+                          src={floorPlanSrc}
+                          alt={`Mặt bằng ${draft.name}`}
+                          onClick={() => {
+                            setZoomImageSrc(floorPlanSrc);
+                            setZoomTitle(`Mặt bằng tòa nhà — ${draft.name}`);
+                          }}
+                          className="w-full h-full object-contain bg-white cursor-zoom-in"
+                          referrerPolicy="no-referrer"
+                        />
+                        <div className="absolute top-2.5 right-2.5 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setZoomImageSrc(floorPlanSrc);
+                              setZoomTitle(`Mặt bằng tòa nhà — ${draft.name}`);
+                            }}
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white/95 border border-[#E2E8F0] text-slate-800 text-xs font-semibold inline-flex items-center gap-1 shadow-xs"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5" />
+                            <span>Phóng to</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (draft.floorPlanImage.startsWith('idb_')) {
+                                await deleteLocalFileData(draft.floorPlanImage);
+                              }
+                              await persistDraftImmediate({ ...draft, floorPlanImage: '' });
+                            }}
+                            aria-label="Xóa ảnh mặt bằng"
+                            className="min-h-[34px] px-2 py-1 rounded-lg bg-white/95 border border-[#E2E8F0] text-rose-600 text-xs font-semibold shadow-xs"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="aspect-[4/3] flex flex-col items-center justify-center p-6 text-center gap-2 text-slate-400">
+                        <MapIcon className="w-8 h-8" />
+                        <span className="text-xs text-slate-500">Chưa có ảnh sơ đồ mặt bằng</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Ghi chú mặt bằng / kết cấu tầng / diện tích
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={draft.floorPlanNote}
+                        onChange={(e) => setDraft({ ...draft, floorPlanNote: e.target.value })}
+                        placeholder="Ví dụ: Tầng 1 để xe + 2 phòng, tầng 2-4 mỗi tầng 4 phòng, lối thoát hiểm phía sau..."
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        value={floorPlanUrlInput}
+                        onChange={(e) => setFloorPlanUrlInput(e.target.value)}
+                        placeholder="Hoặc dán link ảnh mặt bằng..."
+                        className="flex-1 min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs focus:outline-none focus:border-[#0D9488]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSetFloorPlanUrl}
+                        className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                      >
+                        Áp dụng link
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* TAB 2: THÔNG TIN CƠ BẢN & CẤU HÌNH GIÁ ĐIỆN, NƯỚC, DỊCH VỤ */}
+          {activeTab === 'info' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tên tòa nhà / Cơ sở *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={draft.name}
+                    onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Số tầng
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={draft.totalFloors}
+                    onChange={(e) =>
+                      setDraft({ ...draft, totalFloors: Math.max(1, Number(e.target.value) || 1) })
+                    }
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Địa chỉ đầy đủ *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={draft.address}
+                    onChange={(e) => setDraft({ ...draft, address: e.target.value })}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Ghi chú vận hành
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={draft.operationNote}
+                    onChange={(e) => setDraft({ ...draft, operationNote: e.target.value })}
+                    placeholder="Ví dụ: Khóa vân tay 2 lớp, giờ thu rác, thông tin đồng hồ tổng..."
+                    className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+              </div>
+
+              {/* Utility Pricing Configuration */}
+              <div className="pt-5 border-t border-slate-100 space-y-4">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Cấu hình đơn giá điện, nước & dịch vụ mặc định
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Đơn giá tại đây được đồng bộ tự động vào màn hình tính tiền hàng tháng của toàn bộ phòng thuộc tòa nhà.
+                  </p>
+                </div>
+
+                {/* Water Calculation Mode Switcher */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-semibold text-slate-700">
+                    Cách tính tiền nước áp dụng cho tòa nhà
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {(
+                      [
+                        {
+                          id: 'meter' as WaterMode,
+                          title: 'Theo chỉ số đồng hồ (đ/m³)',
+                          desc: 'Tính tiền theo số khối thực tế: (Số mới - Số cũ) × Đơn giá m³.',
+                        },
+                        {
+                          id: 'per_person' as WaterMode,
+                          title: 'Khoán theo đầu người (đ/người/tháng)',
+                          desc: 'Tính cố định hàng tháng dựa trên số người ở thực tế trong mỗi phòng.',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = draft.waterMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setDraft({ ...draft, waterMode: opt.id })}
+                          className={`p-3.5 rounded-xl border text-left transition-all flex items-start justify-between gap-3 ${
+                            active
+                              ? 'border-[#0D9488] bg-teal-50/70 ring-2 ring-[#0D9488]/20'
+                              : 'border-[#E2E8F0] bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="space-y-1">
+                            <p className="text-sm font-semibold text-slate-900">{opt.title}</p>
+                            <p className="text-xs text-slate-600 leading-relaxed">{opt.desc}</p>
+                          </div>
+                          <span
+                            className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
+                              active ? 'border-[#0D9488] bg-[#0D9488] text-white' : 'border-slate-300'
+                            }`}
+                          >
+                            {active && <Check className="w-3 h-3" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Đơn giá điện (đ/kWh)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={100}
+                      value={draft.defaultElecPrice}
+                      onChange={(e) =>
+                        setDraft({ ...draft, defaultElecPrice: Math.max(0, Number(e.target.value) || 0) })
+                      }
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    />
+                  </div>
+
+                  {draft.waterMode === 'meter' ? (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Đơn giá nước theo khối (đ/m³)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={draft.defaultWaterPrice}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            defaultWaterPrice: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Đơn giá nước trọn gói (đ/người/tháng)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10000}
+                        value={draft.waterPerPersonPrice}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            waterPerPersonPrice: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#0D9488] bg-teal-50/40 text-sm font-mono tabular-nums focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Phí dịch vụ / sinh hoạt mặc định (đ/tháng)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={10000}
+                      value={draft.defaultServiceFee}
+                      onChange={(e) =>
+                        setDraft({ ...draft, defaultServiceFee: Math.max(0, Number(e.target.value) || 0) })
+                      }
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Phí gửi xe mặc định (đ/xe/tháng)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={10000}
+                      value={draft.defaultParkingFee}
+                      onChange={(e) =>
+                        setDraft({ ...draft, defaultParkingFee: Math.max(0, Number(e.target.value) || 0) })
+                      }
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: CHỦ NHÀ & HỢP ĐỒNG THUÊ NGUYÊN CĂN */}
+          {activeTab === 'landlord' && (
+            <div className="space-y-6">
+              {/* Lease Status Banner */}
+              {alerts.leaseAlertLabel && (
+                <div
+                  className={`p-3.5 rounded-xl border flex items-center gap-2.5 text-sm font-semibold ${
+                    alerts.leaseSeverity === 'danger'
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{alerts.leaseAlertLabel} — Hãy liên hệ chủ nhà để thương lượng gia hạn sớm.</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Họ tên chủ nhà
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.landlordName}
+                    onChange={(e) => setDraft({ ...draft, landlordName: e.target.value })}
+                    placeholder="Ông/Bà..."
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Số điện thoại chủ nhà
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="tel"
+                      value={draft.landlordPhone}
+                      onChange={(e) => setDraft({ ...draft, landlordPhone: e.target.value })}
+                      placeholder="09xx xxx xxx"
+                      className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    />
+                    {draft.landlordPhone && (
+                      <>
+                        <a
+                          href={`tel:${draft.landlordPhone.replace(/\s+/g, '')}`}
+                          aria-label="Gọi chủ nhà"
+                          className="min-h-[42px] px-3 rounded-xl bg-teal-50 text-[#0D9488] hover:bg-teal-100 inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Gọi</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={handleCopyPhone}
+                          aria-label="Sao chép SĐT chủ nhà"
+                          className="min-h-[42px] px-3 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+                        >
+                          {copiedPhone ? <Check className="w-3.5 h-3.5 text-[#0D9488]" /> : <Copy className="w-3.5 h-3.5" />}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Ngày bắt đầu thuê nguyên căn
+                  </label>
+                  <input
+                    type="date"
+                    value={draft.leaseStart}
+                    onChange={(e) => setDraft({ ...draft, leaseStart: e.target.value })}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-slate-700">
+                      Ngày hết hạn hợp đồng nguyên căn
+                    </label>
+                    {alerts.leaseDaysLeft !== null && (
+                      <span
+                        className={`text-xs font-semibold tabular-nums ${
+                          alerts.leaseSeverity === 'danger'
+                            ? 'text-rose-600'
+                            : alerts.leaseSeverity === 'warning'
+                              ? 'text-amber-700'
+                              : 'text-[#0D9488]'
+                        }`}
+                      >
+                        {alerts.leaseDaysLeft >= 0
+                          ? `Còn ${alerts.leaseDaysLeft} ngày`
+                          : `Quá hạn ${Math.abs(alerts.leaseDaysLeft)} ngày`}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="date"
+                    value={draft.leaseEnd}
+                    onChange={(e) => setDraft({ ...draft, leaseEnd: e.target.value })}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+              </div>
+
+              {/* Master Lease Files (Images & PDF) */}
+              <div className="pt-5 border-t border-slate-100 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      File hợp đồng thuê nhà nguyên căn ({draft.leaseFiles.length}/15)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Hỗ trợ tải lên nhiều trang ảnh chụp (JPG, PNG) hoặc tệp PDF hợp đồng để xem và tải về bất cứ lúc nào.
+                    </p>
+                  </div>
+                  <div>
+                    <input
+                      ref={leaseFileUploadRef}
+                      type="file"
+                      accept="image/*,.pdf,application/pdf"
+                      multiple
+                      onChange={handleUploadLeaseFiles}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={uploadingMedia}
+                      onClick={() => leaseFileUploadRef.current?.click()}
+                      className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                    >
+                      <Upload className="w-4 h-4" />
+                      <span>{uploadingMedia ? 'Đang tải...' : 'Tải lên Hợp đồng (Ảnh / PDF)'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {draft.leaseFiles.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center space-y-2">
+                    <FileText className="w-8 h-8 text-slate-400 mx-auto" />
+                    <p className="text-sm text-slate-600">Chưa có tệp hợp đồng nào được đính kèm.</p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100 rounded-2xl border border-[#E2E8F0] overflow-hidden bg-white">
+                    {draft.leaseFiles.map((file) => {
+                      const isPdf = file.mimeType === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+                      return (
+                        <div
+                          key={file.id}
+                          className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div
+                              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                                isPdf ? 'bg-rose-50 text-rose-600' : 'bg-teal-50 text-[#0D9488]'
+                              }`}
+                            >
+                              <FileText className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-slate-900 truncate">{file.name}</p>
+                              <p className="text-xs text-slate-500 tabular-nums">
+                                {isPdf ? 'Tài liệu PDF' : 'Hình ảnh'} · {file.sizeLabel || 'Đã lưu'} · Tải lên{' '}
+                                {file.uploadedAt}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleViewLeaseFile(file)}
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Xem hợp đồng</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadLeaseFile(file)}
+                              aria-label={`Tải xuống ${file.name}`}
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">Tải xuống</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteLeaseFile(file)}
+                              aria-label={`Xóa ${file.name}`}
+                              className="min-h-[38px] px-2.5 py-1.5 rounded-xl border border-rose-200 hover:bg-rose-50 text-rose-600 text-xs font-semibold"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: NHẮC THỜI HẠN THIẾT BỊ PCCC */}
+          {activeTab === 'pccc' && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Flame className="w-4 h-4 text-amber-600" />
+                    <span>Theo dõi hạn kiểm định & bảo dưỡng thiết bị PCCC</span>
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Tự động cảnh báo các thiết bị sắp đến hạn nạp sạc, thay pin hoặc quá hạn kiểm định trong 30 ngày.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openPcccForm()}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Thêm thiết bị PCCC</span>
+                </button>
+              </div>
+
+              {showAddPccc && (
+                <form
+                  onSubmit={handleSavePccc}
+                  className="p-4 rounded-2xl border border-[#0D9488]/30 bg-teal-50/35 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-sm font-bold text-slate-900">
+                      {editingPcccId ? 'Cập nhật thiết bị PCCC' : 'Thêm thiết bị PCCC mới'}
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddPccc(false);
+                        setEditingPcccId(null);
+                      }}
+                      className="text-xs font-medium text-slate-500 hover:text-slate-800"
+                    >
+                      Đóng
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Tên thiết bị PCCC *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={pName}
+                        onChange={(e) => setPName(e.target.value)}
+                        placeholder="Ví dụ: Bình chữa cháy bột ABC 4kg, Đèn sự cố..."
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Số lượng</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={pQty}
+                        onChange={(e) => setPQty(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Vị trí lắp đặt</label>
+                      <input
+                        type="text"
+                        value={pLocation}
+                        onChange={(e) => setPLocation(e.target.value)}
+                        placeholder="Hành lang tầng 1-3..."
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Ngày kiểm tra / nạp gần nhất
+                      </label>
+                      <input
+                        type="date"
+                        value={pLastChecked}
+                        onChange={(e) => setPLastChecked(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Ngày hết hạn / kiểm định lại *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={pExpiryDate}
+                        onChange={(e) => setPExpiryDate(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">Ghi chú</label>
+                      <input
+                        type="text"
+                        value={pNote}
+                        onChange={(e) => setPNote(e.target.value)}
+                        placeholder="Đơn vị nạp bình, tình trạng áp suất..."
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddPccc(false)}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-slate-700"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0D9488] text-white text-xs font-semibold"
+                    >
+                      {editingPcccId ? 'Lưu thiết bị' : 'Thêm thiết bị'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {draft.pcccItems.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center space-y-2">
+                  <ShieldCheck className="w-8 h-8 text-slate-400 mx-auto" />
+                  <p className="text-sm text-slate-600">Chưa có thiết bị PCCC nào được theo dõi.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {draft.pcccItems.map((item) => {
+                    const daysLeft = getDaysUntil(item.expiryDate);
+                    const isExpired = daysLeft !== null && daysLeft < 0;
+                    const isExpiring = daysLeft !== null && daysLeft >= 0 && daysLeft <= 30;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`p-4 rounded-2xl border flex flex-col md:flex-row md:items-center justify-between gap-3 ${
+                          isExpired
+                            ? 'bg-rose-50/65 border-rose-200'
+                            : isExpiring
+                              ? 'bg-amber-50/75 border-amber-200'
+                              : 'bg-white border-[#E2E8F0]'
+                        }`}
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-slate-900">{item.name}</span>
+                            <span className="text-xs font-semibold text-slate-600 tabular-nums">
+                              · SL: {item.quantity}
+                            </span>
+                            {daysLeft !== null && (
+                              <span
+                                className={`text-xs font-semibold tabular-nums ${
+                                  isExpired
+                                    ? 'text-rose-700'
+                                    : isExpiring
+                                      ? 'text-amber-800'
+                                      : 'text-[#0D9488]'
+                                }`}
+                              >
+                                ·{' '}
+                                {isExpired
+                                  ? `Quá hạn ${Math.abs(daysLeft)} ngày`
+                                  : isExpiring
+                                    ? `Còn ${daysLeft} ngày đến hạn`
+                                    : `Còn ${daysLeft} ngày`}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-600">
+                            Vị trí: <span className="font-medium">{item.location || 'Chưa ghi vị trí'}</span> · Kiểm tra:{' '}
+                            <span className="tabular-nums">{item.lastChecked || '—'}</span> · Hết hạn:{' '}
+                            <span className="font-semibold tabular-nums">{item.expiryDate || '—'}</span>
+                          </p>
+                          {item.note && <p className="text-xs text-slate-500">{item.note}</p>}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleExtendPccc(item, 6)}
+                            className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                          >
+                            +6 tháng
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleExtendPccc(item, 12)}
+                            className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                          >
+                            +12 tháng
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openPcccForm(item)}
+                            className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                          >
+                            Sửa
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePccc(item.id)}
+                            aria-label={`Xóa ${item.name}`}
+                            className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 text-xs font-semibold"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 5: NỘI QUY TÒA NHÀ */}
+          {activeTab === 'rules' && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Nội quy sinh hoạt & An toàn tòa nhà</h3>
+                  <p className="text-xs text-slate-500">
+                    Chỉnh sửa linh hoạt theo từng tòa nhà và sao chép nhanh để gửi khách mới qua Zalo.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setDraft({ ...draft, houseRules: DEFAULT_HOUSE_RULES })}
+                    className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                  >
+                    Dùng mẫu chuẩn
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyHouseRules}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    {copiedRules ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                    <span>{copiedRules ? 'Đã sao chép nội quy' : 'Sao chép nội quy gửi Zalo'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <textarea
+                rows={11}
+                value={draft.houseRules}
+                onChange={(e) => setDraft({ ...draft, houseRules: e.target.value })}
+                placeholder="Nhập nội quy giờ giấc, gửi xe, PCCC, giữ vệ sinh chung..."
+                className="w-full px-4 py-3 rounded-2xl border border-[#E2E8F0] text-sm leading-relaxed focus:outline-none focus:border-[#0D9488]"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Modal Footer */}
+        <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div>
+            {!confirmDelete ? (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Xóa tòa nhà</span>
+              </button>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-rose-700">
+                  Xóa tòa nhà và toàn bộ {roomCount} phòng?
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await deleteBuilding(building.id);
+                    onClose();
+                  }}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold"
+                >
+                  Xác nhận xóa
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-xs font-medium text-slate-700"
+                >
+                  Hủy
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2.5 ml-auto">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Đóng
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSaveAll()}
+              className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold inline-flex items-center gap-1.5"
+            >
+              <UserCheck className="w-4 h-4" />
+              <span>Lưu hồ sơ tòa nhà</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Lightbox for Zooming Slide or Floorplan Image */}
+      {zoomImageSrc && (
+        <div
+          onClick={() => setZoomImageSrc(null)}
+          className="fixed inset-0 z-[60] bg-slate-950/85 p-4 flex flex-col items-center justify-center gap-3"
+        >
+          <div className="w-full max-w-5xl flex items-center justify-between text-white">
+            <span className="text-sm font-semibold truncate">{zoomTitle}</span>
+            <button
+              type="button"
+              onClick={() => setZoomImageSrc(null)}
+              className="min-h-[40px] min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <img
+            src={zoomImageSrc}
+            alt={zoomTitle}
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[82vh] max-w-full rounded-xl object-contain bg-white"
+            referrerPolicy="no-referrer"
+          />
+        </div>
+      )}
+
+      {/* Inline Lease Document Viewer Modal (Images & PDF) */}
+      {viewerLeaseFile && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-xs p-3 sm:p-6 flex items-center justify-center">
+          <div className="bg-white w-full max-w-4xl h-[88vh] rounded-2xl border border-[#E2E8F0] shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900 truncate">{viewerLeaseFile.file.name}</p>
+                <p className="text-xs text-slate-500">Hợp đồng thuê nhà nguyên căn · {draft.name}</p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadLeaseFile(viewerLeaseFile.file)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0D9488] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Tải xuống</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewerLeaseFile(null)}
+                  aria-label="Đóng xem hợp đồng"
+                  className="min-h-[38px] min-w-[38px] rounded-xl border border-[#E2E8F0] flex items-center justify-center text-slate-600 hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 bg-slate-100 overflow-auto p-3 sm:p-5 flex items-center justify-center">
+              {viewerLeaseFile.file.mimeType === 'application/pdf' ||
+              viewerLeaseFile.file.name.toLowerCase().endsWith('.pdf') ? (
+                <iframe
+                  title={viewerLeaseFile.file.name}
+                  src={viewerLeaseFile.dataUrl}
+                  className="w-full h-full rounded-xl bg-white border border-[#E2E8F0]"
+                />
+              ) : (
+                <img
+                  src={viewerLeaseFile.dataUrl}
+                  alt={viewerLeaseFile.file.name}
+                  className="max-h-full max-w-full object-contain rounded-xl bg-white shadow-sm"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

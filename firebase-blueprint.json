@@ -37,7 +37,7 @@
     },
     "Building": {
       "title": "Building",
-      "description": "Rental property building with default utility rates.",
+      "description": "Rental property building with profile, utility pricing, landlord lease, PCCC equipment, and house rules.",
       "type": "object",
       "properties": {
         "id": {
@@ -62,10 +62,24 @@
           "minLength": 1,
           "maxLength": 240
         },
+        "totalFloors": {
+          "type": "number"
+        },
+        "operationNote": {
+          "type": "string",
+          "maxLength": 1500
+        },
         "defaultElecPrice": {
           "type": "number"
         },
+        "waterMode": {
+          "type": "string",
+          "enum": ["meter", "per_person"]
+        },
         "defaultWaterPrice": {
+          "type": "number"
+        },
+        "waterPerPersonPrice": {
           "type": "number"
         },
         "defaultServiceFee": {
@@ -73,6 +87,49 @@
         },
         "defaultParkingFee": {
           "type": "number"
+        },
+        "images": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 300 }
+        },
+        "coverImageIndex": {
+          "type": "number"
+        },
+        "floorPlanImage": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "floorPlanNote": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "landlordName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "landlordPhone": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "leaseStart": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "leaseEnd": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "leaseFiles": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "pcccItems": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "houseRules": {
+          "type": "string",
+          "maxLength": 4000
         },
         "createdAt": {
           "type": "string",
@@ -128,6 +185,9 @@
           "type": "number"
         },
         "area": {
+          "type": "number"
+        },
+        "occupants": {
           "type": "number"
         },
         "rentPrice": {

@@ -36,7 +36,15 @@ const STATUS_DOT: Record<ResidenceStatus, string> = {
   expiring: 'bg-amber-600',
 };
 
-export function ResidencePage() {
+interface ResidencePageProps {
+  initialResidenceId?: string | null;
+  onConsumeInitial?: () => void;
+}
+
+export function ResidencePage({
+  initialResidenceId,
+  onConsumeInitial,
+}: ResidencePageProps) {
   const { buildings, rooms, residences, saveResidence, deleteResidence, showToast } =
     useStore();
   const [filter, setFilter] = useState<FilterTab>('all');
@@ -153,6 +161,15 @@ export function ResidencePage() {
     setFormNote(rec.note);
     setModalOpen(true);
   };
+
+  useEffect(() => {
+    if (!initialResidenceId) return;
+    const match = residences.find((r) => r.id === initialResidenceId);
+    if (match) {
+      openEditModal(match);
+    }
+    onConsumeInitial?.();
+  }, [initialResidenceId, residences, onConsumeInitial]);
 
   const handleOpenDocDirect = async (title: string, refKey: string) => {
     if (!refKey) {

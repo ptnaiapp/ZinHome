@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   FileCheck2,
   Home,
+  LayoutGrid,
   LogIn,
   LogOut,
   Package,
@@ -20,7 +21,8 @@ interface LayoutProps {
 
 const NAV_ITEMS: { id: NavTab; label: string; mobileLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'overview', label: 'Tổng quan', mobileLabel: 'Tổng quan', icon: Home },
-  { id: 'buildings', label: 'Tòa nhà & Phòng', mobileLabel: 'Phòng trọ', icon: Building2 },
+  { id: 'buildings', label: 'Tòa nhà', mobileLabel: 'Tòa nhà', icon: Building2 },
+  { id: 'rooms', label: 'Sơ đồ phòng', mobileLabel: 'Phòng', icon: LayoutGrid },
   { id: 'residence', label: 'Tạm trú & Giấy tờ', mobileLabel: 'Tạm trú', icon: FileCheck2 },
   { id: 'assets', label: 'Tài sản thiết bị', mobileLabel: 'Tài sản', icon: Package },
 ];
@@ -153,12 +155,12 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
         </div>
       </main>
 
-      {/* Mobile Fixed Bottom 4-Tab Bar */}
+      {/* Mobile Fixed Bottom 5-Tab Bar */}
       <nav
         aria-label="Thanh điều hướng di động"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#E2E8F0] pb-safe"
       >
-        <div className="grid grid-cols-4 h-16">
+        <div className="grid grid-cols-5 h-16">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

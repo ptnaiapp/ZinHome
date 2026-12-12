@@ -28,7 +28,11 @@ import {
   Room,
 } from '../types';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
-import { getInitialSampleData } from '../data/sampleData';
+import {
+  BUILDING_EXTERIOR_SAMPLE,
+  DEFAULT_HOUSE_RULES,
+  getInitialSampleData,
+} from '../data/sampleData';
 
 const TRIAL_STORAGE_KEY = 'zinhome_trial_data_v1';
 
@@ -69,7 +73,7 @@ interface StoreContextValue extends WorkspaceData {
       | 'parkingFee'
       | 'isPaidThisMonth'
       | 'paidAmount'
-    >
+    > & { occupants?: number }
   ) => Promise<void>;
   deleteRoom: (roomId: string) => Promise<void>;
 
@@ -90,6 +94,61 @@ interface StoreContextValue extends WorkspaceData {
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
+function normalizeBuildingRecord(b: Partial<Building>, fallback?: Building): Building {
+  const images =
+    Array.isArray(b.images) && b.images.length > 0
+      ? b.images
+      : fallback?.images || [BUILDING_EXTERIOR_SAMPLE];
+  return {
+    id: b.id || fallback?.id || '',
+    ownerId: b.ownerId || fallback?.ownerId || 'trial_user',
+    name: b.name || fallback?.name || 'Zin Home',
+    address: b.address || fallback?.address || '',
+    totalFloors: Math.max(1, Number(b.totalFloors) || fallback?.totalFloors || 3),
+    operationNote: b.operationNote ?? fallback?.operationNote ?? '',
+    defaultElecPrice: Number(b.defaultElecPrice) || fallback?.defaultElecPrice || 3800,
+    waterMode: b.waterMode === 'per_person' || b.waterMode === 'meter' ? b.waterMode : fallback?.waterMode || 'meter',
+    defaultWaterPrice: Number(b.defaultWaterPrice) || fallback?.defaultWaterPrice || 22000,
+    waterPerPersonPrice:
+      b.waterPerPersonPrice !== undefined
+        ? Number(b.waterPerPersonPrice) || 0
+        : fallback?.waterPerPersonPrice ?? 100000,
+    defaultServiceFee:
+      b.defaultServiceFee !== undefined
+        ? Number(b.defaultServiceFee) || 0
+        : fallback?.defaultServiceFee ?? 150000,
+    defaultParkingFee:
+      b.defaultParkingFee !== undefined
+        ? Number(b.defaultParkingFee) || 0
+        : fallback?.defaultParkingFee ?? 120000,
+    images,
+    coverImageIndex: Math.min(
+      Math.max(0, Number(b.coverImageIndex) || 0),
+      Math.max(0, images.length - 1)
+    ),
+    floorPlanImage: b.floorPlanImage ?? fallback?.floorPlanImage ?? '',
+    floorPlanNote: b.floorPlanNote ?? fallback?.floorPlanNote ?? '',
+    landlordName: b.landlordName ?? fallback?.landlordName ?? '',
+    landlordPhone: b.landlordPhone ?? fallback?.landlordPhone ?? '',
+    leaseStart: b.leaseStart ?? fallback?.leaseStart ?? '',
+    leaseEnd: b.leaseEnd ?? fallback?.leaseEnd ?? '',
+    leaseFiles: Array.isArray(b.leaseFiles) ? b.leaseFiles : fallback?.leaseFiles || [],
+    pcccItems: Array.isArray(b.pcccItems) ? b.pcccItems : fallback?.pcccItems || [],
+    houseRules: b.houseRules ?? fallback?.houseRules ?? DEFAULT_HOUSE_RULES,
+  };
+}
+
+function normalizeRoomRecord(r: Room, fallback?: Room): Room {
+  return {
+    ...r,
+    occupants: Math.max(1, Number(r.occupants) || fallback?.occupants || 1),
+    residenceExpiry:
+      typeof r.residenceExpiry === 'string'
+        ? r.residenceExpiry
+        : fallback?.residenceExpiry ?? '',
+  };
+}
+
 function loadTrialData(): WorkspaceData {
   try {
     const raw = localStorage.getItem(TRIAL_STORAGE_KEY);
@@ -97,16 +156,14 @@ function loadTrialData(): WorkspaceData {
       const parsed = JSON.parse(raw) as WorkspaceData;
       if (parsed && Array.isArray(parsed.buildings) && Array.isArray(parsed.rooms)) {
         const sampleSeed = getInitialSampleData('trial_user');
-        const sampleById = new Map(sampleSeed.rooms.map((r) => [r.id, r]));
+        const sampleBuildingsById = new Map(sampleSeed.buildings.map((b) => [b.id, b]));
+        const sampleRoomsById = new Map(sampleSeed.rooms.map((r) => [r.id, r]));
         return {
           ...parsed,
-          rooms: parsed.rooms.map((r) => ({
-            ...r,
-            residenceExpiry:
-              typeof r.residenceExpiry === 'string'
-                ? r.residenceExpiry
-                : sampleById.get(r.id)?.residenceExpiry ?? '',
-          })),
+          buildings: parsed.buildings.map((b) =>
+            normalizeBuildingRecord(b, sampleBuildingsById.get(b.id))
+          ),
+          rooms: parsed.rooms.map((r) => normalizeRoomRecord(r, sampleRoomsById.get(r.id))),
         };
       }
     }
@@ -240,7 +297,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       };
 
-      const [buildings, rawRooms, expenses, residences, assets] = await Promise.all([
+      const [rawBuildings, rawRooms, expenses, residences, assets] = await Promise.all([
         fetchCol<Building>('buildings'),
         fetchCol<Room>('rooms'),
         fetchCol<Expense>('expenses'),
@@ -248,10 +305,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         fetchCol<AssetItem>('assets'),
       ]);
 
-      const rooms = rawRooms.map((r) => ({
-        ...r,
-        residenceExpiry: r.residenceExpiry ?? '',
-      }));
+      const sampleFallback = getInitialSampleData(uid);
+      const sampleBuildingsById = new Map(sampleFallback.buildings.map((b) => [b.id, b]));
+      const sampleRoomsById = new Map(sampleFallback.rooms.map((r) => [r.id, r]));
+
+      const buildings = rawBuildings.map((b) =>
+        normalizeBuildingRecord(b, sampleBuildingsById.get(b.id))
+      );
+      const rooms = rawRooms.map((r) =>
+        normalizeRoomRecord(r, sampleRoomsById.get(r.id))
+      );
 
       setData({ buildings, rooms, expenses, residences, assets });
     } finally {
@@ -298,15 +361,56 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const saveBuilding = useCallback(
     async (building: Building, isNew: boolean) => {
       const uid = user?.uid || 'trial_user';
+      const cleanImages = (building.images || [])
+        .map((img) => clampStr(img.trim(), LIMITS.URL_MAX))
+        .filter(Boolean)
+        .slice(0, 15);
+      const cleanCoverIdx =
+        cleanImages.length > 0
+          ? Math.min(Math.max(0, Number(building.coverImageIndex) || 0), cleanImages.length - 1)
+          : 0;
+      const cleanLeaseFiles = (building.leaseFiles || []).slice(0, 15).map((f) => ({
+        id: clampStr(f.id, 64),
+        name: clampStr(f.name.trim(), LIMITS.TITLE_MAX),
+        mimeType: clampStr(f.mimeType, 80),
+        fileRef: clampStr(f.fileRef, LIMITS.URL_MAX),
+        uploadedAt: clampStr(f.uploadedAt, LIMITS.DATE_MAX),
+        sizeLabel: clampStr(f.sizeLabel || '', 32),
+      }));
+      const cleanPccc = (building.pcccItems || []).slice(0, 50).map((p) => ({
+        id: clampStr(p.id, 64),
+        name: clampStr(p.name.trim(), LIMITS.NAME_MAX),
+        quantity: Math.max(1, Number(p.quantity) || 1),
+        location: clampStr(p.location.trim(), LIMITS.ADDRESS_MAX),
+        lastChecked: clampStr(p.lastChecked.trim(), LIMITS.DATE_MAX),
+        expiryDate: clampStr(p.expiryDate.trim(), LIMITS.DATE_MAX),
+        note: clampStr(p.note.trim(), LIMITS.NOTE_MAX),
+      }));
+
       const clean: Building = {
         id: building.id,
         ownerId: uid,
         name: clampStr(building.name.trim(), LIMITS.NAME_MAX),
         address: clampStr(building.address.trim(), LIMITS.ADDRESS_MAX),
+        totalFloors: Math.min(100, Math.max(1, Number(building.totalFloors) || 1)),
+        operationNote: clampStr((building.operationNote || '').trim(), LIMITS.OP_NOTE_MAX),
         defaultElecPrice: Math.max(0, Number(building.defaultElecPrice) || 0),
+        waterMode: building.waterMode === 'per_person' ? 'per_person' : 'meter',
         defaultWaterPrice: Math.max(0, Number(building.defaultWaterPrice) || 0),
+        waterPerPersonPrice: Math.max(0, Number(building.waterPerPersonPrice) || 0),
         defaultServiceFee: Math.max(0, Number(building.defaultServiceFee) || 0),
         defaultParkingFee: Math.max(0, Number(building.defaultParkingFee) || 0),
+        images: cleanImages,
+        coverImageIndex: cleanCoverIdx,
+        floorPlanImage: clampStr((building.floorPlanImage || '').trim(), LIMITS.URL_MAX),
+        floorPlanNote: clampStr((building.floorPlanNote || '').trim(), LIMITS.FLOORPLAN_NOTE_MAX),
+        landlordName: clampStr((building.landlordName || '').trim(), LIMITS.NAME_MAX),
+        landlordPhone: clampStr((building.landlordPhone || '').trim(), LIMITS.PHONE_MAX),
+        leaseStart: clampStr((building.leaseStart || '').trim(), LIMITS.DATE_MAX),
+        leaseEnd: clampStr((building.leaseEnd || '').trim(), LIMITS.DATE_MAX),
+        leaseFiles: cleanLeaseFiles,
+        pcccItems: cleanPccc,
+        houseRules: clampStr((building.houseRules || '').trim(), LIMITS.HOUSE_RULES_MAX),
       };
 
       setData((prev) => ({
@@ -330,10 +434,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             await updateDoc(doc(db, 'users', uid, 'buildings', clean.id), {
               name: clean.name,
               address: clean.address,
+              totalFloors: clean.totalFloors,
+              operationNote: clean.operationNote,
               defaultElecPrice: clean.defaultElecPrice,
+              waterMode: clean.waterMode,
               defaultWaterPrice: clean.defaultWaterPrice,
+              waterPerPersonPrice: clean.waterPerPersonPrice,
               defaultServiceFee: clean.defaultServiceFee,
               defaultParkingFee: clean.defaultParkingFee,
+              images: clean.images,
+              coverImageIndex: clean.coverImageIndex,
+              floorPlanImage: clean.floorPlanImage,
+              floorPlanNote: clean.floorPlanNote,
+              landlordName: clean.landlordName,
+              landlordPhone: clean.landlordPhone,
+              leaseStart: clean.leaseStart,
+              leaseEnd: clean.leaseEnd,
+              leaseFiles: clean.leaseFiles,
+              pcccItems: clean.pcccItems,
+              houseRules: clean.houseRules,
               updatedAt: serverTimestamp(),
             });
           }
@@ -343,7 +462,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           setSyncing(false);
         }
       }
-      showToast(isNew ? 'Đã thêm tòa nhà mới' : 'Đã cập nhật thông tin tòa nhà');
+      showToast(isNew ? 'Đã thêm tòa nhà mới' : 'Đã lưu hồ sơ tòa nhà');
     },
     [user, showToast]
   );
@@ -402,6 +521,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         code: clampStr(room.code.trim(), LIMITS.CODE_MAX),
         floor: Math.max(0, Number(room.floor) || 1),
         area: Math.max(1, Number(room.area) || 1),
+        occupants: Math.min(20, Math.max(1, Number(room.occupants) || 1)),
         rentPrice: Math.max(0, Number(room.rentPrice) || 0),
         tenantName: clampStr(room.tenantName.trim(), LIMITS.NAME_MAX),
         tenantPhone: clampStr(room.tenantPhone.trim(), LIMITS.PHONE_MAX),
@@ -440,6 +560,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               code: clean.code,
               floor: clean.floor,
               area: clean.area,
+              occupants: clean.occupants,
               rentPrice: clean.rentPrice,
               status: clean.status,
               tenantName: clean.tenantName,
@@ -542,10 +663,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         | 'parkingFee'
         | 'isPaidThisMonth'
         | 'paidAmount'
-      >
+      > & { occupants?: number }
     ) => {
       const uid = user?.uid || 'trial_user';
-      const cleanBilling = {
+      const cleanBilling: Record<string, number | boolean> = {
         elecOld: Math.max(0, Number(billing.elecOld) || 0),
         elecNew: Math.max(0, Number(billing.elecNew) || 0),
         waterOld: Math.max(0, Number(billing.waterOld) || 0),
@@ -555,6 +676,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         isPaidThisMonth: Boolean(billing.isPaidThisMonth),
         paidAmount: Math.max(0, Number(billing.paidAmount) || 0),
       };
+      if (billing.occupants !== undefined) {
+        cleanBilling.occupants = Math.min(20, Math.max(1, Number(billing.occupants) || 1));
+      }
 
       setData((prev) => ({
         ...prev,

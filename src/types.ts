@@ -4,17 +4,52 @@ export type ResidenceStatus = 'unregistered' | 'registered' | 'expiring';
 export type AssetScope = 'building' | 'room';
 export type AssetCondition = 'good' | 'maintenance' | 'broken';
 
-export type NavTab = 'overview' | 'buildings' | 'residence' | 'assets';
+export type NavTab = 'overview' | 'buildings' | 'rooms' | 'residence' | 'assets';
+export type WaterMode = 'meter' | 'per_person';
+
+export interface BuildingLeaseFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  fileRef: string;
+  uploadedAt: string;
+  sizeLabel: string;
+}
+
+export interface PcccItem {
+  id: string;
+  name: string;
+  quantity: number;
+  location: string;
+  lastChecked: string;
+  expiryDate: string;
+  note: string;
+}
 
 export interface Building {
   id: string;
   ownerId: string;
   name: string;
   address: string;
+  totalFloors: number;
+  operationNote: string;
   defaultElecPrice: number;
+  waterMode: WaterMode;
   defaultWaterPrice: number;
+  waterPerPersonPrice: number;
   defaultServiceFee: number;
   defaultParkingFee: number;
+  images: string[];
+  coverImageIndex: number;
+  floorPlanImage: string;
+  floorPlanNote: string;
+  landlordName: string;
+  landlordPhone: string;
+  leaseStart: string;
+  leaseEnd: string;
+  leaseFiles: BuildingLeaseFile[];
+  pcccItems: PcccItem[];
+  houseRules: string;
 }
 
 export interface Room {
@@ -24,6 +59,7 @@ export interface Room {
   code: string;
   floor: number;
   area: number;
+  occupants: number;
   rentPrice: number;
   status: RoomStatus;
   tenantName: string;
@@ -95,6 +131,9 @@ export const LIMITS = {
   URL_MAX: 300,
   TITLE_MAX: 140,
   CATEGORY_MAX: 60,
+  OP_NOTE_MAX: 1500,
+  FLOORPLAN_NOTE_MAX: 1500,
+  HOUSE_RULES_MAX: 4000,
 } as const;
 
 export const ROOM_STATUS_META: Record<
@@ -166,14 +205,21 @@ export function calculateRoomMonthlyTotal(room: Room, building?: Building): {
   elecCost: number;
   waterUsed: number;
   waterCost: number;
+  waterMode: WaterMode;
+  occupants: number;
   total: number;
 } {
   const elecPrice = building?.defaultElecPrice ?? 3800;
+  const waterMode: WaterMode = building?.waterMode ?? 'meter';
   const waterPrice = building?.defaultWaterPrice ?? 22000;
+  const waterPerPersonPrice = building?.waterPerPersonPrice ?? 100000;
+  const occupants = Math.max(1, Number(room.occupants) || 1);
+
   const elecUsed = Math.max(0, (room.elecNew || 0) - (room.elecOld || 0));
   const waterUsed = Math.max(0, (room.waterNew || 0) - (room.waterOld || 0));
   const elecCost = elecUsed * elecPrice;
-  const waterCost = waterUsed * waterPrice;
+  const waterCost =
+    waterMode === 'per_person' ? occupants * waterPerPersonPrice : waterUsed * waterPrice;
   const total =
     (room.rentPrice || 0) +
     elecCost +
@@ -181,12 +227,89 @@ export function calculateRoomMonthlyTotal(room: Room, building?: Building): {
     (room.serviceFee || 0) +
     (room.parkingFee || 0);
 
-  return { elecUsed, elecCost, waterUsed, waterCost, total };
+  return { elecUsed, elecCost, waterUsed, waterCost, waterMode, occupants, total };
 }
 
 export function createSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+export function getDaysUntil(dateStr: string): number | null {
+  if (!dateStr) return null;
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+    return null;
+  }
+  const [year, month, day] = parts;
+  const target = new Date(year, month - 1, day);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.ceil((target.getTime() - today.getTime()) / 86400000);
+}
+
+export interface BuildingAlertsSummary {
+  leaseDaysLeft: number | null;
+  leaseAlertLabel: string | null;
+  leaseSeverity: 'none' | 'warning' | 'danger';
+  pcccWarningCount: number;
+  pcccExpiredCount: number;
+  pcccAlertLabel: string | null;
+  hasAnyWarning: boolean;
+}
+
+export function getBuildingAlerts(building: Building): BuildingAlertsSummary {
+  const leaseDaysLeft = getDaysUntil(building.leaseEnd);
+  let leaseAlertLabel: string | null = null;
+  let leaseSeverity: 'none' | 'warning' | 'danger' = 'none';
+
+  if (leaseDaysLeft !== null) {
+    if (leaseDaysLeft < 0) {
+      leaseSeverity = 'danger';
+      leaseAlertLabel = `HĐ nguyên căn quá hạn ${Math.abs(leaseDaysLeft)} ngày`;
+    } else if (leaseDaysLeft === 0) {
+      leaseSeverity = 'danger';
+      leaseAlertLabel = 'HĐ nguyên căn hết hạn hôm nay';
+    } else if (leaseDaysLeft <= 30) {
+      leaseSeverity = 'danger';
+      leaseAlertLabel = `HĐ nguyên căn còn ${leaseDaysLeft} ngày`;
+    } else if (leaseDaysLeft <= 60) {
+      leaseSeverity = 'warning';
+      leaseAlertLabel = `HĐ nguyên căn còn ${leaseDaysLeft} ngày`;
+    }
+  }
+
+  let pcccWarningCount = 0;
+  let pcccExpiredCount = 0;
+  let nearestPcccDays: number | null = null;
+
+  (building.pcccItems || []).forEach((item) => {
+    const d = getDaysUntil(item.expiryDate);
+    if (d !== null && d <= 30) {
+      pcccWarningCount += 1;
+      if (d < 0) pcccExpiredCount += 1;
+      if (nearestPcccDays === null || d < nearestPcccDays) {
+        nearestPcccDays = d;
+      }
+    }
+  });
+
+  let pcccAlertLabel: string | null = null;
+  if (pcccExpiredCount > 0) {
+    pcccAlertLabel = `${pcccExpiredCount} thiết bị PCCC quá hạn kiểm định`;
+  } else if (pcccWarningCount > 0 && nearestPcccDays !== null) {
+    pcccAlertLabel = `${pcccWarningCount} thiết bị PCCC sắp đến hạn (${nearestPcccDays} ngày)`;
+  }
+
+  return {
+    leaseDaysLeft,
+    leaseAlertLabel,
+    leaseSeverity,
+    pcccWarningCount,
+    pcccExpiredCount,
+    pcccAlertLabel,
+    hasAnyWarning: leaseSeverity !== 'none' || pcccWarningCount > 0,
+  };
 }
 
 export interface ResidenceWarning {
@@ -200,17 +323,8 @@ export function getResidenceWarning(room: Room): ResidenceWarning | null {
   if (!room.residenceExpiry || room.status === 'vacant' || room.status === 'maintenance') {
     return null;
   }
-  const parts = room.residenceExpiry.split('-').map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
-    return null;
-  }
-  const [year, month, day] = parts;
-  const expiryDate = new Date(year, month - 1, day);
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const daysLeft = Math.ceil((expiryDate.getTime() - today.getTime()) / 86400000);
-
-  if (daysLeft > 15) {
+  const daysLeft = getDaysUntil(room.residenceExpiry);
+  if (daysLeft === null || daysLeft > 15) {
     return null;
   }
 

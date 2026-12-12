@@ -48,6 +48,7 @@ export function RoomActionModal({ room, building, onClose }: RoomActionModalProp
   const [elecNew, setElecNew] = useState(String(room.elecNew));
   const [waterOld, setWaterOld] = useState(String(room.waterOld));
   const [waterNew, setWaterNew] = useState(String(room.waterNew));
+  const [occupants, setOccupants] = useState(String(room.occupants || 1));
   const [serviceFee, setServiceFee] = useState(String(room.serviceFee));
   const [parkingFee, setParkingFee] = useState(String(room.parkingFee));
 
@@ -69,6 +70,7 @@ export function RoomActionModal({ room, building, onClose }: RoomActionModalProp
     return calculateRoomMonthlyTotal(
       {
         ...room,
+        occupants: Math.max(1, Number(occupants) || 1),
         elecOld: Number(elecOld) || 0,
         elecNew: Number(elecNew) || 0,
         waterOld: Number(waterOld) || 0,
@@ -78,16 +80,21 @@ export function RoomActionModal({ room, building, onClose }: RoomActionModalProp
       },
       building
     );
-  }, [room, building, elecOld, elecNew, waterOld, waterNew, serviceFee, parkingFee]);
+  }, [room, building, occupants, elecOld, elecNew, waterOld, waterNew, serviceFee, parkingFee]);
 
   const handleCopyBill = async () => {
+    const waterLine =
+      billingCalc.waterMode === 'per_person'
+        ? `3. Tiền nước trọn gói: ${billingCalc.occupants} người x ${formatVND(building.waterPerPersonPrice)} = ${formatVND(billingCalc.waterCost)}`
+        : `3. Tiền nước: ${waterNew} - ${waterOld} = ${billingCalc.waterUsed} m³ x ${formatVND(building.defaultWaterPrice)} = ${formatVND(billingCalc.waterCost)}`;
+
     const lines = [
       `PHIẾU BÁO TIỀN PHÒNG ${room.code} — ${building.name}`,
       room.tenantName ? `Khách thuê: ${room.tenantName}` : null,
       `--------------------------------`,
       `1. Tiền thuê phòng: ${formatVND(room.rentPrice)}`,
       `2. Tiền điện: ${elecNew} - ${elecOld} = ${billingCalc.elecUsed} kWh x ${formatVND(building.defaultElecPrice)} = ${formatVND(billingCalc.elecCost)}`,
-      `3. Tiền nước: ${waterNew} - ${waterOld} = ${billingCalc.waterUsed} m³ x ${formatVND(building.defaultWaterPrice)} = ${formatVND(billingCalc.waterCost)}`,
+      waterLine,
       `4. Phí sinh hoạt: ${formatVND(Number(serviceFee) || 0)}`,
       `5. Phí gửi xe: ${formatVND(Number(parkingFee) || 0)}`,
       `--------------------------------`,
@@ -109,6 +116,7 @@ export function RoomActionModal({ room, building, onClose }: RoomActionModalProp
 
   const handleSaveMeters = async (markPaid: boolean) => {
     await updateRoomBilling(room.id, {
+      occupants: Math.max(1, Number(occupants) || 1),
       elecOld: Math.max(0, Number(elecOld) || 0),
       elecNew: Math.max(0, Number(elecNew) || 0),
       waterOld: Math.max(0, Number(waterOld) || 0),
@@ -132,6 +140,7 @@ export function RoomActionModal({ room, building, onClose }: RoomActionModalProp
         code: code.trim(),
         floor: Math.max(0, Number(floor) || 1),
         area: Math.max(1, Number(area) || 1),
+        occupants: Math.max(1, Number(occupants) || 1),
         rentPrice: Math.max(0, Number(rentPrice) || 0),
         status,
         tenantName: tenantName.trim(),
@@ -279,40 +288,75 @@ export function RoomActionModal({ room, building, onClose }: RoomActionModalProp
                 </div>
 
                 {/* Nước */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-700">Chỉ số nước (m³)</span>
-                    <span className="text-xs text-slate-500 tabular-nums">
-                      Đơn giá: {formatVND(building.defaultWaterPrice)}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
+                {building.waterMode === 'per_person' ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700">
+                        Nước theo đầu người
+                      </span>
+                      <span className="text-xs text-[#0D9488] font-medium tabular-nums">
+                        {formatVND(building.waterPerPersonPrice)}/người/tháng
+                      </span>
+                    </div>
                     <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">Số cũ</label>
+                      <label className="block text-[11px] text-slate-500 mb-1">
+                        Số người đang ở thực tế
+                      </label>
                       <input
                         type="number"
-                        min={0}
-                        value={waterOld}
-                        onChange={(e) => setWaterOld(e.target.value)}
+                        min={1}
+                        max={20}
+                        value={occupants}
+                        onChange={(e) => setOccupants(e.target.value)}
                         className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
                       />
                     </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">Số mới</label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={waterNew}
-                        onChange={(e) => setWaterNew(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
-                      />
-                    </div>
+                    <p className="text-xs text-slate-600 tabular-nums">
+                      Tính tiền:{' '}
+                      <span className="font-semibold">{billingCalc.occupants} người</span> ={' '}
+                      <span className="font-semibold text-slate-900">
+                        {formatVND(billingCalc.waterCost)}
+                      </span>
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-600 tabular-nums">
-                    Tiêu thụ: <span className="font-semibold">{billingCalc.waterUsed} m³</span> ={' '}
-                    <span className="font-semibold text-slate-900">{formatVND(billingCalc.waterCost)}</span>
-                  </p>
-                </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-700">Chỉ số nước (m³)</span>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        Đơn giá: {formatVND(building.defaultWaterPrice)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Số cũ</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={waterOld}
+                          onChange={(e) => setWaterOld(e.target.value)}
+                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Số mới</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={waterNew}
+                          onChange={(e) => setWaterNew(e.target.value)}
+                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-600 tabular-nums">
+                      Tiêu thụ: <span className="font-semibold">{billingCalc.waterUsed} m³</span> ={' '}
+                      <span className="font-semibold text-slate-900">
+                        {formatVND(billingCalc.waterCost)}
+                      </span>
+                    </p>
+                  </div>
+                )}
 
                 {/* Phí sinh hoạt & gửi xe */}
                 <div>
@@ -354,7 +398,11 @@ export function RoomActionModal({ room, building, onClose }: RoomActionModalProp
                   <span className="tabular-nums font-medium">{formatVND(billingCalc.elecCost)}</span>
                 </div>
                 <div className="flex items-center justify-between text-sm text-slate-600">
-                  <span>Tiền nước ({billingCalc.waterUsed} m³)</span>
+                  <span>
+                    {billingCalc.waterMode === 'per_person'
+                      ? `Tiền nước (${billingCalc.occupants} người)`
+                      : `Tiền nước (${billingCalc.waterUsed} m³)`}
+                  </span>
                   <span className="tabular-nums font-medium">{formatVND(billingCalc.waterCost)}</span>
                 </div>
                 <div className="flex items-center justify-between text-sm text-slate-600">
@@ -609,6 +657,19 @@ export function RoomActionModal({ room, building, onClose }: RoomActionModalProp
                     min={1}
                     value={area}
                     onChange={(e) => setArea(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Số người ở
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    value={occupants}
+                    onChange={(e) => setOccupants(e.target.value)}
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>

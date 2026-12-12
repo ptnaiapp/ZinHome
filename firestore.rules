@@ -44,18 +44,37 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'name', 'address',
-          'defaultElecPrice', 'defaultWaterPrice', 'defaultServiceFee', 'defaultParkingFee',
+          'id', 'ownerId', 'name', 'address', 'totalFloors', 'operationNote',
+          'defaultElecPrice', 'waterMode', 'defaultWaterPrice', 'waterPerPersonPrice',
+          'defaultServiceFee', 'defaultParkingFee',
+          'images', 'coverImageIndex', 'floorPlanImage', 'floorPlanNote',
+          'landlordName', 'landlordPhone', 'leaseStart', 'leaseEnd',
+          'leaseFiles', 'pcccItems', 'houseRules',
           'createdAt', 'updatedAt'
         ])
         && data.id is string && data.id == buildingId && isValidId(data.id)
         && data.ownerId is string && data.ownerId == userId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.address is string && data.address.size() >= 1 && data.address.size() <= 240
+        && (!('totalFloors' in data) || (data.totalFloors is number && data.totalFloors >= 1 && data.totalFloors <= 100))
+        && (!('operationNote' in data) || (data.operationNote is string && data.operationNote.size() <= 1500))
         && data.defaultElecPrice is number && data.defaultElecPrice >= 0 && data.defaultElecPrice <= 100000
+        && (!('waterMode' in data) || data.waterMode in ['meter', 'per_person'])
         && data.defaultWaterPrice is number && data.defaultWaterPrice >= 0 && data.defaultWaterPrice <= 1000000
+        && (!('waterPerPersonPrice' in data) || (data.waterPerPersonPrice is number && data.waterPerPersonPrice >= 0 && data.waterPerPersonPrice <= 5000000))
         && data.defaultServiceFee is number && data.defaultServiceFee >= 0 && data.defaultServiceFee <= 10000000
         && data.defaultParkingFee is number && data.defaultParkingFee >= 0 && data.defaultParkingFee <= 10000000
+        && (!('images' in data) || (data.images is list && data.images.size() <= 15 && (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 300))))
+        && (!('coverImageIndex' in data) || (data.coverImageIndex is number && data.coverImageIndex >= 0 && data.coverImageIndex <= 15))
+        && (!('floorPlanImage' in data) || (data.floorPlanImage is string && data.floorPlanImage.size() <= 300))
+        && (!('floorPlanNote' in data) || (data.floorPlanNote is string && data.floorPlanNote.size() <= 1500))
+        && (!('landlordName' in data) || (data.landlordName is string && data.landlordName.size() <= 120))
+        && (!('landlordPhone' in data) || (data.landlordPhone is string && data.landlordPhone.size() <= 24))
+        && (!('leaseStart' in data) || (data.leaseStart is string && data.leaseStart.size() <= 24))
+        && (!('leaseEnd' in data) || (data.leaseEnd is string && data.leaseEnd.size() <= 24))
+        && (!('leaseFiles' in data) || (data.leaseFiles is list && data.leaseFiles.size() <= 15 && (data.leaseFiles.size() == 0 || data.leaseFiles[0] is map)))
+        && (!('pcccItems' in data) || (data.pcccItems is list && data.pcccItems.size() <= 50 && (data.pcccItems.size() == 0 || data.pcccItems[0] is map)))
+        && (!('houseRules' in data) || (data.houseRules is string && data.houseRules.size() <= 4000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -68,7 +87,7 @@ service cloud.firestore {
           'isPaidThisMonth', 'paidAmount', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'buildingId', 'code', 'floor', 'area', 'rentPrice', 'status',
+          'id', 'ownerId', 'buildingId', 'code', 'floor', 'area', 'occupants', 'rentPrice', 'status',
           'tenantName', 'tenantPhone', 'contractEnd', 'residenceExpiry', 'imageUrl', 'description',
           'elecOld', 'elecNew', 'waterOld', 'waterNew', 'serviceFee', 'parkingFee',
           'isPaidThisMonth', 'paidAmount', 'createdAt', 'updatedAt'
@@ -79,6 +98,7 @@ service cloud.firestore {
         && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
         && data.floor is number && data.floor >= 0 && data.floor <= 100
         && data.area is number && data.area >= 1 && data.area <= 1000
+        && (!('occupants' in data) || (data.occupants is number && data.occupants >= 1 && data.occupants <= 20))
         && data.rentPrice is number && data.rentPrice >= 0 && data.rentPrice <= 500000000
         && data.status in ['vacant', 'occupied', 'expiring', 'maintenance']
         && data.tenantName is string && data.tenantName.size() <= 120
@@ -202,8 +222,12 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'address', 'defaultElecPrice', 'defaultWaterPrice',
-            'defaultServiceFee', 'defaultParkingFee', 'updatedAt'
+            'name', 'address', 'totalFloors', 'operationNote',
+            'defaultElecPrice', 'waterMode', 'defaultWaterPrice', 'waterPerPersonPrice',
+            'defaultServiceFee', 'defaultParkingFee',
+            'images', 'coverImageIndex', 'floorPlanImage', 'floorPlanNote',
+            'landlordName', 'landlordPhone', 'leaseStart', 'leaseEnd',
+            'leaseFiles', 'pcccItems', 'houseRules', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(buildingId) && isVerifiedOwner(userId);
       }
@@ -225,7 +249,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'code', 'floor', 'area', 'rentPrice', 'status',
+              'code', 'floor', 'area', 'occupants', 'rentPrice', 'status',
               'tenantName', 'tenantPhone', 'contractEnd', 'residenceExpiry', 'imageUrl', 'description', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
@@ -235,7 +259,7 @@ service cloud.firestore {
               'residenceExpiry', 'updatedAt'
             ])
             || incoming().diff(existing()).affectedKeys().hasOnly([
-              'elecOld', 'elecNew', 'waterOld', 'waterNew', 'serviceFee',
+              'occupants', 'elecOld', 'elecNew', 'waterOld', 'waterNew', 'serviceFee',
               'parkingFee', 'isPaidThisMonth', 'paidAmount', 'updatedAt'
             ])
           );

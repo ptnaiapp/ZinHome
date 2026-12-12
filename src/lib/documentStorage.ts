@@ -31,6 +31,9 @@ export async function saveLocalDocImage(key: string, dataUrl: string): Promise<v
 
 export async function getLocalDocImage(key: string): Promise<string | null> {
   if (!key) return null;
+  if (key.startsWith('/') || key.startsWith('http://') || key.startsWith('https://') || key.startsWith('data:')) {
+    return key;
+  }
   if (key.startsWith('sample:')) {
     return buildSampleDocumentPreview(key);
   }
@@ -47,13 +50,34 @@ export async function getLocalDocImage(key: string): Promise<string | null> {
   }
 }
 
+export async function deleteLocalFileData(key: string): Promise<void> {
+  if (!key || !key.startsWith('idb_')) return;
+  try {
+    const db = await openDocsDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore delete failure
+  }
+}
+
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function compressImageFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxDim = 1200;
+        const maxDim = 1400;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           if (width > height) {
@@ -73,7 +97,7 @@ export function compressImageFile(file: File): Promise<string> {
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        resolve(canvas.toDataURL('image/jpeg', 0.84));
       };
       img.onerror = () => reject(new Error('Không thể đọc tệp ảnh'));
       img.src = reader.result as string;
@@ -83,10 +107,71 @@ export function compressImageFile(file: File): Promise<string> {
   });
 }
 
+export async function readLeaseAttachmentFile(file: File): Promise<{
+  dataUrl: string;
+  mimeType: string;
+  sizeLabel: string;
+}> {
+  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  if (isPdf) {
+    if (file.size > 8 * 1024 * 1024) {
+      throw new Error('Tệp PDF vượt quá giới hạn 8MB');
+    }
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(new Error('Không thể đọc tệp PDF'));
+      reader.readAsDataURL(file);
+    });
+    return {
+      dataUrl,
+      mimeType: 'application/pdf',
+      sizeLabel: formatFileSize(file.size),
+    };
+  }
+
+  const dataUrl = await compressImageFile(file);
+  return {
+    dataUrl,
+    mimeType: 'image/jpeg',
+    sizeLabel: formatFileSize(file.size),
+  };
+}
+
 function buildSampleDocumentPreview(sampleKey: string): string {
   const [, kind, label, code] = sampleKey.split(':');
   const safeLabel = decodeURIComponent(label || 'Hồ sơ mẫu');
   const safeCode = decodeURIComponent(code || 'P.101');
+
+  if (kind === 'building-lease') {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="680" height="900" viewBox="0 0 680 900">
+      <rect width="680" height="900" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2"/>
+      <rect x="0" y="0" width="680" height="12" fill="#0D9488"/>
+      <text x="340" y="64" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</text>
+      <text x="340" y="90" text-anchor="middle" font-family="sans-serif" font-size="13" fill="#475569">Độc lập - Tự do - Hạnh phúc</text>
+      <line x1="230" y1="106" x2="450" y2="106" stroke="#94A3B8" stroke-width="1.5"/>
+      <text x="340" y="156" text-anchor="middle" font-family="sans-serif" font-size="22" font-weight="700" fill="#0D9488">HỢP ĐỒNG THUÊ NHÀ NGUYÊN CĂN</text>
+      <text x="340" y="182" text-anchor="middle" font-family="sans-serif" font-size="14" fill="#64748B">Cơ sở: ${safeLabel}</text>
+      <text x="52" y="236" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">BÊN CHO THUÊ (CHỦ NHÀ): ${safeCode}</text>
+      <text x="52" y="266" font-family="sans-serif" font-size="14" fill="#475569">Chủ sở hữu hợp pháp bất động sản cho thuê khai thác căn hộ dịch vụ.</text>
+      <text x="52" y="316" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">BÊN THUÊ VẬN HÀNH: Hệ thống Zin Home</text>
+      <text x="52" y="346" font-family="sans-serif" font-size="14" fill="#475569">Được toàn quyền cải tạo, vận hành và cho thuê lại các phòng trong tòa nhà.</text>
+      <rect x="52" y="384" width="576" height="250" rx="10" fill="#F8FAFC" stroke="#E2E8F0"/>
+      <text x="74" y="420" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">Điều khoản trọng yếu:</text>
+      <text x="74" y="454" font-family="sans-serif" font-size="13" fill="#334155">1. Thời hạn thuê nguyên căn: 36 tháng, ưu tiên gia hạn trước 60 ngày.</text>
+      <text x="74" y="486" font-family="sans-serif" font-size="13" fill="#334155">2. Tiền thuê nguyên căn thanh toán định kỳ vào ngày 05 hàng tháng.</text>
+      <text x="74" y="518" font-family="sans-serif" font-size="13" fill="#334155">3. Bên thuê chịu trách nhiệm bảo dưỡng PCCC, an ninh và khai báo lưu trú.</text>
+      <text x="74" y="550" font-family="sans-serif" font-size="13" fill="#334155">4. Đặt cọc 02 tháng tiền thuê nguyên căn, hoàn trả khi thanh lý hợp đồng.</text>
+      <text x="74" y="582" font-family="sans-serif" font-size="13" fill="#334155">5. Hai bên phối hợp kiểm tra hiện trạng kết cấu tòa nhà định kỳ 06 tháng/lần.</text>
+      <text x="170" y="706" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">ĐẠI DIỆN CHỦ NHÀ</text>
+      <text x="170" y="760" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="600" fill="#0F172A">${safeCode}</text>
+      <text x="500" y="706" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">ĐẠI DIỆN ZIN HOME</text>
+      <text x="500" y="760" text-anchor="middle" font-family="sans-serif" font-size="16" font-weight="600" fill="#0D9488">(Đã ký & đóng dấu)</text>
+      <rect x="52" y="812" width="576" height="46" rx="8" fill="#F1F5F9"/>
+      <text x="340" y="840" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#64748B">Bản scan mẫu · Bạn có thể tải tệp PDF hoặc ảnh chụp hợp đồng thật lên bất cứ lúc nào.</text>
+    </svg>`;
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  }
 
   if (kind === 'cccd-front') {
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
