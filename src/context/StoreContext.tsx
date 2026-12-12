@@ -1,23 +1,21 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import {
-  User,
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-} from 'firebase/auth';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
-  getDocs,
-  limit,
-  query,
+  onSnapshot,
   serverTimestamp,
-  updateDoc,
-  where,
-  writeBatch,
   setDoc,
+  updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   AccountPermissions,
@@ -25,10 +23,12 @@ import {
   AccountStatus,
   AssetItem,
   Building,
+  CloudSyncStatus,
   Expense,
   LIMITS,
   ResidenceRecord,
   Room,
+  RoomInvoice,
   RoomMember,
   RoomPaymentStatus,
   StaffAccount,
@@ -36,7 +36,14 @@ import {
   countRoomVehicles,
   normalizeAccountPermissions,
 } from '../types';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  FIRESTORE_COLLECTIONS,
+  MAX_FIRESTORE_DOC_BYTES,
+  db,
+  estimateFirestoreDocBytes,
+  formatFirestoreErrorMessage,
+  stripUndefined,
+} from '../lib/firebase';
 import {
   BUILDING_EXTERIOR_SAMPLE,
   DEFAULT_HOUSE_RULES,
@@ -46,11 +53,13 @@ import {
 
 const TRIAL_STORAGE_KEY = 'zinhome_trial_data_v1';
 const ACTIVE_ACCOUNT_STORAGE_KEY = 'zinhome_active_account_v1';
+const DEFAULT_OWNER_ID = 'zinhome_shared';
 
 interface WorkspaceData {
   buildings: Building[];
   rooms: Room[];
   expenses: Expense[];
+  invoices: RoomInvoice[];
   residences: ResidenceRecord[];
   assets: AssetItem[];
   accounts: StaffAccount[];
@@ -60,14 +69,16 @@ interface StoreContextValue extends WorkspaceData {
   allBuildings: Building[];
   activeAccount: StaffAccount;
   activePermissions: AccountPermissions;
-  authReady: boolean;
-  user: User | null;
   loadingData: boolean;
   syncing: boolean;
+  cloudStatus: CloudSyncStatus;
+  cloudError: string | null;
+  isCloudEmpty: boolean;
+  lastSyncedAt: string | null;
   toastMessage: string | null;
   showToast: (msg: string) => void;
-  signInWithGoogle: () => Promise<void>;
-  signOutUser: () => Promise<void>;
+  syncLocalDataToFirebase: () => Promise<void>;
+  retryCloudConnection: () => void;
   resetTrialData: () => void;
 
   switchActiveAccount: (accountId: string) => void;
@@ -126,20 +137,40 @@ interface StoreContextValue extends WorkspaceData {
 
 const StoreContext = createContext<StoreContextValue | null>(null);
 
-function normalizeBuildingRecord(b: Partial<Building>, fallback?: Building): Building {
+function coerceDateString(value: unknown, fallback = '2026-12-12'): string {
+  if (typeof value === 'string' && value.trim()) return value;
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof (value as { toDate?: unknown }).toDate === 'function'
+  ) {
+    try {
+      return (value as { toDate: () => Date }).toDate().toISOString().slice(0, 10);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallback?: Building): Building {
   const images =
     Array.isArray(b.images) && b.images.length > 0
       ? b.images
       : fallback?.images || [BUILDING_EXTERIOR_SAMPLE];
   return {
     id: b.id || fallback?.id || '',
-    ownerId: b.ownerId || fallback?.ownerId || 'trial_user',
+    ownerId: b.ownerId || fallback?.ownerId || DEFAULT_OWNER_ID,
     name: b.name || fallback?.name || 'Zin Home',
     address: b.address || fallback?.address || '',
     totalFloors: Math.max(1, Number(b.totalFloors) || fallback?.totalFloors || 3),
     operationNote: b.operationNote ?? fallback?.operationNote ?? '',
     defaultElecPrice: Number(b.defaultElecPrice) || fallback?.defaultElecPrice || 3800,
-    waterMode: b.waterMode === 'per_person' || b.waterMode === 'meter' ? b.waterMode : fallback?.waterMode || 'meter',
+    waterMode:
+      b.waterMode === 'per_person' || b.waterMode === 'meter'
+        ? b.waterMode
+        : fallback?.waterMode || 'meter',
     defaultWaterPrice: Number(b.defaultWaterPrice) || fallback?.defaultWaterPrice || 22000,
     waterPerPersonPrice:
       b.waterPerPersonPrice !== undefined
@@ -218,6 +249,7 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
   return {
     ...(fallback as Room),
     ...(r as Room),
+    ownerId: r.ownerId || fallback?.ownerId || DEFAULT_OWNER_ID,
     status,
     occupants,
     vehicleCount,
@@ -265,7 +297,7 @@ function normalizeAccountRecord(
 
   return {
     id: a.id || fallback?.id || '',
-    ownerId: a.ownerId || fallback?.ownerId || 'trial_user',
+    ownerId: a.ownerId || fallback?.ownerId || DEFAULT_OWNER_ID,
     fullName: a.fullName || fallback?.fullName || 'Người dùng Zin Home',
     username: a.username || fallback?.username || 'user',
     email: a.email ?? fallback?.email ?? '',
@@ -277,17 +309,64 @@ function normalizeAccountRecord(
     allowedBuildingIds,
     permissions: normalizeAccountPermissions(role, a.permissions || fallback?.permissions),
     note: a.note ?? fallback?.note ?? '',
-    createdAt: typeof a.createdAt === 'string' ? a.createdAt : fallback?.createdAt || '2026-12-12',
+    createdAt: coerceDateString(a.createdAt, fallback?.createdAt || '2026-12-12'),
   };
 }
 
-function loadTrialData(): WorkspaceData {
+function buildCurrentMonthKey(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function buildInvoiceForRoom(room: Room, building?: Building): RoomInvoice {
+  const monthKey = buildCurrentMonthKey();
+  const calc = calculateRoomMonthlyTotal(room, building);
+  const nowIso = new Date().toISOString();
+  const isPaid = room.paymentStatus === 'paid' || room.isPaidThisMonth;
+  return {
+    id: `inv_${room.id}_${monthKey}`,
+    ownerId: room.ownerId || DEFAULT_OWNER_ID,
+    buildingId: room.buildingId,
+    roomId: room.id,
+    roomCode: room.code,
+    monthKey,
+    tenantName: room.tenantName || '',
+    rentPrice: Math.max(0, Number(room.rentPrice) || 0),
+    elecOld: Math.max(0, Number(room.elecOld) || 0),
+    elecNew: Math.max(0, Number(room.elecNew) || 0),
+    elecUsed: calc.elecUsed,
+    elecCost: calc.elecCost,
+    waterMode: calc.waterMode,
+    waterOld: Math.max(0, Number(room.waterOld) || 0),
+    waterNew: Math.max(0, Number(room.waterNew) || 0),
+    waterUsed: calc.waterUsed,
+    occupants: calc.occupants,
+    waterCost: calc.waterCost,
+    serviceFee: Math.max(0, Number(room.serviceFee) || 0),
+    parkingFee: Math.max(0, Number(room.parkingFee) || 0),
+    totalAmount: calc.total,
+    paymentStatus: room.paymentStatus,
+    isPaid,
+    paidAmount: isPaid ? Math.max(0, Number(room.paidAmount) || calc.total) : 0,
+    paidAt: isPaid ? nowIso : '',
+    updatedAt: nowIso,
+  };
+}
+
+function buildInitialInvoices(rooms: Room[], buildings: Building[]): RoomInvoice[] {
+  const bMap = new Map(buildings.map((b) => [b.id, b]));
+  return rooms
+    .filter((r) => r.status === 'occupied' || r.status === 'expiring' || r.isPaidThisMonth)
+    .map((r) => buildInvoiceForRoom(r, bMap.get(r.buildingId)));
+}
+
+function loadLocalWorkspace(): WorkspaceData {
   try {
     const raw = localStorage.getItem(TRIAL_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<WorkspaceData>;
       if (parsed && Array.isArray(parsed.buildings) && Array.isArray(parsed.rooms)) {
-        const sampleSeed = getInitialSampleData('trial_user');
+        const sampleSeed = getInitialSampleData(DEFAULT_OWNER_ID);
         const sampleBuildingsById = new Map(sampleSeed.buildings.map((b) => [b.id, b]));
         const sampleRoomsById = new Map(sampleSeed.rooms.map((r) => [r.id, r]));
         const sampleAccountsById = new Map(sampleSeed.accounts.map((a) => [a.id, a]));
@@ -295,12 +374,20 @@ function loadTrialData(): WorkspaceData {
           Array.isArray(parsed.accounts) && parsed.accounts.length > 0
             ? parsed.accounts
             : sampleSeed.accounts;
+        const normalizedBuildings = parsed.buildings.map((b) =>
+          normalizeBuildingRecord(b, sampleBuildingsById.get(b.id))
+        );
+        const normalizedRooms = parsed.rooms.map((r) =>
+          normalizeRoomRecord(r, sampleRoomsById.get(r.id))
+        );
         return {
-          buildings: parsed.buildings.map((b) =>
-            normalizeBuildingRecord(b, sampleBuildingsById.get(b.id))
-          ),
-          rooms: parsed.rooms.map((r) => normalizeRoomRecord(r, sampleRoomsById.get(r.id))),
+          buildings: normalizedBuildings,
+          rooms: normalizedRooms,
           expenses: Array.isArray(parsed.expenses) ? parsed.expenses : sampleSeed.expenses,
+          invoices:
+            Array.isArray(parsed.invoices) && parsed.invoices.length > 0
+              ? parsed.invoices
+              : buildInitialInvoices(normalizedRooms, normalizedBuildings),
           residences: Array.isArray(parsed.residences) ? parsed.residences : sampleSeed.residences,
           assets: Array.isArray(parsed.assets) ? parsed.assets : sampleSeed.assets,
           accounts: rawAccounts.map((a) =>
@@ -312,7 +399,11 @@ function loadTrialData(): WorkspaceData {
   } catch {
     // Fallback to fresh sample data
   }
-  return getInitialSampleData('trial_user');
+  const seed = getInitialSampleData(DEFAULT_OWNER_ID);
+  return {
+    ...seed,
+    invoices: buildInitialInvoices(seed.rooms, seed.buildings),
+  };
 }
 
 function loadStoredActiveAccountId(): string {
@@ -327,14 +418,19 @@ function clampStr(val: string, max: number): string {
   return (val || '').slice(0, max);
 }
 
+type CloudColKey = keyof typeof FIRESTORE_COLLECTIONS;
+
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const [authReady, setAuthReady] = useState(false);
-  const [user, setUser] = useState<User | null>(null);
-  const [loadingData, setLoadingData] = useState(false);
-  const [syncing, setSyncing] = useState(false);
+  const [loadingData, setLoadingData] = useState(true);
+  const [pendingWrites, setPendingWrites] = useState(0);
+  const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('connecting');
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [isCloudEmpty, setIsCloudEmpty] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [listenerNonce, setListenerNonce] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const [data, setData] = useState<WorkspaceData>(() => loadTrialData());
+  const [data, setData] = useState<WorkspaceData>(() => loadLocalWorkspace());
   const [activeAccountId, setActiveAccountId] = useState<string>(() =>
     loadStoredActiveAccountId()
   );
@@ -345,202 +441,251 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!toastMessage) return;
-    const t = setTimeout(() => setToastMessage(null), 2800);
+    const t = setTimeout(() => setToastMessage(null), 3200);
     return () => clearTimeout(t);
   }, [toastMessage]);
 
   useEffect(() => {
-    if (!user && authReady) {
-      try {
-        localStorage.setItem(TRIAL_STORAGE_KEY, JSON.stringify(data));
-      } catch {
-        // Ignore storage quota issues
-      }
-    }
-  }, [data, user, authReady]);
-
-  const loadUserWorkspace = useCallback(async (currentUser: User) => {
-    const uid = currentUser.uid;
-    setLoadingData(true);
     try {
-      const userDocRef = doc(db, 'users', uid);
-      let userSnap;
-      try {
-        userSnap = await getDoc(userDocRef);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.GET, `users/${uid}`);
-      }
+      localStorage.setItem(TRIAL_STORAGE_KEY, JSON.stringify(data));
+    } catch {
+      // Ignore storage quota issues when large media exists
+    }
+  }, [data]);
 
-      if (!userSnap.exists() || !userSnap.data()?.seeded) {
-        const seed = getInitialSampleData(uid);
-        const batch = writeBatch(db);
-        const now = serverTimestamp();
+  const dataRef = useRef(data);
+  dataRef.current = data;
 
-        batch.set(userDocRef, {
-          uid,
-          displayName: clampStr(currentUser.displayName || 'Chủ nhà Zin Home', LIMITS.NAME_MAX),
-          email: clampStr(currentUser.email || 'user@zinhome.vn', 160),
-          seeded: true,
-          createdAt: now,
-          updatedAt: now,
-        });
+  const isCloudEmptyRef = useRef(isCloudEmpty);
+  isCloudEmptyRef.current = isCloudEmpty;
 
-        for (const b of seed.buildings) {
-          batch.set(doc(db, 'users', uid, 'buildings', b.id), {
-            ...b,
-            ownerId: uid,
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
-        for (const r of seed.rooms) {
-          batch.set(doc(db, 'users', uid, 'rooms', r.id), {
-            ...r,
-            ownerId: uid,
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
-        for (const e of seed.expenses) {
-          batch.set(doc(db, 'users', uid, 'expenses', e.id), {
-            ...e,
-            ownerId: uid,
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
-        for (const res of seed.residences) {
-          batch.set(doc(db, 'users', uid, 'residences', res.id), {
-            ...res,
-            ownerId: uid,
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
-        for (const ast of seed.assets) {
-          batch.set(doc(db, 'users', uid, 'assets', ast.id), {
-            ...ast,
-            ownerId: uid,
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
-        for (const acc of seed.accounts) {
-          batch.set(doc(db, 'users', uid, 'accounts', acc.id), {
-            ...acc,
-            ownerId: uid,
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
+  const syncing = pendingWrites > 0;
 
-        try {
-          await batch.commit();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${uid}/seed`);
-        }
-        setData(seed);
-        return;
-      }
+  const beginWrite = useCallback(() => {
+    setPendingWrites((n) => n + 1);
+  }, []);
 
-      const fetchCol = async <T,>(colName: string): Promise<T[]> => {
-        const path = `users/${uid}/${colName}`;
-        try {
-          const q = query(
-            collection(db, 'users', uid, colName),
-            where('ownerId', '==', uid),
-            limit(100)
-          );
-          const snap = await getDocs(q);
-          return snap.docs.map((d) => d.data() as T);
-        } catch (err) {
-          handleFirestoreError(err, OperationType.LIST, path);
-        }
-      };
-
-      const [rawBuildings, rawRooms, expenses, residences, assets, rawAccounts] = await Promise.all([
-        fetchCol<Building>('buildings'),
-        fetchCol<Room>('rooms'),
-        fetchCol<Expense>('expenses'),
-        fetchCol<ResidenceRecord>('residences'),
-        fetchCol<AssetItem>('assets'),
-        fetchCol<StaffAccount>('accounts'),
-      ]);
-
-      const sampleFallback = getInitialSampleData(uid);
-      const sampleBuildingsById = new Map(sampleFallback.buildings.map((b) => [b.id, b]));
-      const sampleRoomsById = new Map(sampleFallback.rooms.map((r) => [r.id, r]));
-      const sampleAccountsById = new Map(sampleFallback.accounts.map((a) => [a.id, a]));
-
-      let accounts: StaffAccount[];
-      if (rawAccounts.length === 0) {
-        const defaultAccs = getDefaultSampleAccounts(uid);
-        const batch = writeBatch(db);
-        const now = serverTimestamp();
-        for (const acc of defaultAccs) {
-          batch.set(doc(db, 'users', uid, 'accounts', acc.id), {
-            ...acc,
-            ownerId: uid,
-            createdAt: now,
-            updatedAt: now,
-          });
-        }
-        try {
-          await batch.commit();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.WRITE, `users/${uid}/accounts_seed`);
-        }
-        accounts = defaultAccs;
-      } else {
-        accounts = rawAccounts.map((a) =>
-          normalizeAccountRecord(a, sampleAccountsById.get(a.id))
-        );
-      }
-
-      const buildings = rawBuildings.map((b) =>
-        normalizeBuildingRecord(b, sampleBuildingsById.get(b.id))
-      );
-      const rooms = rawRooms.map((r) =>
-        normalizeRoomRecord(r, sampleRoomsById.get(r.id))
-      );
-
-      setData({ buildings, rooms, expenses, residences, assets, accounts });
-    } finally {
-      setLoadingData(false);
+  const endWrite = useCallback((failedError?: unknown) => {
+    setPendingWrites((n) => Math.max(0, n - 1));
+    if (failedError) {
+      const msg = formatFirestoreErrorMessage(failedError);
+      setCloudError(msg);
+      setCloudStatus('error');
+      setToastMessage(msg);
+    } else {
+      setCloudError(null);
+      setLastSyncedAt(new Date().toISOString());
+      setCloudStatus(isCloudEmptyRef.current ? 'empty' : 'connected');
     }
   }, []);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setUser(u);
-      setAuthReady(true);
-      if (u) {
-        loadUserWorkspace(u);
-      } else {
-        setData(loadTrialData());
+  const checkPayloadSize = useCallback(
+    (payload: unknown): boolean => {
+      const bytes = estimateFirestoreDocBytes(payload);
+      if (bytes > MAX_FIRESTORE_DOC_BYTES) {
+        const msg =
+          'Dữ liệu vượt quá giới hạn 1MB của Firestore. Vui lòng giảm số ảnh tải lên hoặc dán link Google Drive.';
+        setCloudError(msg);
+        showToast(msg);
+        return false;
       }
+      return true;
+    },
+    [showToast]
+  );
+
+  // Real-time Firestore listeners on all 7 top-level collections
+  useEffect(() => {
+    let active = true;
+    setLoadingData(true);
+    setCloudStatus('connecting');
+    setCloudError(null);
+
+    const sampleSeed = getInitialSampleData(DEFAULT_OWNER_ID);
+    const sampleBuildingsById = new Map(sampleSeed.buildings.map((b) => [b.id, b]));
+    const sampleRoomsById = new Map(sampleSeed.rooms.map((r) => [r.id, r]));
+    const sampleAccountsById = new Map(sampleSeed.accounts.map((a) => [a.id, a]));
+
+    const loadedCols = new Set<CloudColKey>();
+    const cloudCache: Record<CloudColKey, Record<string, unknown>[]> = {
+      buildings: [],
+      rooms: [],
+      expenses: [],
+      invoices: [],
+      residents: [],
+      assets: [],
+      users: [],
+    };
+
+    const allKeys: CloudColKey[] = [
+      'buildings',
+      'rooms',
+      'expenses',
+      'invoices',
+      'residents',
+      'assets',
+      'users',
+    ];
+
+    const applyCloudSnapshot = () => {
+      if (!active) return;
+      if (loadedCols.size < allKeys.length) return;
+
+      const totalDocs = allKeys.reduce((sum, k) => sum + cloudCache[k].length, 0);
+      setLoadingData(false);
+      setLastSyncedAt(new Date().toISOString());
+
+      if (totalDocs === 0) {
+        setIsCloudEmpty(true);
+        setCloudStatus('empty');
+        return;
+      }
+
+      setIsCloudEmpty(false);
+      setCloudError(null);
+      setCloudStatus('connected');
+
+      const buildings = cloudCache.buildings.map((raw) =>
+        normalizeBuildingRecord(
+          raw as Partial<Building> & { id: string },
+          sampleBuildingsById.get(String(raw.id || ''))
+        )
+      );
+
+      const rooms = cloudCache.rooms.map((raw) =>
+        normalizeRoomRecord(
+          raw as Partial<Room> & { id: string },
+          sampleRoomsById.get(String(raw.id || ''))
+        )
+      );
+
+      const expenses = cloudCache.expenses as unknown as Expense[];
+      const invoices = cloudCache.invoices as unknown as RoomInvoice[];
+      const residences = cloudCache.residents as unknown as ResidenceRecord[];
+      const assets = cloudCache.assets as unknown as AssetItem[];
+
+      const accounts =
+        cloudCache.users.length > 0
+          ? cloudCache.users.map((raw) =>
+              normalizeAccountRecord(
+                raw as Partial<StaffAccount> & { id: string },
+                sampleAccountsById.get(String(raw.id || ''))
+              )
+            )
+          : dataRef.current.accounts.length > 0
+            ? dataRef.current.accounts
+            : getDefaultSampleAccounts(DEFAULT_OWNER_ID);
+
+      setData({
+        buildings,
+        rooms,
+        expenses,
+        invoices,
+        residences,
+        assets,
+        accounts,
+      });
+    };
+
+    const unsubscribers = allKeys.map((key) => {
+      const colName = FIRESTORE_COLLECTIONS[key];
+      return onSnapshot(
+        collection(db, colName),
+        (snapshot) => {
+          if (!active) return;
+          cloudCache[key] = snapshot.docs.map((d) => ({
+            ...(d.data() as Record<string, unknown>),
+            id: (d.data().id as string) || d.id,
+          }));
+          loadedCols.add(key);
+          applyCloudSnapshot();
+        },
+        (error) => {
+          if (!active) return;
+          const msg = formatFirestoreErrorMessage(error);
+          setLoadingData(false);
+          setCloudError(msg);
+          setCloudStatus('error');
+        }
+      );
     });
-    return unsub;
-  }, [loadUserWorkspace]);
 
-  const signInWithGoogle = useCallback(async () => {
-    try {
-      await signInWithPopup(auth, googleProvider);
-      showToast('Đã đăng nhập và đồng bộ dữ liệu Zin Home');
-    } catch (err) {
-      console.error('Lỗi đăng nhập Google:', err);
-      showToast('Chưa thể đăng nhập Google. Bạn vẫn có thể dùng thử bình thường.');
+    return () => {
+      active = false;
+      unsubscribers.forEach((unsub) => unsub());
+    };
+  }, [listenerNonce]);
+
+  const retryCloudConnection = useCallback(() => {
+    setListenerNonce((n) => n + 1);
+  }, []);
+
+  const syncLocalDataToFirebase = useCallback(async () => {
+    const snapshot = dataRef.current;
+    const invoicesToPush =
+      snapshot.invoices.length > 0
+        ? snapshot.invoices
+        : buildInitialInvoices(snapshot.rooms, snapshot.buildings);
+
+    const ops: Array<{ col: string; id: string; payload: Record<string, unknown> }> = [];
+
+    snapshot.buildings.forEach((b) =>
+      ops.push({ col: FIRESTORE_COLLECTIONS.buildings, id: b.id, payload: stripUndefined({ ...b }) })
+    );
+    snapshot.rooms.forEach((r) =>
+      ops.push({ col: FIRESTORE_COLLECTIONS.rooms, id: r.id, payload: stripUndefined({ ...r }) })
+    );
+    snapshot.expenses.forEach((e) =>
+      ops.push({ col: FIRESTORE_COLLECTIONS.expenses, id: e.id, payload: stripUndefined({ ...e }) })
+    );
+    invoicesToPush.forEach((inv) =>
+      ops.push({ col: FIRESTORE_COLLECTIONS.invoices, id: inv.id, payload: stripUndefined({ ...inv }) })
+    );
+    snapshot.residences.forEach((res) =>
+      ops.push({ col: FIRESTORE_COLLECTIONS.residents, id: res.id, payload: stripUndefined({ ...res }) })
+    );
+    snapshot.assets.forEach((ast) =>
+      ops.push({ col: FIRESTORE_COLLECTIONS.assets, id: ast.id, payload: stripUndefined({ ...ast }) })
+    );
+    snapshot.accounts.forEach((acc) =>
+      ops.push({ col: FIRESTORE_COLLECTIONS.users, id: acc.id, payload: stripUndefined({ ...acc }) })
+    );
+
+    for (const op of ops) {
+      if (!checkPayloadSize(op.payload)) {
+        return;
+      }
     }
-  }, [showToast]);
 
-  const signOutUser = useCallback(async () => {
-    await signOut(auth);
-    setData(loadTrialData());
-    showToast('Đã đăng xuất về chế độ dùng thử');
-  }, [showToast]);
+    beginWrite();
+    setCloudStatus('syncing');
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+        const chunk = ops.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((op) => {
+          batch.set(doc(db, op.col, op.id), {
+            ...op.payload,
+            _updatedAt: serverTimestamp(),
+          });
+        });
+        await batch.commit();
+      }
+      setIsCloudEmpty(false);
+      endWrite();
+      showToast('Đã đồng bộ toàn bộ dữ liệu hiện tại lên Firebase Cloud');
+    } catch (err) {
+      endWrite(err);
+    }
+  }, [beginWrite, endWrite, checkPayloadSize, showToast]);
 
   const resetTrialData = useCallback(() => {
-    const fresh = getInitialSampleData('trial_user');
+    const seed = getInitialSampleData(DEFAULT_OWNER_ID);
+    const fresh: WorkspaceData = {
+      ...seed,
+      invoices: buildInitialInvoices(seed.rooms, seed.buildings),
+    };
     setData(fresh);
     setActiveAccountId('acc_admin');
     try {
@@ -559,8 +704,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       data.accounts.find((a) => a.role === 'admin' && a.status === 'active') ||
       data.accounts[0];
     if (activeAdmin) return activeAdmin;
-    return getDefaultSampleAccounts(user?.uid || 'trial_user')[0];
-  }, [data.accounts, activeAccountId, user]);
+    return getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0];
+  }, [data.accounts, activeAccountId]);
 
   const activePermissions = useMemo<AccountPermissions>(
     () => normalizeAccountPermissions(activeAccount.role, activeAccount.permissions),
@@ -575,6 +720,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         buildings: data.buildings,
         rooms: data.rooms,
         expenses: data.expenses,
+        invoices: data.invoices,
         residences: data.residences,
         assets: data.assets,
       };
@@ -584,6 +730,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       buildings: data.buildings.filter((b) => allowedSet.has(b.id)),
       rooms: data.rooms.filter((r) => allowedSet.has(r.buildingId)),
       expenses: data.expenses.filter((e) => allowedSet.has(e.buildingId)),
+      invoices: data.invoices.filter((inv) => allowedSet.has(inv.buildingId)),
       residences: data.residences.filter((res) => allowedSet.has(res.buildingId)),
       assets: data.assets.filter((a) => allowedSet.has(a.buildingId)),
     };
@@ -650,7 +797,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const saveAccount = useCallback(
     async (account: StaffAccount, isNew: boolean) => {
-      const uid = user?.uid || 'trial_user';
       const role = account.role;
       const cleanPermissions = normalizeAccountPermissions(role, account.permissions);
       const cleanBuildingIds =
@@ -658,9 +804,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ? Array.from(new Set(account.allowedBuildingIds)).slice(0, 50)
           : [];
 
-      const clean: StaffAccount = {
+      const clean: StaffAccount = stripUndefined({
         id: account.id,
-        ownerId: uid,
+        ownerId: account.ownerId || DEFAULT_OWNER_ID,
         fullName: clampStr(account.fullName.trim(), LIMITS.NAME_MAX),
         username: clampStr(account.username.trim().toLowerCase(), 80),
         email: clampStr(account.email.trim(), 160),
@@ -672,8 +818,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         allowedBuildingIds: cleanBuildingIds,
         permissions: cleanPermissions,
         note: clampStr(account.note.trim(), LIMITS.NOTE_MAX),
-        createdAt: account.createdAt || '2026-12-12',
-      };
+        createdAt: coerceDateString(account.createdAt, new Date().toISOString().slice(0, 10)),
+      });
 
       setData((prev) => ({
         ...prev,
@@ -682,62 +828,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           : prev.accounts.map((a) => (a.id === clean.id ? clean : a)),
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/accounts/${clean.id}`;
-        try {
-          if (isNew) {
-            await setDoc(doc(db, 'users', uid, 'accounts', clean.id), {
-              id: clean.id,
-              ownerId: clean.ownerId,
-              fullName: clean.fullName,
-              username: clean.username,
-              email: clean.email,
-              phone: clean.phone,
-              accessCode: clean.accessCode,
-              role: clean.role,
-              status: clean.status,
-              buildingScope: clean.buildingScope,
-              allowedBuildingIds: clean.allowedBuildingIds,
-              permissions: clean.permissions,
-              note: clean.note,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            await updateDoc(doc(db, 'users', uid, 'accounts', clean.id), {
-              fullName: clean.fullName,
-              username: clean.username,
-              email: clean.email,
-              phone: clean.phone,
-              accessCode: clean.accessCode,
-              role: clean.role,
-              status: clean.status,
-              buildingScope: clean.buildingScope,
-              allowedBuildingIds: clean.allowedBuildingIds,
-              permissions: clean.permissions,
-              note: clean.note,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } catch (err) {
-          handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
-        }
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.users, clean.id),
+          {
+            ...clean,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast(
+          isNew
+            ? `Đã cấp tài khoản mới cho ${clean.fullName}`
+            : `Đã cập nhật phân quyền cho ${clean.fullName}`
+        );
+      } catch (err) {
+        endWrite(err);
       }
-      showToast(
-        isNew
-          ? `Đã cấp tài khoản mới cho ${clean.fullName}`
-          : `Đã cập nhật phân quyền cho ${clean.fullName}`
-      );
     },
-    [user, showToast]
+    [beginWrite, endWrite, showToast]
   );
 
   const toggleAccountStatus = useCallback(
     async (accountId: string, status: AccountStatus) => {
-      const uid = user?.uid || 'trial_user';
       const target = data.accounts.find((a) => a.id === accountId);
       setData((prev) => ({
         ...prev,
@@ -746,55 +861,54 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ),
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/accounts/${accountId}`;
-        try {
-          await updateDoc(doc(db, 'users', uid, 'accounts', accountId), {
+      beginWrite();
+      try {
+        if (target) {
+          await setDoc(
+            doc(db, FIRESTORE_COLLECTIONS.users, accountId),
+            stripUndefined({ ...target, status, _updatedAt: serverTimestamp() }),
+            { merge: true }
+          );
+        } else {
+          await updateDoc(doc(db, FIRESTORE_COLLECTIONS.users, accountId), {
             status,
-            updatedAt: serverTimestamp(),
+            _updatedAt: serverTimestamp(),
           });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
         }
+        endWrite();
+        showToast(
+          status === 'locked'
+            ? `Đã tạm khóa tài khoản ${target?.fullName || ''}`.trim()
+            : `Đã mở khóa tài khoản ${target?.fullName || ''}`.trim()
+        );
+      } catch (err) {
+        endWrite(err);
       }
-      showToast(
-        status === 'locked'
-          ? `Đã tạm khóa tài khoản ${target?.fullName || ''}`.trim()
-          : `Đã mở khóa tài khoản ${target?.fullName || ''}`.trim()
-      );
     },
-    [user, data.accounts, showToast]
+    [data.accounts, beginWrite, endWrite, showToast]
   );
 
   const deleteAccount = useCallback(
     async (accountId: string) => {
-      const uid = user?.uid || 'trial_user';
       setData((prev) => ({
         ...prev,
         accounts: prev.accounts.filter((a) => a.id !== accountId),
       }));
 
-      if (user) {
-        setSyncing(true);
-        try {
-          await deleteDoc(doc(db, 'users', uid, 'accounts', accountId));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `users/${uid}/accounts/${accountId}`);
-        } finally {
-          setSyncing(false);
-        }
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.users, accountId));
+        endWrite();
+        showToast('Đã xóa tài khoản người dùng');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast('Đã xóa tài khoản người dùng');
     },
-    [user, showToast]
+    [beginWrite, endWrite, showToast]
   );
 
   const saveBuilding = useCallback(
     async (building: Building, isNew: boolean) => {
-      const uid = user?.uid || 'trial_user';
       const cleanImages = (building.images || [])
         .map((img) => clampStr(img.trim(), LIMITS.URL_MAX))
         .filter(Boolean)
@@ -821,9 +935,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         note: clampStr(p.note.trim(), LIMITS.NOTE_MAX),
       }));
 
-      const clean: Building = {
+      const clean: Building = stripUndefined({
         id: building.id,
-        ownerId: uid,
+        ownerId: building.ownerId || DEFAULT_OWNER_ID,
         name: clampStr(building.name.trim(), LIMITS.NAME_MAX),
         address: clampStr(building.address.trim(), LIMITS.ADDRESS_MAX),
         totalFloors: Math.min(100, Math.max(1, Number(building.totalFloors) || 1)),
@@ -845,7 +959,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         leaseFiles: cleanLeaseFiles,
         pcccItems: cleanPccc,
         houseRules: clampStr((building.houseRules || '').trim(), LIMITS.HOUSE_RULES_MAX),
-      };
+      });
+
+      if (!checkPayloadSize(clean)) {
+        return;
+      }
 
       setData((prev) => ({
         ...prev,
@@ -854,62 +972,36 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           : prev.buildings.map((b) => (b.id === clean.id ? clean : b)),
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/buildings/${clean.id}`;
-        try {
-          if (isNew) {
-            await setDoc(doc(db, 'users', uid, 'buildings', clean.id), {
-              ...clean,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            await updateDoc(doc(db, 'users', uid, 'buildings', clean.id), {
-              name: clean.name,
-              address: clean.address,
-              totalFloors: clean.totalFloors,
-              operationNote: clean.operationNote,
-              defaultElecPrice: clean.defaultElecPrice,
-              waterMode: clean.waterMode,
-              defaultWaterPrice: clean.defaultWaterPrice,
-              waterPerPersonPrice: clean.waterPerPersonPrice,
-              defaultServiceFee: clean.defaultServiceFee,
-              defaultParkingFee: clean.defaultParkingFee,
-              images: clean.images,
-              coverImageIndex: clean.coverImageIndex,
-              floorPlanImage: clean.floorPlanImage,
-              floorPlanNote: clean.floorPlanNote,
-              landlordName: clean.landlordName,
-              landlordPhone: clean.landlordPhone,
-              leaseStart: clean.leaseStart,
-              leaseEnd: clean.leaseEnd,
-              leaseFiles: clean.leaseFiles,
-              pcccItems: clean.pcccItems,
-              houseRules: clean.houseRules,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } catch (err) {
-          handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
-        }
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.buildings, clean.id),
+          {
+            ...clean,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast(isNew ? 'Đã thêm tòa nhà mới' : 'Đã lưu hồ sơ tòa nhà');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast(isNew ? 'Đã thêm tòa nhà mới' : 'Đã lưu hồ sơ tòa nhà');
     },
-    [user, showToast]
+    [beginWrite, endWrite, checkPayloadSize, showToast]
   );
 
   const deleteBuilding = useCallback(
     async (buildingId: string) => {
-      const uid = user?.uid || 'trial_user';
       const roomIdsToDelete = data.rooms
         .filter((r) => r.buildingId === buildingId)
         .map((r) => r.id);
       const expenseIdsToDelete = data.expenses
         .filter((e) => e.buildingId === buildingId)
         .map((e) => e.id);
+      const invoiceIdsToDelete = data.invoices
+        .filter((inv) => inv.buildingId === buildingId)
+        .map((inv) => inv.id);
       const resIdsToDelete = data.residences
         .filter((r) => r.buildingId === buildingId)
         .map((r) => r.id);
@@ -922,34 +1014,38 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         buildings: prev.buildings.filter((b) => b.id !== buildingId),
         rooms: prev.rooms.filter((r) => r.buildingId !== buildingId),
         expenses: prev.expenses.filter((e) => e.buildingId !== buildingId),
+        invoices: prev.invoices.filter((inv) => inv.buildingId !== buildingId),
         residences: prev.residences.filter((r) => r.buildingId !== buildingId),
         assets: prev.assets.filter((a) => a.buildingId !== buildingId),
       }));
 
-      if (user) {
-        setSyncing(true);
-        try {
+      beginWrite();
+      try {
+        const refs = [
+          doc(db, FIRESTORE_COLLECTIONS.buildings, buildingId),
+          ...roomIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.rooms, id)),
+          ...expenseIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.expenses, id)),
+          ...invoiceIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.invoices, id)),
+          ...resIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.residents, id)),
+          ...assetIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.assets, id)),
+        ];
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
           const batch = writeBatch(db);
-          batch.delete(doc(db, 'users', uid, 'buildings', buildingId));
-          roomIdsToDelete.forEach((id) => batch.delete(doc(db, 'users', uid, 'rooms', id)));
-          expenseIdsToDelete.forEach((id) => batch.delete(doc(db, 'users', uid, 'expenses', id)));
-          resIdsToDelete.forEach((id) => batch.delete(doc(db, 'users', uid, 'residences', id)));
-          assetIdsToDelete.forEach((id) => batch.delete(doc(db, 'users', uid, 'assets', id)));
+          refs.slice(i, i + CHUNK_SIZE).forEach((r) => batch.delete(r));
           await batch.commit();
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `users/${uid}/buildings/${buildingId}`);
-        } finally {
-          setSyncing(false);
         }
+        endWrite();
+        showToast('Đã xóa tòa nhà và các phòng liên quan');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast('Đã xóa tòa nhà và các phòng liên quan');
     },
-    [user, data.rooms, data.expenses, data.residences, data.assets, showToast]
+    [data.rooms, data.expenses, data.invoices, data.residences, data.assets, beginWrite, endWrite, showToast]
   );
 
   const saveRoom = useCallback(
     async (room: Room, isNew: boolean) => {
-      const uid = user?.uid || 'trial_user';
       let cleanMembers: RoomMember[] = (room.members || []).slice(0, 20).map((m) => ({
         id: clampStr(m.id || `mem_${Date.now()}`, 64),
         fullName: clampStr((m.fullName || '').trim(), LIMITS.NAME_MAX),
@@ -1017,9 +1113,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           )
         : 0;
 
-      const clean: Room = {
+      const clean: Room = stripUndefined({
         ...room,
-        ownerId: uid,
+        ownerId: room.ownerId || DEFAULT_OWNER_ID,
         code: clampStr(room.code.trim(), LIMITS.CODE_MAX),
         floor: Math.max(0, Number(room.floor) || 1),
         area: Math.max(1, Number(room.area) || 1),
@@ -1043,7 +1139,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         parkingFee: Math.max(0, Number(room.parkingFee) || 0),
         isPaidThisMonth: isPaid,
         paidAmount: cleanPaidAmount,
-      };
+      });
+
+      if (!checkPayloadSize(clean)) {
+        return;
+      }
 
       setData((prev) => ({
         ...prev,
@@ -1052,86 +1152,58 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           : prev.rooms.map((r) => (r.id === clean.id ? clean : r)),
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/rooms/${clean.id}`;
-        try {
-          if (isNew) {
-            await setDoc(doc(db, 'users', uid, 'rooms', clean.id), {
-              ...clean,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            await updateDoc(doc(db, 'users', uid, 'rooms', clean.id), {
-              code: clean.code,
-              floor: clean.floor,
-              area: clean.area,
-              occupants: clean.occupants,
-              vehicleCount: clean.vehicleCount,
-              rentPrice: clean.rentPrice,
-              status: clean.status,
-              tenantName: clean.tenantName,
-              tenantPhone: clean.tenantPhone,
-              contractStart: clean.contractStart,
-              contractEnd: clean.contractEnd,
-              residenceExpiry: clean.residenceExpiry,
-              paymentStatus: clean.paymentStatus,
-              isPaidThisMonth: clean.isPaidThisMonth,
-              paidAmount: clean.paidAmount,
-              elecOld: clean.elecOld,
-              elecNew: clean.elecNew,
-              waterOld: clean.waterOld,
-              waterNew: clean.waterNew,
-              serviceFee: clean.serviceFee,
-              parkingFee: clean.parkingFee,
-              members: clean.members,
-              imageUrl: clean.imageUrl,
-              description: clean.description,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } catch (err) {
-          handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
-        }
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.rooms, clean.id),
+          {
+            ...clean,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast(isNew ? `Đã thêm phòng ${clean.code}` : `Đã lưu thông tin ${clean.code}`);
+      } catch (err) {
+        endWrite(err);
       }
-      showToast(isNew ? `Đã thêm phòng ${clean.code}` : `Đã lưu thông tin ${clean.code}`);
     },
-    [user, data.buildings, showToast]
+    [data.buildings, beginWrite, endWrite, checkPayloadSize, showToast]
   );
 
   const updateRoomStatus = useCallback(
     async (roomId: string, status: Room['status']) => {
-      const uid = user?.uid || 'trial_user';
+      const targetRoom = data.rooms.find((r) => r.id === roomId);
       setData((prev) => ({
         ...prev,
         rooms: prev.rooms.map((r) => (r.id === roomId ? { ...r, status } : r)),
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/rooms/${roomId}`;
-        try {
-          await updateDoc(doc(db, 'users', uid, 'rooms', roomId), {
+      beginWrite();
+      try {
+        if (targetRoom) {
+          await setDoc(
+            doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
+            stripUndefined({ ...targetRoom, status, _updatedAt: serverTimestamp() }),
+            { merge: true }
+          );
+        } else {
+          await updateDoc(doc(db, FIRESTORE_COLLECTIONS.rooms, roomId), {
             status,
-            updatedAt: serverTimestamp(),
+            _updatedAt: serverTimestamp(),
           });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
         }
+        endWrite();
+        showToast('Đã cập nhật trạng thái phòng');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast('Đã cập nhật trạng thái phòng');
     },
-    [user, showToast]
+    [data.rooms, beginWrite, endWrite, showToast]
   );
 
   const updateRoomPaymentStatus = useCallback(
     async (roomId: string, paymentStatus: RoomPaymentStatus) => {
-      const uid = user?.uid || 'trial_user';
       const targetRoom = data.rooms.find((r) => r.id === roomId);
       const targetBuilding = targetRoom
         ? data.buildings.find((b) => b.id === targetRoom.buildingId)
@@ -1141,6 +1213,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         isPaid && targetRoom
           ? calculateRoomMonthlyTotal(targetRoom, targetBuilding).total
           : 0;
+
+      const updatedRoom = targetRoom
+        ? {
+            ...targetRoom,
+            paymentStatus,
+            isPaidThisMonth: isPaid,
+            paidAmount: nextPaidAmount,
+          }
+        : null;
+      const invoice = updatedRoom ? buildInvoiceForRoom(updatedRoom, targetBuilding) : null;
 
       setData((prev) => ({
         ...prev,
@@ -1154,39 +1236,58 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               }
             : r
         ),
+        invoices: invoice
+          ? prev.invoices.some((inv) => inv.id === invoice.id)
+            ? prev.invoices.map((inv) => (inv.id === invoice.id ? invoice : inv))
+            : [invoice, ...prev.invoices]
+          : prev.invoices,
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/rooms/${roomId}`;
-        try {
-          await updateDoc(doc(db, 'users', uid, 'rooms', roomId), {
+      beginWrite();
+      try {
+        const batch = writeBatch(db);
+        if (updatedRoom) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
+            stripUndefined({ ...updatedRoom, _updatedAt: serverTimestamp() }),
+            { merge: true }
+          );
+        } else {
+          batch.update(doc(db, FIRESTORE_COLLECTIONS.rooms, roomId), {
             paymentStatus,
             isPaidThisMonth: isPaid,
             paidAmount: nextPaidAmount,
-            updatedAt: serverTimestamp(),
+            _updatedAt: serverTimestamp(),
           });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
         }
-      }
+        if (invoice) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.invoices, invoice.id),
+            stripUndefined({ ...invoice, _updatedAt: serverTimestamp() }),
+            { merge: true }
+          );
+        }
+        await batch.commit();
+        endWrite();
 
-      const labelMap: Record<RoomPaymentStatus, string> = {
-        paid: `Đã thu tiền phòng ${targetRoom?.code || ''}`.trim(),
-        upcoming: `Chuyển ${targetRoom?.code || 'phòng'} sang Sắp tới kỳ thu`,
-        debt: `Đánh dấu ${targetRoom?.code || 'phòng'} Nợ / Chưa thu`,
-      };
-      showToast(labelMap[paymentStatus]);
+        const labelMap: Record<RoomPaymentStatus, string> = {
+          paid: `Đã thu tiền phòng ${targetRoom?.code || ''}`.trim(),
+          upcoming: `Chuyển ${targetRoom?.code || 'phòng'} sang Sắp tới kỳ thu`,
+          debt: `Đánh dấu ${targetRoom?.code || 'phòng'} Nợ / Chưa thu`,
+        };
+        showToast(labelMap[paymentStatus]);
+      } catch (err) {
+        endWrite(err);
+      }
     },
-    [user, data.rooms, data.buildings, showToast]
+    [data.rooms, data.buildings, beginWrite, endWrite, showToast]
   );
 
   const updateRoomResidenceExpiry = useCallback(
     async (roomId: string, residenceExpiry: string) => {
-      const uid = user?.uid || 'trial_user';
       const cleanDate = clampStr(residenceExpiry.trim(), LIMITS.DATE_MAX);
+      const targetRoom = data.rooms.find((r) => r.id === roomId);
+      const matchingResidences = data.residences.filter((res) => res.roomId === roomId);
 
       setData((prev) => ({
         ...prev,
@@ -1204,23 +1305,45 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ),
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/rooms/${roomId}`;
-        try {
-          await updateDoc(doc(db, 'users', uid, 'rooms', roomId), {
+      beginWrite();
+      try {
+        const batch = writeBatch(db);
+        if (targetRoom) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
+            stripUndefined({
+              ...targetRoom,
+              residenceExpiry: cleanDate,
+              _updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        } else {
+          batch.update(doc(db, FIRESTORE_COLLECTIONS.rooms, roomId), {
             residenceExpiry: cleanDate,
-            updatedAt: serverTimestamp(),
+            _updatedAt: serverTimestamp(),
           });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
         }
+        matchingResidences.forEach((res) => {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.residents, res.id),
+            stripUndefined({
+              ...res,
+              expiryDate: cleanDate,
+              status: cleanDate ? 'registered' : res.status,
+              _updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        });
+        await batch.commit();
+        endWrite();
+        showToast('Đã cập nhật hạn tạm trú của phòng');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast('Đã cập nhật hạn tạm trú của phòng');
     },
-    [user, showToast]
+    [data.rooms, data.residences, beginWrite, endWrite, showToast]
   );
 
   const updateRoomBilling = useCallback(
@@ -1245,8 +1368,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         tenantPhone?: string;
       }
     ) => {
-      const uid = user?.uid || 'trial_user';
       const existingRoom = data.rooms.find((r) => r.id === roomId);
+      const targetBuilding = existingRoom
+        ? data.buildings.find((b) => b.id === existingRoom.buildingId)
+        : undefined;
       const isPaid = Boolean(billing.isPaidThisMonth);
       const resolvedPaymentStatus: RoomPaymentStatus =
         billing.paymentStatus ||
@@ -1295,137 +1420,174 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         cleanBilling.tenantPhone = clampStr(billing.tenantPhone.trim(), LIMITS.PHONE_MAX);
       }
 
+      const mergedRoom: Room | null = existingRoom
+        ? stripUndefined({ ...existingRoom, ...cleanBilling })
+        : null;
+      const invoice = mergedRoom ? buildInvoiceForRoom(mergedRoom, targetBuilding) : null;
+
       setData((prev) => ({
         ...prev,
         rooms: prev.rooms.map((r) =>
           r.id === roomId ? { ...r, ...cleanBilling } : r
         ),
+        invoices: invoice
+          ? prev.invoices.some((inv) => inv.id === invoice.id)
+            ? prev.invoices.map((inv) => (inv.id === invoice.id ? invoice : inv))
+            : [invoice, ...prev.invoices]
+          : prev.invoices,
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/rooms/${roomId}`;
-        try {
-          await updateDoc(doc(db, 'users', uid, 'rooms', roomId), {
-            ...cleanBilling,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
+      beginWrite();
+      try {
+        const batch = writeBatch(db);
+        if (mergedRoom) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
+            {
+              ...mergedRoom,
+              _updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        } else {
+          batch.update(
+            doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
+            stripUndefined({
+              ...cleanBilling,
+              _updatedAt: serverTimestamp(),
+            })
+          );
         }
+        if (invoice) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.invoices, invoice.id),
+            stripUndefined({
+              ...invoice,
+              _updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        }
+        await batch.commit();
+        endWrite();
+        showToast(
+          cleanBilling.isPaidThisMonth
+            ? 'Đã xác nhận thu tiền phòng tháng này'
+            : 'Đã lưu chỉ số điện nước & hóa đơn tháng'
+        );
+      } catch (err) {
+        endWrite(err);
       }
-      showToast(
-        cleanBilling.isPaidThisMonth
-          ? 'Đã xác nhận thu tiền phòng tháng này'
-          : 'Đã lưu chỉ số điện nước'
-      );
     },
-    [user, data.rooms, showToast]
+    [data.rooms, data.buildings, beginWrite, endWrite, showToast]
   );
 
   const deleteRoom = useCallback(
     async (roomId: string) => {
-      const uid = user?.uid || 'trial_user';
+      const invoiceIds = data.invoices.filter((i) => i.roomId === roomId).map((i) => i.id);
+      const resIds = data.residences.filter((r) => r.roomId === roomId).map((r) => r.id);
+      const assetIds = data.assets.filter((a) => a.roomId === roomId).map((a) => a.id);
+
       setData((prev) => ({
         ...prev,
         rooms: prev.rooms.filter((r) => r.id !== roomId),
+        invoices: prev.invoices.filter((i) => i.roomId !== roomId),
         residences: prev.residences.filter((res) => res.roomId !== roomId),
         assets: prev.assets.filter((a) => a.roomId !== roomId),
       }));
 
-      if (user) {
-        setSyncing(true);
-        try {
-          await deleteDoc(doc(db, 'users', uid, 'rooms', roomId));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `users/${uid}/rooms/${roomId}`);
-        } finally {
-          setSyncing(false);
-        }
+      beginWrite();
+      try {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, FIRESTORE_COLLECTIONS.rooms, roomId));
+        invoiceIds.forEach((id) => batch.delete(doc(db, FIRESTORE_COLLECTIONS.invoices, id)));
+        resIds.forEach((id) => batch.delete(doc(db, FIRESTORE_COLLECTIONS.residents, id)));
+        assetIds.forEach((id) => batch.delete(doc(db, FIRESTORE_COLLECTIONS.assets, id)));
+        await batch.commit();
+        endWrite();
+        showToast('Đã xóa phòng');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast('Đã xóa phòng');
     },
-    [user, showToast]
+    [data.invoices, data.residences, data.assets, beginWrite, endWrite, showToast]
   );
 
   const addExpense = useCallback(
     async (expense: Expense) => {
-      const uid = user?.uid || 'trial_user';
-      const clean: Expense = {
+      const clean: Expense = stripUndefined({
         ...expense,
-        ownerId: uid,
+        ownerId: expense.ownerId || DEFAULT_OWNER_ID,
         title: clampStr(expense.title.trim(), LIMITS.TITLE_MAX),
         amount: Math.max(0, Number(expense.amount) || 0),
         expenseDate: clampStr(expense.expenseDate, LIMITS.DATE_MAX),
-      };
+      });
 
       setData((prev) => ({
         ...prev,
         expenses: [clean, ...prev.expenses],
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/expenses/${clean.id}`;
-        try {
-          await setDoc(doc(db, 'users', uid, 'expenses', clean.id), {
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.expenses, clean.id),
+          {
             ...clean,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, path);
-        } finally {
-          setSyncing(false);
-        }
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast('Đã thêm khoản chi phí');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast('Đã thêm khoản chi phí');
     },
-    [user, showToast]
+    [beginWrite, endWrite, showToast]
   );
 
   const deleteExpense = useCallback(
     async (expenseId: string) => {
-      const uid = user?.uid || 'trial_user';
       setData((prev) => ({
         ...prev,
         expenses: prev.expenses.filter((e) => e.id !== expenseId),
       }));
 
-      if (user) {
-        setSyncing(true);
-        try {
-          await deleteDoc(doc(db, 'users', uid, 'expenses', expenseId));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `users/${uid}/expenses/${expenseId}`);
-        } finally {
-          setSyncing(false);
-        }
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.expenses, expenseId));
+        endWrite();
+        showToast('Đã xóa khoản chi phí');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast('Đã xóa khoản chi phí');
     },
-    [user, showToast]
+    [beginWrite, endWrite, showToast]
   );
 
   const saveResidence = useCallback(
     async (record: ResidenceRecord, isNew: boolean) => {
-      const uid = user?.uid || 'trial_user';
-      const clean: ResidenceRecord = {
+      const clean: ResidenceRecord = stripUndefined({
         ...record,
-        ownerId: uid,
+        ownerId: record.ownerId || DEFAULT_OWNER_ID,
         roomCode: clampStr(record.roomCode.trim(), LIMITS.CODE_MAX),
         tenantName: clampStr(record.tenantName.trim(), LIMITS.NAME_MAX),
         cccdNumber: clampStr(record.cccdNumber.trim(), 24),
         phone: clampStr(record.phone.trim(), LIMITS.PHONE_MAX),
         registeredDate: clampStr(record.registeredDate.trim(), LIMITS.DATE_MAX),
         expiryDate: clampStr(record.expiryDate.trim(), LIMITS.DATE_MAX),
-        cccdFrontRef: clampStr(record.cccdFrontRef, 200),
-        cccdBackRef: clampStr(record.cccdBackRef, 200),
-        contractRef: clampStr(record.contractRef, 200),
+        cccdFrontRef: clampStr(record.cccdFrontRef, LIMITS.URL_MAX),
+        cccdBackRef: clampStr(record.cccdBackRef, LIMITS.URL_MAX),
+        contractRef: clampStr(record.contractRef, LIMITS.URL_MAX),
         note: clampStr(record.note.trim(), LIMITS.NOTE_MAX),
-      };
+      });
+
+      if (!checkPayloadSize(clean)) {
+        return;
+      }
+
+      const targetRoom = data.rooms.find((rm) => rm.id === clean.roomId);
 
       setData((prev) => ({
         ...prev,
@@ -1439,83 +1601,75 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ),
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/residences/${clean.id}`;
-        try {
-          if (isNew) {
-            await setDoc(doc(db, 'users', uid, 'residences', clean.id), {
-              ...clean,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
+      beginWrite();
+      try {
+        const batch = writeBatch(db);
+        batch.set(
+          doc(db, FIRESTORE_COLLECTIONS.residents, clean.id),
+          {
+            ...clean,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        if (clean.roomId) {
+          if (targetRoom) {
+            batch.set(
+              doc(db, FIRESTORE_COLLECTIONS.rooms, clean.roomId),
+              stripUndefined({
+                ...targetRoom,
+                residenceExpiry: clean.expiryDate,
+                _updatedAt: serverTimestamp(),
+              }),
+              { merge: true }
+            );
           } else {
-            await updateDoc(doc(db, 'users', uid, 'residences', clean.id), {
-              tenantName: clean.tenantName,
-              cccdNumber: clean.cccdNumber,
-              phone: clean.phone,
-              status: clean.status,
-              registeredDate: clean.registeredDate,
-              expiryDate: clean.expiryDate,
-              cccdFrontRef: clean.cccdFrontRef,
-              cccdBackRef: clean.cccdBackRef,
-              contractRef: clean.contractRef,
-              note: clean.note,
-              updatedAt: serverTimestamp(),
-            });
-          }
-          if (clean.roomId) {
-            await updateDoc(doc(db, 'users', uid, 'rooms', clean.roomId), {
+            batch.update(doc(db, FIRESTORE_COLLECTIONS.rooms, clean.roomId), {
               residenceExpiry: clean.expiryDate,
-              updatedAt: serverTimestamp(),
+              _updatedAt: serverTimestamp(),
             });
           }
-        } catch (err) {
-          handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
         }
+        await batch.commit();
+        endWrite();
+        showToast(isNew ? 'Đã thêm hồ sơ tạm trú' : 'Đã cập nhật hồ sơ & giấy tờ');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast(isNew ? 'Đã thêm hồ sơ tạm trú' : 'Đã cập nhật hồ sơ & giấy tờ');
     },
-    [user, showToast]
+    [data.rooms, beginWrite, endWrite, checkPayloadSize, showToast]
   );
 
   const deleteResidence = useCallback(
     async (residenceId: string) => {
-      const uid = user?.uid || 'trial_user';
       setData((prev) => ({
         ...prev,
         residences: prev.residences.filter((r) => r.id !== residenceId),
       }));
 
-      if (user) {
-        setSyncing(true);
-        try {
-          await deleteDoc(doc(db, 'users', uid, 'residences', residenceId));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `users/${uid}/residences/${residenceId}`);
-        } finally {
-          setSyncing(false);
-        }
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.residents, residenceId));
+        endWrite();
+        showToast('Đã xóa hồ sơ tạm trú');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast('Đã xóa hồ sơ tạm trú');
     },
-    [user, showToast]
+    [beginWrite, endWrite, showToast]
   );
 
   const saveAsset = useCallback(
     async (asset: AssetItem, isNew: boolean) => {
-      const uid = user?.uid || 'trial_user';
-      const clean: AssetItem = {
+      const clean: AssetItem = stripUndefined({
         ...asset,
-        ownerId: uid,
+        ownerId: asset.ownerId || DEFAULT_OWNER_ID,
         roomCode: clampStr(asset.roomCode.trim(), LIMITS.CODE_MAX),
         name: clampStr(asset.name.trim(), LIMITS.NAME_MAX),
         category: clampStr(asset.category.trim(), LIMITS.CATEGORY_MAX),
         quantity: Math.max(1, Number(asset.quantity) || 1),
         note: clampStr(asset.note.trim(), LIMITS.NOTE_MAX),
-      };
+      });
 
       setData((prev) => ({
         ...prev,
@@ -1524,45 +1678,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           : prev.assets.map((a) => (a.id === clean.id ? clean : a)),
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/assets/${clean.id}`;
-        try {
-          if (isNew) {
-            await setDoc(doc(db, 'users', uid, 'assets', clean.id), {
-              ...clean,
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else {
-            await updateDoc(doc(db, 'users', uid, 'assets', clean.id), {
-              buildingId: clean.buildingId,
-              scope: clean.scope,
-              roomId: clean.roomId,
-              roomCode: clean.roomCode,
-              name: clean.name,
-              category: clean.category,
-              quantity: clean.quantity,
-              condition: clean.condition,
-              note: clean.note,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        } catch (err) {
-          handleFirestoreError(err, isNew ? OperationType.CREATE : OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
-        }
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.assets, clean.id),
+          {
+            ...clean,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast(isNew ? 'Đã thêm tài sản mới' : 'Đã cập nhật thông tin tài sản');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast(isNew ? 'Đã thêm tài sản mới' : 'Đã cập nhật thông tin tài sản');
     },
-    [user, showToast]
+    [beginWrite, endWrite, showToast]
   );
 
   const updateAssetCondition = useCallback(
     async (assetId: string, condition: AssetItem['condition'], note: string) => {
-      const uid = user?.uid || 'trial_user';
       const cleanNote = clampStr(note.trim(), LIMITS.NOTE_MAX);
+      const targetAsset = data.assets.find((a) => a.id === assetId);
+
       setData((prev) => ({
         ...prev,
         assets: prev.assets.map((a) =>
@@ -1570,47 +1709,52 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ),
       }));
 
-      if (user) {
-        setSyncing(true);
-        const path = `users/${uid}/assets/${assetId}`;
-        try {
-          await updateDoc(doc(db, 'users', uid, 'assets', assetId), {
+      beginWrite();
+      try {
+        if (targetAsset) {
+          await setDoc(
+            doc(db, FIRESTORE_COLLECTIONS.assets, assetId),
+            stripUndefined({
+              ...targetAsset,
+              condition,
+              note: cleanNote,
+              _updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        } else {
+          await updateDoc(doc(db, FIRESTORE_COLLECTIONS.assets, assetId), {
             condition,
             note: cleanNote,
-            updatedAt: serverTimestamp(),
+            _updatedAt: serverTimestamp(),
           });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, path);
-        } finally {
-          setSyncing(false);
         }
+        endWrite();
+        showToast('Đã cập nhật tình trạng tài sản');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast('Đã cập nhật tình trạng tài sản');
     },
-    [user, showToast]
+    [data.assets, beginWrite, endWrite, showToast]
   );
 
   const deleteAsset = useCallback(
     async (assetId: string) => {
-      const uid = user?.uid || 'trial_user';
       setData((prev) => ({
         ...prev,
         assets: prev.assets.filter((a) => a.id !== assetId),
       }));
 
-      if (user) {
-        setSyncing(true);
-        try {
-          await deleteDoc(doc(db, 'users', uid, 'assets', assetId));
-        } catch (err) {
-          handleFirestoreError(err, OperationType.DELETE, `users/${uid}/assets/${assetId}`);
-        } finally {
-          setSyncing(false);
-        }
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.assets, assetId));
+        endWrite();
+        showToast('Đã xóa tài sản');
+      } catch (err) {
+        endWrite(err);
       }
-      showToast('Đã xóa tài sản');
     },
-    [user, showToast]
+    [beginWrite, endWrite, showToast]
   );
 
   return (
@@ -1619,20 +1763,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         buildings: scopedWorkspace.buildings,
         rooms: scopedWorkspace.rooms,
         expenses: scopedWorkspace.expenses,
+        invoices: scopedWorkspace.invoices,
         residences: scopedWorkspace.residences,
         assets: scopedWorkspace.assets,
         accounts: data.accounts,
         allBuildings: data.buildings,
         activeAccount,
         activePermissions,
-        authReady,
-        user,
         loadingData,
         syncing,
+        cloudStatus,
+        cloudError,
+        isCloudEmpty,
+        lastSyncedAt,
         toastMessage,
         showToast,
-        signInWithGoogle,
-        signOutUser,
+        syncLocalDataToFirebase,
+        retryCloudConnection,
         resetTrialData,
         switchActiveAccount,
         loginStaffAccount,

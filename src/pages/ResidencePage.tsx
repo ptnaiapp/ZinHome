@@ -4,6 +4,7 @@ import {
   FileCheck2,
   FileText,
   IdCard,
+  Link2,
   Plus,
   Trash2,
   Upload,
@@ -19,7 +20,6 @@ import {
 import {
   compressImageFile,
   getLocalDocImage,
-  saveLocalDocImage,
 } from '../lib/documentStorage';
 
 type FilterTab = 'all' | ResidenceStatus;
@@ -202,14 +202,12 @@ export function ResidencePage({
     if (!file) return;
     setUploadingSlot(slot);
     try {
-      const compressed = await compressImageFile(file);
-      const refKey = `idb_${createSafeId(slot)}`;
-      await saveLocalDocImage(refKey, compressed);
-      if (slot === 'front') setFormFrontRef(refKey);
-      if (slot === 'back') setFormBackRef(refKey);
-      if (slot === 'contract') setFormContractRef(refKey);
+      const compressed = await compressImageFile(file, 165_000);
+      if (slot === 'front') setFormFrontRef(compressed);
+      if (slot === 'back') setFormBackRef(compressed);
+      if (slot === 'contract') setFormContractRef(compressed);
       setPreviewUrls((prev) => ({ ...prev, [slot]: compressed }));
-      showToast('Đã tải lên tài liệu thành công');
+      showToast('Đã nén & đính kèm ảnh đồng bộ Cloud thành công');
     } catch {
       showToast('Không thể xử lý tệp ảnh này');
     } finally {
@@ -613,25 +611,43 @@ export function ResidencePage({
                       </span>
 
                       {docSlot.url ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setLightbox({ title: docSlot.label, url: docSlot.url! })
-                          }
-                          className="relative aspect-[4/3] w-full rounded-lg overflow-hidden border border-[#E2E8F0] bg-white group"
-                        >
-                          <img
-                            src={docSlot.url}
-                            alt={docSlot.label}
-                            className="w-full h-full object-cover"
-                          />
-                          <div className="absolute inset-0 bg-slate-900/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-                            <span className="px-2.5 py-1 rounded-lg bg-white text-slate-900 text-xs font-semibold inline-flex items-center gap-1">
-                              <Eye className="w-3.5 h-3.5" />
-                              Xem lớn
+                        docSlot.url.startsWith('http://') || docSlot.url.startsWith('https://') ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightbox({ title: docSlot.label, url: docSlot.url! })
+                            }
+                            className="aspect-[4/3] w-full rounded-lg border border-[#E2E8F0] bg-white p-3 flex flex-col items-center justify-center gap-1.5 text-center hover:bg-slate-50"
+                          >
+                            <Link2 className="w-6 h-6 text-[#0D9488]" />
+                            <span className="text-[11px] font-semibold text-slate-800">
+                              Link tài liệu đã lưu
                             </span>
-                          </div>
-                        </button>
+                            <span className="text-[10px] text-slate-400 truncate max-w-full">
+                              Nhấn để mở liên kết
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightbox({ title: docSlot.label, url: docSlot.url! })
+                            }
+                            className="relative aspect-[4/3] w-full rounded-lg overflow-hidden border border-[#E2E8F0] bg-white group"
+                          >
+                            <img
+                              src={docSlot.url}
+                              alt={docSlot.label}
+                              className="w-full h-full object-cover"
+                            />
+                            <div className="absolute inset-0 bg-slate-900/35 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                              <span className="px-2.5 py-1 rounded-lg bg-white text-slate-900 text-xs font-semibold inline-flex items-center gap-1">
+                                <Eye className="w-3.5 h-3.5" />
+                                Xem lớn
+                              </span>
+                            </div>
+                          </button>
+                        )
                       ) : (
                         <div className="aspect-[4/3] w-full rounded-lg border border-dashed border-slate-300 bg-white flex flex-col items-center justify-center text-slate-400 text-xs">
                           <span>Chưa có ảnh</span>
@@ -639,25 +655,44 @@ export function ResidencePage({
                       )}
 
                       {canSubmitModal && (
-                        <label className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
-                          <Upload className="w-3.5 h-3.5 text-[#0D9488]" />
-                          <span>
-                            {uploadingSlot === docSlot.key
-                              ? 'Đang tải...'
-                              : docSlot.url
-                              ? 'Thay ảnh mới'
-                              : 'Tải ảnh lên'}
-                          </span>
+                        <div className="space-y-1.5">
+                          <label className="w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+                            <Upload className="w-3.5 h-3.5 text-[#0D9488]" />
+                            <span>
+                              {uploadingSlot === docSlot.key
+                                ? 'Đang tải...'
+                                : docSlot.url
+                                ? 'Thay ảnh mới'
+                                : 'Tải ảnh lên'}
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="sr-only"
+                              onChange={(e) => {
+                                handleFileUpload(docSlot.key, e.target.files?.[0]);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
                           <input
-                            type="file"
-                            accept="image/*"
-                            className="sr-only"
+                            type="url"
+                            value={
+                              docSlot.refVal.startsWith('http://') ||
+                              docSlot.refVal.startsWith('https://')
+                                ? docSlot.refVal
+                                : ''
+                            }
                             onChange={(e) => {
-                              handleFileUpload(docSlot.key, e.target.files?.[0]);
-                              e.target.value = '';
+                              const val = e.target.value;
+                              if (docSlot.key === 'front') setFormFrontRef(val);
+                              if (docSlot.key === 'back') setFormBackRef(val);
+                              if (docSlot.key === 'contract') setFormContractRef(val);
                             }}
+                            placeholder="Hoặc dán link Drive (https://...)"
+                            className="w-full min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E2E8F0] bg-white text-[11px] focus:outline-none focus:border-[#0D9488]"
                           />
-                        </label>
+                        </div>
                       )}
                     </div>
                   ))}
@@ -739,11 +774,30 @@ export function ResidencePage({
             className="flex-1 flex items-center justify-center overflow-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <img
-              src={lightbox.url}
-              alt={lightbox.title}
-              className="max-w-full max-h-[82vh] rounded-xl shadow-2xl object-contain bg-white"
-            />
+            {lightbox.url.startsWith('http://') || lightbox.url.startsWith('https://') ? (
+              <div className="bg-white rounded-2xl border border-[#E2E8F0] p-6 max-w-md w-full text-center space-y-4">
+                <FileText className="w-10 h-10 text-[#0D9488] mx-auto" />
+                <div className="space-y-1">
+                  <p className="text-sm font-bold text-slate-900">{lightbox.title}</p>
+                  <p className="text-xs text-slate-500 break-all">{lightbox.url}</p>
+                </div>
+                <a
+                  href={lightbox.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center justify-center gap-2"
+                >
+                  <Link2 className="w-4 h-4" />
+                  <span>Mở liên kết tài liệu</span>
+                </a>
+              </div>
+            ) : (
+              <img
+                src={lightbox.url}
+                alt={lightbox.title}
+                className="max-w-full max-h-[82vh] rounded-xl shadow-2xl object-contain bg-white"
+              />
+            )}
           </div>
         </div>
       )}

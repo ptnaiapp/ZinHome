@@ -71,33 +71,52 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function compressImageFile(file: File): Promise<string> {
+function encodeImageWithMaxBytes(
+  img: HTMLImageElement,
+  initialMaxDim: number,
+  maxBytes: number
+): string {
+  const attempts: { dim: number; quality: number }[] = [
+    { dim: initialMaxDim, quality: 0.78 },
+    { dim: initialMaxDim, quality: 0.62 },
+    { dim: Math.min(760, initialMaxDim), quality: 0.56 },
+    { dim: 640, quality: 0.48 },
+  ];
+
+  let latest = '';
+  for (const { dim, quality } of attempts) {
+    let { width, height } = img;
+    if (width > dim || height > dim) {
+      if (width > height) {
+        height = Math.round((height * dim) / width);
+        width = dim;
+      } else {
+        width = Math.round((width * dim) / height);
+        height = dim;
+      }
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, width);
+    canvas.height = Math.max(1, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) break;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    latest = canvas.toDataURL('image/jpeg', quality);
+    if (latest.length <= maxBytes) {
+      return latest;
+    }
+  }
+  return latest;
+}
+
+export function compressImageFile(file: File, maxBytes = 165_000): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const maxDim = 1400;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(reader.result as string);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.84));
+        const encoded = encodeImageWithMaxBytes(img, 1024, maxBytes);
+        resolve(encoded || (reader.result as string));
       };
       img.onerror = () => reject(new Error('Không thể đọc tệp ảnh'));
       img.src = reader.result as string;
@@ -114,8 +133,10 @@ export async function readLeaseAttachmentFile(file: File): Promise<{
 }> {
   const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
   if (isPdf) {
-    if (file.size > 8 * 1024 * 1024) {
-      throw new Error('Tệp PDF vượt quá giới hạn 8MB');
+    if (file.size > 520 * 1024) {
+      throw new Error(
+        'Tệp PDF lớn hơn 520KB (vượt ngưỡng đồng bộ Firestore 1MB). Vui lòng tải PDF lên Google Drive và dán link chia sẻ.'
+      );
     }
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -130,11 +151,11 @@ export async function readLeaseAttachmentFile(file: File): Promise<{
     };
   }
 
-  const dataUrl = await compressImageFile(file);
+  const dataUrl = await compressImageFile(file, 165_000);
   return {
     dataUrl,
     mimeType: 'image/jpeg',
-    sizeLabel: formatFileSize(file.size),
+    sizeLabel: formatFileSize(Math.round((dataUrl.length * 3) / 4)),
   };
 }
 

@@ -7,6 +7,7 @@ export type AssetCondition = 'good' | 'maintenance' | 'broken';
 
 export type NavTab = 'overview' | 'buildings' | 'rooms' | 'residence' | 'assets' | 'accounts';
 export type WaterMode = 'meter' | 'per_person';
+export type CloudSyncStatus = 'connecting' | 'connected' | 'empty' | 'syncing' | 'error';
 
 export type AccountRole = 'admin' | 'manager' | 'accountant' | 'staff' | 'viewer';
 export type AccountStatus = 'active' | 'locked';
@@ -161,6 +162,35 @@ export interface Expense {
   expenseDate: string;
 }
 
+export interface RoomInvoice {
+  id: string;
+  ownerId: string;
+  buildingId: string;
+  roomId: string;
+  roomCode: string;
+  monthKey: string;
+  tenantName: string;
+  rentPrice: number;
+  elecOld: number;
+  elecNew: number;
+  elecUsed: number;
+  elecCost: number;
+  waterMode: WaterMode;
+  waterOld: number;
+  waterNew: number;
+  waterUsed: number;
+  occupants: number;
+  waterCost: number;
+  serviceFee: number;
+  parkingFee: number;
+  totalAmount: number;
+  paymentStatus: RoomPaymentStatus;
+  isPaid: boolean;
+  paidAmount: number;
+  paidAt: string;
+  updatedAt: string;
+}
+
 export interface ResidenceRecord {
   id: string;
   ownerId: string;
@@ -201,7 +231,7 @@ export const LIMITS = {
   DATE_MAX: 24,
   DESC_MAX: 600,
   NOTE_MAX: 300,
-  URL_MAX: 300,
+  URL_MAX: 260000,
   TITLE_MAX: 140,
   CATEGORY_MAX: 60,
   OP_NOTE_MAX: 1500,

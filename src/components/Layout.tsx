@@ -1,13 +1,16 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
+  Cloud,
+  CloudOff,
+  CloudUpload,
   FileCheck2,
   Home,
   LayoutGrid,
-  LogIn,
-  LogOut,
   Package,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   UserCog,
@@ -38,11 +41,14 @@ const NAV_ITEMS: {
 
 export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
   const {
-    user,
     activeAccount,
     activePermissions,
-    signInWithGoogle,
-    signOutUser,
+    cloudStatus,
+    cloudError,
+    isCloudEmpty,
+    syncing,
+    syncLocalDataToFirebase,
+    retryCloudConnection,
     resetTrialData,
     toastMessage,
   } = useStore();
@@ -71,6 +77,62 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
   }, [activePermissions, activeAccount.role]);
 
   const roleMeta = ACCOUNT_ROLE_META[activeAccount.role];
+
+  const renderCloudBadge = (compact = false) => {
+    if (cloudStatus === 'error') {
+      return (
+        <button
+          type="button"
+          onClick={retryCloudConnection}
+          className={`inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 font-semibold transition-colors hover:bg-rose-100 ${
+            compact ? 'min-h-[36px] px-2.5 py-1 text-[11px]' : 'w-full min-h-[38px] px-3 py-1.5 text-xs justify-center'
+          }`}
+        >
+          <CloudOff className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{compact ? 'Lỗi Cloud' : 'Mất kết nối Cloud · Thử lại'}</span>
+        </button>
+      );
+    }
+
+    if (cloudStatus === 'connecting' || syncing || cloudStatus === 'syncing') {
+      return (
+        <div
+          className={`inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50/70 text-[#0F766E] font-semibold ${
+            compact ? 'min-h-[36px] px-2.5 py-1 text-[11px]' : 'w-full min-h-[38px] px-3 py-1.5 text-xs justify-center'
+          }`}
+        >
+          <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
+          <span className="truncate">{compact ? 'Đang đồng bộ' : 'Đang đồng bộ Cloud...'}</span>
+        </div>
+      );
+    }
+
+    if (isCloudEmpty || cloudStatus === 'empty') {
+      return (
+        <div
+          className={`inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 font-semibold ${
+            compact ? 'min-h-[36px] px-2.5 py-1 text-[11px]' : 'w-full min-h-[38px] px-3 py-1.5 text-xs justify-center'
+          }`}
+        >
+          <CloudUpload className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{compact ? 'Cloud trống' : 'Cloud sẵn sàng (chưa có dữ liệu)'}</span>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className={`inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/80 text-emerald-800 font-semibold ${
+          compact ? 'min-h-[36px] px-2.5 py-1 text-[11px]' : 'w-full min-h-[38px] px-3 py-1.5 text-xs justify-center'
+        }`}
+      >
+        <Cloud className="w-3.5 h-3.5 text-[#0D9488] shrink-0" />
+        <span className="truncate">
+          {compact ? 'Đã kết nối Cloud' : 'Đã kết nối Cloud (Firebase)'}
+        </span>
+      </div>
+    );
+  };
 
   return (
     <div className="min-h-screen bg-[#F4F6F9] text-slate-900 flex flex-col md:flex-row">
@@ -142,43 +204,32 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
             </button>
           </div>
 
-          {user ? (
-            <div className="space-y-2">
-              <div className="px-1">
-                <p className="text-[11px] font-semibold text-slate-700 truncate">
-                  Đồng bộ: {user.displayName || 'Chủ nhà Zin Home'}
-                </p>
-                <p className="text-[11px] text-slate-500 truncate">{user.email}</p>
-              </div>
-              <button
-                type="button"
-                onClick={signOutUser}
-                className="w-full min-h-[38px] flex items-center justify-center gap-2 px-3 py-1.5 rounded-xl border border-[#E2E8F0] text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
-              >
-                <LogOut className="w-4 h-4" />
-                <span>Đăng xuất Google</span>
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <button
-                type="button"
-                onClick={signInWithGoogle}
-                className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold transition-colors whitespace-nowrap"
-              >
-                <LogIn className="w-4 h-4 shrink-0" />
-                <span>Đăng nhập Google</span>
-              </button>
-              <button
-                type="button"
-                onClick={resetTrialData}
-                className="w-full min-h-[36px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Khôi phục dữ liệu mẫu</span>
-              </button>
-            </div>
-          )}
+          {/* Firebase Cloud Sync Status & Initial Migration */}
+          <div className="space-y-2">
+            {renderCloudBadge(false)}
+
+            {isCloudEmpty && cloudStatus !== 'error' && (
+              <>
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={syncLocalDataToFirebase}
+                  className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-xs font-semibold transition-colors"
+                >
+                  <CloudUpload className="w-4 h-4 shrink-0" />
+                  <span>Đồng bộ lên Firebase</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={resetTrialData}
+                  className="w-full min-h-[36px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Khôi phục dữ liệu mẫu</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -197,37 +248,71 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
           <button
             type="button"
             onClick={() => setShowSwitchModal(true)}
-            className="min-h-[38px] max-w-[140px] px-2.5 py-1 rounded-xl border border-[#E2E8F0] bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 truncate"
+            className="min-h-[36px] max-w-[116px] px-2.5 py-1 rounded-xl border border-[#E2E8F0] bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 truncate"
           >
             <UserCog className="w-3.5 h-3.5 text-[#0D9488] shrink-0" />
             <span className="truncate">{roleMeta.shortLabel}</span>
           </button>
 
-          {user ? (
-            <button
-              type="button"
-              onClick={signOutUser}
-              aria-label="Đăng xuất Google"
-              className="min-h-[38px] px-2.5 py-1 rounded-xl border border-[#E2E8F0] text-xs font-medium text-slate-700 flex items-center gap-1 whitespace-nowrap shrink-0"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={signInWithGoogle}
-              className="min-h-[38px] px-2.5 py-1 rounded-xl bg-[#0D9488] text-white text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              <span>Google</span>
-            </button>
-          )}
+          {renderCloudBadge(true)}
         </div>
       </header>
 
       {/* Main Content Viewport */}
       <main className="flex-1 min-w-0 pb-24 md:pb-10">
-        <div className="max-w-7xl mx-auto px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
+        <div className="max-w-7xl mx-auto px-4 py-5 sm:px-6 lg:px-8 lg:py-7 space-y-5">
+          {/* Firestore Error Banner */}
+          {cloudError && (
+            <div
+              role="alert"
+              className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                <div className="text-xs sm:text-sm text-rose-800 leading-relaxed">
+                  <p className="font-bold text-rose-900">Lỗi đồng bộ Cloud Firestore</p>
+                  <p>{cloudError}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={retryCloudConnection}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Thử kết nối lại</span>
+              </button>
+            </div>
+          )}
+
+          {/* Initial Empty Cloud Migration Banner */}
+          {isCloudEmpty && cloudStatus !== 'error' && (
+            <div className="rounded-2xl border border-teal-200 bg-teal-50/75 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <CloudUpload className="w-5 h-5 text-[#0D9488] shrink-0 mt-0.5" />
+                <div className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+                  <p className="font-bold text-slate-900">
+                    Cloud Firestore (zinhome-598d4) đang trống
+                  </p>
+                  <p>
+                    Nhấn nút bên cạnh để đẩy toàn bộ dữ liệu hiện có trên trình duyệt lên Firebase và bắt đầu đồng bộ thời gian thực giữa các thiết bị.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={syncLocalDataToFirebase}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shrink-0 whitespace-nowrap"
+              >
+                <CloudUpload className="w-4 h-4 shrink-0" />
+                <span>
+                  {syncing ? 'Đang đồng bộ...' : 'Đồng bộ dữ liệu hiện tại lên Firebase'}
+                </span>
+              </button>
+            </div>
+          )}
+
           {children}
         </div>
       </main>

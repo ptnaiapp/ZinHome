@@ -38,8 +38,8 @@ import {
   getLocalDocImage,
   readLeaseAttachmentFile,
   compressImageFile,
-  saveLocalDocImage,
 } from '../lib/documentStorage';
+import { estimateFirestoreDocBytes, MAX_FIRESTORE_DOC_BYTES } from '../lib/firebase';
 import { DEFAULT_HOUSE_RULES } from '../data/sampleData';
 
 interface BuildingDetailModalProps {
@@ -131,6 +131,8 @@ export function BuildingDetailModal({
   const [slideIdx, setSlideIdx] = useState<number>(building.coverImageIndex || 0);
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [floorPlanUrlInput, setFloorPlanUrlInput] = useState('');
+  const [leaseLinkTitle, setLeaseLinkTitle] = useState('');
+  const [leaseLinkUrl, setLeaseLinkUrl] = useState('');
   const [zoomImageSrc, setZoomImageSrc] = useState<string | null>(null);
   const [zoomTitle, setZoomTitle] = useState('');
   const [viewerLeaseFile, setViewerLeaseFile] = useState<{
@@ -187,10 +189,13 @@ export function BuildingDetailModal({
       const addedRefs: string[] = [];
       for (const file of Array.from(files)) {
         if (draft.images.length + addedRefs.length >= 15) break;
-        const dataUrl = await compressImageFile(file);
-        const key = createSafeId('idb_bld_img');
-        await saveLocalDocImage(key, dataUrl);
-        addedRefs.push(key);
+        const dataUrl = await compressImageFile(file, 140_000);
+        const candidateDoc = { ...draft, images: [...draft.images, ...addedRefs, dataUrl] };
+        if (estimateFirestoreDocBytes(candidateDoc) > MAX_FIRESTORE_DOC_BYTES) {
+          showToast('Đã đạt ngưỡng 1MB của Firestore cho tòa nhà này. Vui lòng dán link ảnh bên dưới.');
+          break;
+        }
+        addedRefs.push(dataUrl);
       }
       if (addedRefs.length > 0) {
         const nextImages = [...draft.images, ...addedRefs].slice(0, 15);
@@ -247,13 +252,16 @@ export function BuildingDetailModal({
     if (!file) return;
     setUploadingMedia(true);
     try {
-      const dataUrl = await compressImageFile(file);
-      const key = createSafeId('idb_bld_plan');
-      await saveLocalDocImage(key, dataUrl);
+      const dataUrl = await compressImageFile(file, 150_000);
+      const candidate = { ...draft, floorPlanImage: dataUrl };
+      if (estimateFirestoreDocBytes(candidate) > MAX_FIRESTORE_DOC_BYTES) {
+        showToast('Hồ sơ tòa nhà sắp vượt ngưỡng 1MB của Firestore. Vui lòng dán link ảnh mặt bằng.');
+        return;
+      }
       if (draft.floorPlanImage.startsWith('idb_')) {
         await deleteLocalFileData(draft.floorPlanImage);
       }
-      await persistDraftImmediate({ ...draft, floorPlanImage: key });
+      await persistDraftImmediate(candidate);
     } catch {
       showToast('Không thể tải ảnh mặt bằng');
     } finally {
@@ -279,16 +287,23 @@ export function BuildingDetailModal({
       for (const file of Array.from(files)) {
         if (draft.leaseFiles.length + added.length >= 15) break;
         const { dataUrl, mimeType, sizeLabel } = await readLeaseAttachmentFile(file);
-        const key = createSafeId('idb_lease');
-        await saveLocalDocImage(key, dataUrl);
-        added.push({
+        const newItem: BuildingLeaseFile = {
           id: createSafeId('lf'),
           name: file.name,
           mimeType,
-          fileRef: key,
-          uploadedAt: '2026-12-12',
+          fileRef: dataUrl,
+          uploadedAt: new Date().toISOString().slice(0, 10),
           sizeLabel,
-        });
+        };
+        const candidate = {
+          ...draft,
+          leaseFiles: [...added, newItem, ...draft.leaseFiles].slice(0, 15),
+        };
+        if (estimateFirestoreDocBytes(candidate) > MAX_FIRESTORE_DOC_BYTES) {
+          showToast('Tệp vượt ngưỡng 1MB của Firestore. Hãy tải lên Google Drive và dán link.');
+          break;
+        }
+        added.push(newItem);
       }
       if (added.length > 0) {
         await persistDraftImmediate({
@@ -302,6 +317,30 @@ export function BuildingDetailModal({
       setUploadingMedia(false);
       e.target.value = '';
     }
+  };
+
+  const handleAddLeaseLink = async () => {
+    const url = leaseLinkUrl.trim();
+    if (!url) return;
+    if (draft.leaseFiles.length >= 15) {
+      showToast('Tối đa 15 tệp hợp đồng cho mỗi tòa nhà');
+      return;
+    }
+    const isPdf = url.toLowerCase().includes('.pdf');
+    const newItem: BuildingLeaseFile = {
+      id: createSafeId('lf'),
+      name: leaseLinkTitle.trim() || 'Link hợp đồng nguyên căn (Google Drive)',
+      mimeType: isPdf ? 'application/pdf' : 'text/uri-list',
+      fileRef: url,
+      uploadedAt: new Date().toISOString().slice(0, 10),
+      sizeLabel: 'Link Drive',
+    };
+    setLeaseLinkTitle('');
+    setLeaseLinkUrl('');
+    await persistDraftImmediate({
+      ...draft,
+      leaseFiles: [newItem, ...draft.leaseFiles].slice(0, 15),
+    });
   };
 
   const handleViewLeaseFile = async (file: BuildingLeaseFile) => {
@@ -321,7 +360,12 @@ export function BuildingDetailModal({
     }
     const link = document.createElement('a');
     link.href = resolved;
-    link.download = file.name || 'hop-dong-thue-nguyen-can';
+    if (resolved.startsWith('http://') || resolved.startsWith('https://')) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    } else {
+      link.download = file.name || 'hop-dong-thue-nguyen-can';
+    }
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1122,7 +1166,7 @@ export function BuildingDetailModal({
                       File hợp đồng thuê nhà nguyên căn ({draft.leaseFiles.length}/15)
                     </h3>
                     <p className="text-xs text-slate-500">
-                      Hỗ trợ tải lên nhiều trang ảnh chụp (JPG, PNG) hoặc tệp PDF hợp đồng để xem và tải về bất cứ lúc nào.
+                      Tải ảnh chụp/PDF nhỏ (&le; 520KB) để đồng bộ qua Cloud, hoặc dán link Google Drive cho tệp dung lượng lớn.
                     </p>
                   </div>
                   {canEdit && (
@@ -1147,6 +1191,32 @@ export function BuildingDetailModal({
                     </div>
                   )}
                 </div>
+
+                {canEdit && (
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <input
+                      type="text"
+                      value={leaseLinkTitle}
+                      onChange={(e) => setLeaseLinkTitle(e.target.value)}
+                      placeholder="Tên file (VD: HĐ thuê nguyên căn PDF)"
+                      className="sm:col-span-4 min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs focus:outline-none focus:border-[#0D9488]"
+                    />
+                    <input
+                      type="url"
+                      value={leaseLinkUrl}
+                      onChange={(e) => setLeaseLinkUrl(e.target.value)}
+                      placeholder="Dán link Google Drive / PDF (https://...)"
+                      className="sm:col-span-6 min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs focus:outline-none focus:border-[#0D9488]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddLeaseLink}
+                      className="sm:col-span-2 min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-800 whitespace-nowrap"
+                    >
+                      + Lưu link
+                    </button>
+                  </div>
+                )}
 
                 {draft.leaseFiles.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center space-y-2">
@@ -1607,8 +1677,26 @@ export function BuildingDetailModal({
             </div>
 
             <div className="flex-1 bg-slate-100 overflow-auto p-3 sm:p-5 flex items-center justify-center">
-              {viewerLeaseFile.file.mimeType === 'application/pdf' ||
-              viewerLeaseFile.file.name.toLowerCase().endsWith('.pdf') ? (
+              {viewerLeaseFile.dataUrl.startsWith('http://') ||
+              viewerLeaseFile.dataUrl.startsWith('https://') ? (
+                <div className="bg-white rounded-2xl border border-[#E2E8F0] p-6 max-w-md w-full text-center space-y-4">
+                  <FileText className="w-10 h-10 text-[#0D9488] mx-auto" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-slate-900">{viewerLeaseFile.file.name}</p>
+                    <p className="text-xs text-slate-500 break-all">{viewerLeaseFile.dataUrl}</p>
+                  </div>
+                  <a
+                    href={viewerLeaseFile.dataUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center justify-center gap-2"
+                  >
+                    <Link2 className="w-4 h-4" />
+                    <span>Mở liên kết tài liệu</span>
+                  </a>
+                </div>
+              ) : viewerLeaseFile.file.mimeType === 'application/pdf' ||
+                viewerLeaseFile.file.name.toLowerCase().endsWith('.pdf') ? (
                 <iframe
                   title={viewerLeaseFile.file.name}
                   src={viewerLeaseFile.dataUrl}
