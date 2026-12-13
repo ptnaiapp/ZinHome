@@ -31,12 +31,22 @@ import {
   getEffectiveOccupants,
   getEffectiveVehicleCount,
   getResidenceWarning,
+  getRoomBillingDueInfo,
   getRoomPaymentStatus,
+  normalizeBillingDay,
 } from '../types';
 import { ROOM_PRESET_IMAGES } from '../data/sampleData';
 import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
+import { RoomsExcelTable } from '../components/RoomsExcelTable';
 
-type RoomFilterOption = 'all' | RoomStatus | 'contract_expiring' | 'residence_expiring';
+type RoomFilterOption =
+  | 'all'
+  | RoomStatus
+  | 'payment_paid'
+  | 'payment_due'
+  | 'payment_overdue'
+  | 'contract_expiring'
+  | 'residence_expiring';
 type RoomViewMode = 'cards' | 'rows';
 
 interface RoomsPageProps {
@@ -103,6 +113,8 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
   const [rOccupants, setROccupants] = useState('1');
   const [rVehicleCount, setRVehicleCount] = useState('1');
   const [rPrice, setRPrice] = useState('4500000');
+  const [rBillingDay, setRBillingDay] = useState('5');
+  const [rDepositAmount, setRDepositAmount] = useState('');
   const [rStatus, setRStatus] = useState<RoomStatus>('vacant');
   const [rPaymentStatus, setRPaymentStatus] = useState<RoomPaymentStatus>('upcoming');
   const [rTenantName, setRTenantName] = useState('');
@@ -129,6 +141,18 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
 
   const filteredRooms = useMemo(() => {
     if (statusFilter === 'all') return buildingRooms;
+    if (statusFilter === 'payment_paid') {
+      return buildingRooms.filter((r) => getRoomBillingDueInfo(r)?.state === 'paid');
+    }
+    if (statusFilter === 'payment_due') {
+      return buildingRooms.filter((r) => {
+        const due = getRoomBillingDueInfo(r);
+        return due?.state === 'due_soon' || due?.state === 'upcoming';
+      });
+    }
+    if (statusFilter === 'payment_overdue') {
+      return buildingRooms.filter((r) => getRoomBillingDueInfo(r)?.state === 'overdue');
+    }
     if (statusFilter === 'contract_expiring') {
       return buildingRooms.filter((r) => Boolean(getContractExpiryInfo(r)?.isWarning));
     }
@@ -145,11 +169,18 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
       occupied: 0,
       expiring: 0,
       maintenance: 0,
+      payment_paid: 0,
+      payment_due: 0,
+      payment_overdue: 0,
       contract_expiring: 0,
       residence_expiring: 0,
     };
     buildingRooms.forEach((r) => {
       counts[r.status] += 1;
+      const due = getRoomBillingDueInfo(r);
+      if (due?.state === 'paid') counts.payment_paid += 1;
+      if (due?.state === 'due_soon' || due?.state === 'upcoming') counts.payment_due += 1;
+      if (due?.state === 'overdue') counts.payment_overdue += 1;
       if (getContractExpiryInfo(r)?.isWarning) {
         counts.contract_expiring += 1;
       }
@@ -167,6 +198,8 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
     setROccupants('1');
     setRVehicleCount('1');
     setRPrice('4500000');
+    setRBillingDay('5');
+    setRDepositAmount('');
     setRStatus('vacant');
     setRPaymentStatus('upcoming');
     setRTenantName('');
@@ -234,6 +267,8 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
         occupants: occupantsCount,
         vehicleCount: vehiclesCount,
         rentPrice: Math.max(0, Number(rPrice) || 0),
+        billingDay: normalizeBillingDay(Number(rBillingDay)),
+        depositAmount: Math.max(0, Number(rDepositAmount) || 0),
         status: rStatus,
         tenantName: rTenantName.trim(),
         tenantPhone: rTenantPhone.trim(),
@@ -385,8 +420,8 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
         </div>
       ) : (
         <>
-          {/* Active Building Info Strip */}
-          <div className="zin-card px-4 py-3.5 sm:px-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          {/* Active Building Info Strip + View Switcher */}
+          <div className="zin-card px-4 py-3 sm:px-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 min-w-0">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 min-w-0">
                 <MapPin className="w-4 h-4 text-[#0D9488] shrink-0" />
@@ -407,94 +442,17 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
               </div>
             </div>
 
-            <div className="flex items-center gap-3 text-xs text-slate-500 shrink-0 tabular-nums">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-emerald-600" />
-                Đã thu
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-                Sắp tới kỳ
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-600" />
-                Nợ / Chưa thu
-              </span>
-            </div>
-          </div>
-
-          {/* Status Filter & View Switcher */}
-          <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              {(
-                [
-                  { id: 'all', label: `Tất cả (${statusCounts.all})`, dot: 'bg-slate-400' },
-                  { id: 'vacant', label: `Phòng trống (${statusCounts.vacant})`, dot: 'bg-emerald-600' },
-                  { id: 'occupied', label: `Đang ở (${statusCounts.occupied})`, dot: 'bg-sky-600' },
-                  { id: 'expiring', label: `Sắp hết hạn (${statusCounts.expiring})`, dot: 'bg-amber-600' },
-                  { id: 'maintenance', label: `Đang bảo trì (${statusCounts.maintenance})`, dot: 'bg-rose-600' },
-                ] as const
-              ).map((f) => {
-                const active = statusFilter === f.id;
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setStatusFilter(f.id)}
-                    className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-slate-900 border-slate-900 text-white'
-                        : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
-                    }`}
-                  >
-                    <span className={`w-2.5 h-2.5 rounded-full ${f.dot}`} />
-                    <span>{f.label}</span>
-                  </button>
-                );
-              })}
-
-              {statusCounts.contract_expiring > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setStatusFilter('contract_expiring')}
-                  className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                    statusFilter === 'contract_expiring'
-                      ? 'bg-orange-600 border-orange-600 text-white'
-                      : 'bg-orange-50 border-orange-300 text-orange-800 hover:bg-orange-100'
-                  }`}
-                >
-                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>HĐ ≤ 30 ngày ({statusCounts.contract_expiring})</span>
-                </button>
-              )}
-
-              {statusCounts.residence_expiring > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setStatusFilter('residence_expiring')}
-                  className={`min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                    statusFilter === 'residence_expiring'
-                      ? 'bg-amber-600 border-amber-600 text-white'
-                      : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
-                  }`}
-                >
-                  <CalendarClock className="w-3.5 h-3.5 shrink-0" />
-                  <span>Hạn tạm trú ({statusCounts.residence_expiring})</span>
-                </button>
-              )}
-            </div>
-
             {/* View Switcher: Dạng ô vs Dạng dòng */}
             <div
               role="group"
               aria-label="Chế độ hiển thị danh sách phòng"
-              className="inline-flex items-center p-1 rounded-xl bg-white border border-[#E2E8F0] self-start xl:self-auto shrink-0"
+              className="inline-flex items-center p-1 rounded-xl bg-slate-50 border border-[#E2E8F0] self-start lg:self-auto shrink-0"
             >
               <button
                 type="button"
                 onClick={() => handleChangeViewMode('cards')}
                 aria-pressed={viewMode === 'cards'}
-                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                   viewMode === 'cards'
                     ? 'bg-[#0D9488] text-white'
                     : 'text-slate-600 hover:text-slate-900'
@@ -507,7 +465,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                 type="button"
                 onClick={() => handleChangeViewMode('rows')}
                 aria-pressed={viewMode === 'rows'}
-                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                   viewMode === 'rows'
                     ? 'bg-[#0D9488] text-white'
                     : 'text-slate-600 hover:text-slate-900'
@@ -517,6 +475,69 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                 <span>Dạng dòng</span>
               </button>
             </div>
+          </div>
+
+          {/* Single-Row Consolidated Status Filter & Color Legend Bar */}
+          <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto pb-1">
+            {(
+              [
+                { id: 'all', label: `Tất cả (${statusCounts.all})`, dot: 'bg-slate-400' },
+                { id: 'vacant', label: `Trống (${statusCounts.vacant})`, dot: 'bg-emerald-500' },
+                { id: 'occupied', label: `Đang ở (${statusCounts.occupied})`, dot: 'bg-sky-600' },
+                { id: 'payment_paid', label: `Đã thu (${statusCounts.payment_paid})`, dot: 'bg-emerald-600' },
+                { id: 'payment_due', label: `Sắp tới kỳ (${statusCounts.payment_due})`, dot: 'bg-amber-500' },
+                { id: 'payment_overdue', label: `Quá hạn / Nợ (${statusCounts.payment_overdue})`, dot: 'bg-rose-600' },
+                { id: 'maintenance', label: `Bảo trì (${statusCounts.maintenance})`, dot: 'bg-rose-500' },
+                { id: 'expiring', label: `Sắp hết hạn (${statusCounts.expiring})`, dot: 'bg-orange-500' },
+              ] as const
+            ).map((f) => {
+              const active = statusFilter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setStatusFilter(f.id)}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    active
+                      ? 'bg-slate-900 border-slate-900 text-white'
+                      : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${f.dot}`} />
+                  <span>{f.label}</span>
+                </button>
+              );
+            })}
+
+            {statusCounts.contract_expiring > 0 && (
+              <button
+                type="button"
+                onClick={() => setStatusFilter('contract_expiring')}
+                className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  statusFilter === 'contract_expiring'
+                    ? 'bg-orange-600 border-orange-600 text-white'
+                    : 'bg-orange-50 border-orange-300 text-orange-800 hover:bg-orange-100'
+                }`}
+              >
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+                <span>HĐ ≤30n ({statusCounts.contract_expiring})</span>
+              </button>
+            )}
+
+            {statusCounts.residence_expiring > 0 && (
+              <button
+                type="button"
+                onClick={() => setStatusFilter('residence_expiring')}
+                className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  statusFilter === 'residence_expiring'
+                    ? 'bg-amber-600 border-amber-600 text-white'
+                    : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                }`}
+              >
+                <CalendarClock className="w-3 h-3 shrink-0" />
+                <span>Tạm trú ({statusCounts.residence_expiring})</span>
+              </button>
+            )}
           </div>
 
           {/* Room List / Grid */}
@@ -540,6 +561,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                 const statusMeta = ROOM_STATUS_META[room.status];
                 const contractInfo = getContractExpiryInfo(room);
                 const resWarning = getResidenceWarning(room);
+                const dueInfo = getRoomBillingDueInfo(room);
                 const occupants = getEffectiveOccupants(room);
                 const vehicles = getEffectiveVehicleCount(room);
                 const paymentStatus = getRoomPaymentStatus(room);
@@ -547,12 +569,15 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                 const isOccupiedLike =
                   room.status === 'occupied' || room.status === 'expiring';
                 const hasContractWarning = Boolean(contractInfo?.isWarning);
+                const isBillingOverdue = dueInfo?.state === 'overdue';
+                const isBillingDueSoon = dueInfo?.state === 'due_soon';
 
-                const cardSurfaceClass = hasContractWarning
-                  ? contractInfo?.isOverdue
+                const cardSurfaceClass =
+                  isBillingOverdue || contractInfo?.isOverdue
                     ? 'border-2 border-rose-500 bg-rose-50/90 hover:bg-rose-50'
-                    : 'border-2 border-orange-500 bg-orange-50/85 hover:bg-orange-50'
-                  : `border ${statusMeta.cardBorder} ${statusMeta.cardBg}`;
+                    : isBillingDueSoon || hasContractWarning
+                      ? 'border-2 border-amber-500 bg-amber-50/90 hover:bg-amber-50'
+                      : `border ${statusMeta.cardBorder} ${statusMeta.cardBg}`;
 
                 return (
                   <div
@@ -594,6 +619,20 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                           </span>
                         </div>
                       </div>
+
+                      {/* Billing Due Soon / Overdue Alert Banner */}
+                      {(isBillingDueSoon || isBillingOverdue) && dueInfo && (
+                        <div
+                          className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 ${
+                            isBillingOverdue
+                              ? 'bg-rose-600 border-rose-700 text-white'
+                              : 'bg-amber-500 border-amber-600 text-white'
+                          }`}
+                        >
+                          <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">{dueInfo.label}</span>
+                        </div>
+                      )}
 
                       {/* Contract <= 30 days alert banner */}
                       {hasContractWarning && contractInfo && (
@@ -669,7 +708,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                         )}
                       </div>
 
-                      {/* Occupants, Vehicles & Contract Countdown */}
+                      {/* Occupants, Vehicles, Billing Day & Contract Countdown */}
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-700 pt-1 tabular-nums">
                         <span className="inline-flex items-center gap-1 font-medium">
                           <Users className="w-3.5 h-3.5 text-slate-400" />
@@ -679,6 +718,11 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                           <Bike className="w-3.5 h-3.5 text-slate-400" />
                           {vehicles} xe
                         </span>
+                        {dueInfo && (
+                          <span className="inline-flex items-center gap-1 text-slate-600">
+                            Thu ngày {dueInfo.effectiveDay}
+                          </span>
+                        )}
                         {contractInfo && !hasContractWarning && (
                           <span className="inline-flex items-center gap-1 text-slate-600">
                             <CalendarClock className="w-3.5 h-3.5 text-slate-400" />
@@ -749,221 +793,14 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
               })}
             </div>
           ) : (
-            /* DẠNG DÒNG (DANH SÁCH NGANG CHI TIẾT) */
-            <div className="space-y-3">
-              {filteredRooms.map((room) => {
-                const statusMeta = ROOM_STATUS_META[room.status];
-                const contractInfo = getContractExpiryInfo(room);
-                const resWarning = getResidenceWarning(room);
-                const occupants = getEffectiveOccupants(room);
-                const vehicles = getEffectiveVehicleCount(room);
-                const paymentStatus = getRoomPaymentStatus(room);
-                const paymentMeta = ROOM_PAYMENT_META[paymentStatus];
-                const isOccupiedLike =
-                  room.status === 'occupied' || room.status === 'expiring';
-                const hasContractWarning = Boolean(contractInfo?.isWarning);
-
-                const rowSurfaceClass = hasContractWarning
-                  ? contractInfo?.isOverdue
-                    ? 'border-2 border-rose-500 bg-rose-50/90 hover:bg-rose-50'
-                    : 'border-2 border-orange-500 bg-orange-50/85 hover:bg-orange-50'
-                  : 'border border-[#E2E8F0] bg-white hover:border-slate-300';
-
-                return (
-                  <div
-                    key={room.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setActiveRoomModal({ roomId: room.id, tab: 'edit' })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setActiveRoomModal({ roomId: room.id, tab: 'edit' });
-                      }
-                    }}
-                    className={`rounded-[14px] p-4 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D9488] ${rowSurfaceClass}`}
-                  >
-                    <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3.5">
-                      {/* Left Block: Room Code, Area, Rent, Status & Alerts */}
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-3 lg:w-[30%] min-w-0">
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-base font-bold text-slate-900">
-                              {room.code}
-                            </span>
-                            <span className="text-xs text-slate-500 tabular-nums">
-                              · {room.area} m² · Tầng {room.floor}
-                            </span>
-                            <span
-                              className={`text-xs font-semibold inline-flex items-center gap-1 ${statusMeta.textColor} whitespace-nowrap`}
-                            >
-                              <span
-                                className={`w-2 h-2 rounded-full ${statusMeta.indicatorColor}`}
-                              />
-                              {statusMeta.label}
-                            </span>
-                          </div>
-
-                          <p className="text-sm font-bold text-[#0D9488] tabular-nums">
-                            {formatVND(room.rentPrice)}/tháng
-                          </p>
-
-                          {(hasContractWarning || resWarning) && (
-                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                              {hasContractWarning && contractInfo && (
-                                <span
-                                  className={`px-2 py-0.5 rounded-md text-[11px] font-bold inline-flex items-center gap-1 ${
-                                    contractInfo.isOverdue
-                                      ? 'bg-rose-600 text-white'
-                                      : 'bg-orange-500 text-white'
-                                  }`}
-                                >
-                                  <AlertTriangle className="w-3 h-3 shrink-0" />
-                                  {contractInfo.label}
-                                </span>
-                              )}
-                              {resWarning && (
-                                <span
-                                  className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1 ${
-                                    resWarning.isExpired
-                                      ? 'bg-rose-100 border-rose-300 text-rose-800'
-                                      : 'bg-amber-100 border-amber-300 text-amber-900'
-                                  }`}
-                                >
-                                  <CalendarClock className="w-3 h-3 shrink-0" />
-                                  {resWarning.label}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Middle Block: Tenant + Phone + Occupants + Vehicles + Contract Days */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:flex lg:flex-1 lg:items-center gap-3 lg:gap-6 min-w-0">
-                        <div className="min-w-0 space-y-1 lg:min-w-[190px]">
-                          <p className="text-sm font-semibold text-slate-900 truncate">
-                            {room.tenantName || 'Chưa có khách thuê'}
-                          </p>
-                          {room.tenantPhone ? (
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-medium text-slate-600 tabular-nums">
-                                {room.tenantPhone}
-                              </span>
-                              <a
-                                href={`tel:${room.tenantPhone.replace(/\s+/g, '')}`}
-                                onClick={(e) => e.stopPropagation()}
-                                title={`Gọi ${room.tenantPhone}`}
-                                aria-label={`Gọi ${room.tenantName || room.code}`}
-                                className="min-h-[30px] min-w-[30px] px-1.5 rounded-lg bg-slate-50 border border-slate-200 hover:border-[#0D9488] text-[#0D9488] inline-flex items-center justify-center transition-colors"
-                              >
-                                <Phone className="w-3.5 h-3.5" />
-                              </a>
-                              <button
-                                type="button"
-                                onClick={(e) => handleCopyPhone(e, room)}
-                                title="Sao chép SĐT"
-                                aria-label={`Sao chép số điện thoại phòng ${room.code}`}
-                                className="min-h-[30px] min-w-[30px] px-1.5 rounded-lg bg-slate-50 border border-slate-200 hover:border-slate-300 text-slate-600 inline-flex items-center justify-center transition-colors"
-                              >
-                                {copiedPhoneRoomId === room.id ? (
-                                  <Check className="w-3.5 h-3.5 text-[#0D9488]" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            </div>
-                          ) : (
-                            <p className="text-xs text-slate-400">Chưa có SĐT</p>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-700 tabular-nums">
-                          <span className="inline-flex items-center gap-1.5 font-medium">
-                            <Users className="w-3.5 h-3.5 text-slate-400" />
-                            {occupants} người
-                          </span>
-                          <span className="inline-flex items-center gap-1.5 font-medium">
-                            <Bike className="w-3.5 h-3.5 text-slate-400" />
-                            {vehicles} xe
-                          </span>
-                          <span
-                            className={`inline-flex items-center gap-1.5 font-medium ${
-                              hasContractWarning
-                                ? 'text-orange-700 font-bold'
-                                : 'text-slate-600'
-                            }`}
-                          >
-                            <CalendarClock className="w-3.5 h-3.5 text-slate-400" />
-                            {contractInfo ? contractInfo.shortLabel : 'Chưa có HĐ'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Right Block: 1-tap Payment Status + Actions */}
-                      <div className="flex flex-wrap items-center justify-between lg:justify-end gap-2 pt-2.5 lg:pt-0 border-t lg:border-t-0 border-slate-100 shrink-0">
-                        {isOccupiedLike || room.isPaidThisMonth ? (
-                          canUpdatePayment ? (
-                            <button
-                              type="button"
-                              onClick={(e) => handleCyclePayment(e, room)}
-                              title="Bấm để chuyển nhanh: Sắp tới kỳ thu → Đã thu → Nợ / Chưa thu"
-                              className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${paymentMeta.btnClass}`}
-                            >
-                              <span
-                                className={`w-2 h-2 rounded-full shrink-0 ${paymentMeta.dotClass}`}
-                              />
-                              <span>{paymentMeta.label}</span>
-                            </button>
-                          ) : (
-                            <span
-                              className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${paymentMeta.btnClass}`}
-                            >
-                              <span
-                                className={`w-2 h-2 rounded-full shrink-0 ${paymentMeta.dotClass}`}
-                              />
-                              <span>{paymentMeta.label}</span>
-                            </span>
-                          )
-                        ) : (
-                          <span className="text-xs font-medium text-slate-400 px-2">
-                            {room.status === 'maintenance' ? 'Đang bảo trì' : 'Phòng trống'}
-                          </span>
-                        )}
-
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setActiveRoomModal({ roomId: room.id, tab: 'edit' });
-                            }}
-                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                          >
-                            <Edit3 className="w-3.5 h-3.5 text-[#0D9488]" />
-                            <span>Chi tiết</span>
-                          </button>
-                          {canDeleteRoom && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setRoomPendingDelete(room);
-                              }}
-                              title="Xóa phòng"
-                              aria-label={`Xóa phòng ${room.code}`}
-                              className="min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-xl bg-white border border-[#E2E8F0] hover:border-rose-300 hover:text-rose-600 text-slate-500 inline-flex items-center justify-center transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            /* DẠNG DÒNG (BẢNG NHẬP LIỆU NHANH KIỂU EXCEL) */
+            <RoomsExcelTable
+              rooms={filteredRooms}
+              building={activeBuilding}
+              onOpenRoomDetail={(roomId) =>
+                setActiveRoomModal({ roomId, tab: 'edit' })
+              }
+            />
           )}
         </>
       )}
@@ -1050,6 +887,34 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     step={50000}
                     value={rPrice}
                     onChange={(e) => setRPrice(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Ngày thu tiền định kỳ hàng tháng (1–31)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={rBillingDay}
+                    onChange={(e) => setRBillingDay(e.target.value)}
+                    placeholder="VD: 5, 10, 15"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tiền cọc (VNĐ, nếu có)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={100000}
+                    value={rDepositAmount}
+                    onChange={(e) => setRDepositAmount(e.target.value)}
+                    placeholder="VD: 4500000"
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>

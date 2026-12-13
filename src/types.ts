@@ -132,6 +132,8 @@ export interface Room {
   occupants: number;
   vehicleCount: number;
   rentPrice: number;
+  billingDay?: number;
+  depositAmount?: number;
   status: RoomStatus;
   tenantName: string;
   tenantPhone: string;
@@ -150,6 +152,45 @@ export interface Room {
   parkingFee: number;
   isPaidThisMonth: boolean;
   paidAmount: number;
+}
+
+export type RoomHistoryType = 'invoice' | 'tenant' | 'maintenance';
+
+export interface RoomHistoryRecord {
+  id: string;
+  ownerId: string;
+  buildingId: string;
+  roomId: string;
+  roomCode: string;
+  type: RoomHistoryType;
+  occurredAt: string;
+  createdAt: string;
+  // Invoice snapshot fields
+  monthKey?: string;
+  elecOld?: number;
+  elecNew?: number;
+  elecUsed?: number;
+  waterMode?: WaterMode;
+  waterOld?: number;
+  waterNew?: number;
+  waterUsed?: number;
+  occupants?: number;
+  totalAmount?: number;
+  paymentStatus?: RoomPaymentStatus;
+  paidAt?: string;
+  // Tenant history fields
+  tenantName?: string;
+  tenantPhone?: string;
+  memberCount?: number;
+  contractStart?: string;
+  contractEnd?: string;
+  moveOutDate?: string;
+  depositAmount?: number;
+  handoverNote?: string;
+  // Maintenance / repair fields
+  content?: string;
+  cost?: number;
+  handler?: string;
 }
 
 export interface Expense {
@@ -532,6 +573,107 @@ export function getRoomPaymentStatus(room: Room): RoomPaymentStatus {
     return room.paymentStatus;
   }
   return room.isPaidThisMonth ? 'paid' : 'upcoming';
+}
+
+export function normalizeBillingDay(value?: number): number {
+  const n = Math.round(Number(value) || 5);
+  return Math.min(31, Math.max(1, n));
+}
+
+export type RoomBillingDueState = 'paid' | 'due_soon' | 'overdue' | 'upcoming';
+
+export interface RoomBillingDueInfo {
+  state: RoomBillingDueState;
+  billingDay: number;
+  effectiveDay: number;
+  daysLeft: number;
+  label: string;
+  shortLabel: string;
+}
+
+export function getRoomBillingDueInfo(
+  room: Room,
+  referenceDate: Date = new Date()
+): RoomBillingDueInfo | null {
+  const hasActiveOccupancy =
+    room.status === 'occupied' ||
+    room.status === 'expiring' ||
+    room.isPaidThisMonth ||
+    Boolean(room.tenantName?.trim());
+
+  if (!hasActiveOccupancy) {
+    return null;
+  }
+
+  const billingDay = normalizeBillingDay(room.billingDay);
+  const year = referenceDate.getFullYear();
+  const month = referenceDate.getMonth();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const effectiveDay = Math.min(billingDay, daysInMonth);
+
+  const today = new Date(year, month, referenceDate.getDate());
+  const dueDate = new Date(year, month, effectiveDay);
+  const daysLeft = Math.round((dueDate.getTime() - today.getTime()) / 86400000);
+
+  const paymentStatus = getRoomPaymentStatus(room);
+
+  if (paymentStatus === 'paid') {
+    return {
+      state: 'paid',
+      billingDay,
+      effectiveDay,
+      daysLeft,
+      label: `Đã thu kỳ tháng ${month + 1} (Ngày ${effectiveDay})`,
+      shortLabel: 'Đã thu',
+    };
+  }
+
+  if (daysLeft < 0) {
+    const overdue = Math.abs(daysLeft);
+    return {
+      state: 'overdue',
+      billingDay,
+      effectiveDay,
+      daysLeft,
+      label: `Quá hạn thu ${overdue} ngày (Ngày ${effectiveDay})`,
+      shortLabel: `Quá hạn ${overdue} ngày`,
+    };
+  }
+
+  if (paymentStatus === 'debt') {
+    return {
+      state: 'overdue',
+      billingDay,
+      effectiveDay,
+      daysLeft,
+      label: `Nợ / Chưa thu (Hạn ngày ${effectiveDay})`,
+      shortLabel: 'Quá hạn / Nợ',
+    };
+  }
+
+  if (daysLeft <= 5) {
+    return {
+      state: 'due_soon',
+      billingDay,
+      effectiveDay,
+      daysLeft,
+      label:
+        daysLeft === 0
+          ? `Hôm nay tới kỳ thu (Ngày ${effectiveDay})`
+          : `Còn ${daysLeft} ngày tới kỳ thu (Ngày ${effectiveDay})`,
+      shortLabel:
+        daysLeft === 0 ? 'Hôm nay tới kỳ thu' : `Còn ${daysLeft} ngày tới kỳ`,
+    };
+  }
+
+  return {
+    state: 'upcoming',
+    billingDay,
+    effectiveDay,
+    daysLeft,
+    label: `Kỳ thu ngày ${effectiveDay} hàng tháng (còn ${daysLeft} ngày)`,
+    shortLabel: `Thu ngày ${effectiveDay}`,
+  };
 }
 
 export interface ContractExpiryInfo {

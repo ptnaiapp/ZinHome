@@ -5,14 +5,19 @@ import {
   Calculator,
   CalendarClock,
   Check,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Edit3,
+  History,
+  LogOut,
   Phone,
   Plus,
+  Receipt,
   Trash2,
   UserCheck,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -20,6 +25,8 @@ import {
   ROOM_PAYMENT_META,
   ROOM_STATUS_META,
   Room,
+  RoomHistoryRecord,
+  RoomHistoryType,
   RoomMember,
   RoomPaymentStatus,
   RoomStatus,
@@ -29,12 +36,14 @@ import {
   formatVND,
   getContractExpiryInfo,
   getResidenceWarning,
+  getRoomBillingDueInfo,
   getRoomPaymentStatus,
+  normalizeBillingDay,
 } from '../types';
 import { ROOM_PRESET_IMAGES } from '../data/sampleData';
 import { useStore } from '../context/StoreContext';
 
-export type RoomModalTab = 'edit' | 'members' | 'billing' | 'status';
+export type RoomModalTab = 'edit' | 'members' | 'history';
 
 interface RoomActionModalProps {
   room: Room;
@@ -69,12 +78,15 @@ export function RoomActionModal({
 }: RoomActionModalProps) {
   const {
     activePermissions,
-    updateRoomStatus,
+    roomHistories,
     updateRoomPaymentStatus,
     updateRoomResidenceExpiry,
     updateRoomBilling,
     saveRoom,
     deleteRoom,
+    checkoutRoom,
+    addRoomHistory,
+    deleteRoomHistory,
     showToast,
   } = useStore();
 
@@ -90,12 +102,18 @@ export function RoomActionModal({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedBill, setCopiedBill] = useState(false);
   const [copiedPhone, setCopiedPhone] = useState(false);
+  const [showBillingPanel, setShowBillingPanel] = useState(false);
+  const [showCheckoutPanel, setShowCheckoutPanel] = useState(false);
 
   // Room basic & contract states
   const [code, setCode] = useState(room.code);
   const [floor, setFloor] = useState(String(room.floor));
   const [area, setArea] = useState(String(room.area));
   const [rentPrice, setRentPrice] = useState(String(room.rentPrice));
+  const [billingDay, setBillingDay] = useState(String(normalizeBillingDay(room.billingDay)));
+  const [depositAmount, setDepositAmount] = useState(
+    room.depositAmount ? String(room.depositAmount) : ''
+  );
   const [status, setStatus] = useState<RoomStatus>(room.status);
   const [paymentStatus, setPaymentStatus] = useState<RoomPaymentStatus>(
     getRoomPaymentStatus(room)
@@ -105,9 +123,16 @@ export function RoomActionModal({
   const [contractStart, setContractStart] = useState(room.contractStart || '');
   const [contractEnd, setContractEnd] = useState(room.contractEnd || '');
   const [residenceExpiry, setResidenceExpiry] = useState(room.residenceExpiry || '');
-  const [quickResExpiry, setQuickResExpiry] = useState(room.residenceExpiry || '');
   const [imageUrl, setImageUrl] = useState(room.imageUrl);
   const [description, setDescription] = useState(room.description);
+
+  // Checkout states
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [checkoutDate, setCheckoutDate] = useState(todayIso);
+  const [checkoutDeposit, setCheckoutDeposit] = useState(
+    String(room.depositAmount || room.rentPrice || 0)
+  );
+  const [checkoutNote, setCheckoutNote] = useState('');
 
   // Members & vehicles state
   const [members, setMembers] = useState<RoomMember[]>(() => room.members || []);
@@ -133,6 +158,15 @@ export function RoomActionModal({
   );
   const [serviceFee, setServiceFee] = useState(String(room.serviceFee));
   const [parkingFee, setParkingFee] = useState(String(room.parkingFee));
+
+  // History filter & add maintenance states
+  const [historyTypeFilter, setHistoryTypeFilter] = useState<'all' | RoomHistoryType>('all');
+  const [historyYearFilter, setHistoryYearFilter] = useState<string>('all');
+  const [showAddMaintenance, setShowAddMaintenance] = useState(false);
+  const [maintDate, setMaintDate] = useState(todayIso);
+  const [maintContent, setMaintContent] = useState('');
+  const [maintCost, setMaintCost] = useState('');
+  const [maintHandler, setMaintHandler] = useState('');
 
   const syncedCounts = useMemo(() => {
     if (members.length > 0) {
@@ -185,13 +219,8 @@ export function RoomActionModal({
     showToast('Đã thêm thành viên vào phòng (nhấn Lưu để cập nhật)');
   };
 
-  const handleUpdateMember = (
-    memberId: string,
-    patch: Partial<RoomMember>
-  ) => {
-    const next = members.map((m) =>
-      m.id === memberId ? { ...m, ...patch } : m
-    );
+  const handleUpdateMember = (memberId: string, patch: Partial<RoomMember>) => {
+    const next = members.map((m) => (m.id === memberId ? { ...m, ...patch } : m));
     applyMembersUpdate(next);
   };
 
@@ -251,9 +280,53 @@ export function RoomActionModal({
     });
   }, [room, status, contractEnd]);
 
+  const draftDueInfo = useMemo(() => {
+    return getRoomBillingDueInfo({
+      ...room,
+      status,
+      tenantName,
+      paymentStatus,
+      isPaidThisMonth: paymentStatus === 'paid',
+      billingDay: normalizeBillingDay(Number(billingDay)),
+    });
+  }, [room, status, tenantName, paymentStatus, billingDay]);
+
   const statusMeta = ROOM_STATUS_META[room.status];
   const currentPaymentMeta = ROOM_PAYMENT_META[paymentStatus];
   const resWarning = getResidenceWarning(room);
+
+  // Histories for this room sorted newest-first
+  const roomHistoryList = useMemo<RoomHistoryRecord[]>(() => {
+    return roomHistories
+      .filter((h) => h.roomId === room.id)
+      .sort((a, b) => {
+        const dCmp = (b.occurredAt || '').localeCompare(a.occurredAt || '');
+        if (dCmp !== 0) return dCmp;
+        return (b.createdAt || '').localeCompare(a.createdAt || '');
+      });
+  }, [roomHistories, room.id]);
+
+  const availableHistoryYears = useMemo(() => {
+    const years = new Set<string>([String(new Date().getFullYear())]);
+    roomHistoryList.forEach((h) => {
+      const y = (h.occurredAt || h.monthKey || '').slice(0, 4);
+      if (/^\d{4}$/.test(y)) {
+        years.add(y);
+      }
+    });
+    return Array.from(years).sort((a, b) => b.localeCompare(a));
+  }, [roomHistoryList]);
+
+  const filteredHistories = useMemo(() => {
+    return roomHistoryList.filter((h) => {
+      if (historyTypeFilter !== 'all' && h.type !== historyTypeFilter) return false;
+      if (historyYearFilter !== 'all') {
+        const itemYear = (h.occurredAt || h.monthKey || '').slice(0, 4);
+        if (itemYear !== historyYearFilter) return false;
+      }
+      return true;
+    });
+  }, [roomHistoryList, historyTypeFilter, historyYearFilter]);
 
   const handleCopyPhone = async () => {
     if (!tenantPhone.trim()) return;
@@ -273,6 +346,7 @@ export function RoomActionModal({
         ? `3. Tiền nước: ${billingCalc.occupants} người × ${formatVND(building.waterPerPersonPrice)} = ${formatVND(billingCalc.waterCost)}`
         : `3. Tiền nước: ${waterNew} - ${waterOld} = ${billingCalc.waterUsed} m³ × ${formatVND(building.defaultWaterPrice)} = ${formatVND(billingCalc.waterCost)}`;
 
+    const effectiveDueDay = normalizeBillingDay(Number(billingDay));
     const lines = [
       `PHIẾU BÁO TIỀN PHÒNG ${code || room.code} — ${building.name}`,
       tenantName ? `Khách thuê: ${tenantName}` : null,
@@ -284,7 +358,7 @@ export function RoomActionModal({
       `5. Phí gửi xe (${syncedCounts.vehicles} xe): ${formatVND(Number(parkingFee) || 0)}`,
       `--------------------------------`,
       `TỔNG CỘNG THANH TOÁN: ${formatVND(billingCalc.total)}`,
-      `Vui lòng thanh toán trước ngày 05 hàng tháng. Xin cảm ơn!`,
+      `Vui lòng thanh toán trước ngày ${String(effectiveDueDay).padStart(2, '0')} hàng tháng. Xin cảm ơn!`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -318,9 +392,6 @@ export function RoomActionModal({
       isPaidThisMonth: isPaid,
       paidAmount: isPaid ? billingCalc.total : 0,
     });
-    if (isPaid) {
-      onClose();
-    }
   };
 
   const persistRoomAndMembers = async (closeAfter = true) => {
@@ -337,6 +408,8 @@ export function RoomActionModal({
       occupants: nextOccupants,
       vehicleCount: nextVehicles,
       rentPrice: Math.max(0, Number(rentPrice) || 0),
+      billingDay: normalizeBillingDay(Number(billingDay)),
+      depositAmount: Math.max(0, Number(depositAmount) || 0),
       status,
       parkingFee: nextParkingFee,
       serviceFee: Math.max(0, Number(serviceFee) || 0),
@@ -378,8 +451,7 @@ export function RoomActionModal({
   };
 
   const handleExtendResMonths = (months: number) => {
-    const nextDate = addMonthsToDateStr(quickResExpiry, months);
-    setQuickResExpiry(nextDate);
+    const nextDate = addMonthsToDateStr(residenceExpiry, months);
     setResidenceExpiry(nextDate);
   };
 
@@ -388,13 +460,48 @@ export function RoomActionModal({
     setContractEnd(nextDate);
   };
 
+  const handleConfirmCheckout = async () => {
+    await checkoutRoom(room.id, {
+      moveOutDate: checkoutDate,
+      depositAmount: Math.max(0, Number(checkoutDeposit) || 0),
+      handoverNote: checkoutNote.trim(),
+    });
+    setShowCheckoutPanel(false);
+    setActiveTab('history');
+  };
+
+  const handleAddMaintenanceSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!maintContent.trim()) return;
+    await addRoomHistory({
+      buildingId: room.buildingId,
+      roomId: room.id,
+      roomCode: code || room.code,
+      type: 'maintenance',
+      occurredAt: maintDate || todayIso,
+      content: maintContent.trim(),
+      cost: Math.max(0, Number(maintCost) || 0),
+      handler: maintHandler.trim() || 'Đội kỹ thuật Zin Home',
+    });
+    setMaintContent('');
+    setMaintCost('');
+    setMaintHandler('');
+    setShowAddMaintenance(false);
+  };
+
+  const canCheckout =
+    canEditRoom &&
+    (Boolean(room.tenantName.trim()) ||
+      room.status === 'occupied' ||
+      room.status === 'expiring');
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="bg-white w-full sm:max-w-3xl rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl max-h-[92vh] flex flex-col">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-start justify-between gap-3">
+        <div className="px-4 sm:px-5 py-4 border-b border-[#E2E8F0] flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-lg font-bold text-slate-900">Phòng {room.code}</h2>
               <span className={`text-xs font-semibold ${statusMeta.textColor}`}>
                 · {statusMeta.label}
@@ -413,9 +520,26 @@ export function RoomActionModal({
               <span className="tabular-nums font-medium">
                 {syncedCounts.occupants} người · {syncedCounts.vehicles} xe
               </span>
+              {' · '}
+              <span className="tabular-nums font-medium">
+                Thu ngày {normalizeBillingDay(Number(billingDay))}
+              </span>
             </p>
-            {(draftContractInfo?.isWarning || resWarning) && (
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            {(draftDueInfo?.state === 'due_soon' ||
+              draftDueInfo?.state === 'overdue' ||
+              draftContractInfo?.isWarning ||
+              resWarning) && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5">
+                {(draftDueInfo?.state === 'due_soon' || draftDueInfo?.state === 'overdue') && (
+                  <span
+                    className={`text-xs font-bold inline-flex items-center gap-1 ${
+                      draftDueInfo.state === 'overdue' ? 'text-rose-700' : 'text-amber-700'
+                    }`}
+                  >
+                    <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                    {draftDueInfo.label}
+                  </span>
+                )}
                 {draftContractInfo?.isWarning && (
                   <span
                     className={`text-xs font-bold inline-flex items-center gap-1 ${
@@ -449,69 +573,78 @@ export function RoomActionModal({
           </button>
         </div>
 
-        {/* Segmented Modal Tabs */}
-        <div className="px-5 pt-2.5 border-b border-[#E2E8F0] flex items-center gap-1.5 overflow-x-auto">
-          <button
-            type="button"
-            onClick={() => setActiveTab('edit')}
-            className={`min-h-[42px] px-3 py-2 text-xs sm:text-sm font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeTab === 'edit'
-                ? 'border-[#0D9488] text-[#0D9488]'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <Edit3 className="w-4 h-4" />
-            <span>Thông tin & HĐ</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('members')}
-            className={`min-h-[42px] px-3 py-2 text-xs sm:text-sm font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeTab === 'members'
-                ? 'border-[#0D9488] text-[#0D9488]'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            <span>Thành viên & Xe ({members.length})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('billing')}
-            className={`min-h-[42px] px-3 py-2 text-xs sm:text-sm font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeTab === 'billing'
-                ? 'border-[#0D9488] text-[#0D9488]'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <Calculator className="w-4 h-4" />
-            <span>Tính tiền tháng</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('status')}
-            className={`min-h-[42px] px-3 py-2 text-xs sm:text-sm font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeTab === 'status'
-                ? 'border-[#0D9488] text-[#0D9488]'
-                : 'border-transparent text-slate-500 hover:text-slate-900'
-            }`}
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>Trạng thái & Tạm trú</span>
-          </button>
+        {/* 3 Equal-Width Large Touch-Friendly Tabs */}
+        <div className="px-4 sm:px-5 py-3 border-b border-[#E2E8F0] bg-slate-50/70">
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('edit')}
+              className={`min-h-[46px] px-2 sm:px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
+                activeTab === 'edit'
+                  ? 'bg-[#0D9488] border-[#0D9488] text-white shadow-xs'
+                  : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Edit3 className="w-4 h-4 shrink-0 hidden sm:inline" />
+              <span className="truncate">Thông tin & Hợp đồng</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('members')}
+              className={`min-h-[46px] px-2 sm:px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
+                activeTab === 'members'
+                  ? 'bg-[#0D9488] border-[#0D9488] text-white shadow-xs'
+                  : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Users className="w-4 h-4 shrink-0 hidden sm:inline" />
+              <span className="truncate">Thành viên & Xe ({members.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('history')}
+              className={`min-h-[46px] px-2 sm:px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
+                activeTab === 'history'
+                  ? 'bg-[#0D9488] border-[#0D9488] text-white shadow-xs'
+                  : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <History className="w-4 h-4 shrink-0 hidden sm:inline" />
+              <span className="truncate">Lịch sử ({roomHistoryList.length})</span>
+            </button>
+          </div>
         </div>
 
         {/* Content */}
-        <div className="p-5 overflow-y-auto flex-1">
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1">
           {/* TAB 1: THÔNG TIN & HỢP ĐỒNG */}
           {activeTab === 'edit' && (
             <form onSubmit={handleSaveInfo} className="space-y-4">
               {/* 3-color Payment Selector */}
               <div className="space-y-2 pb-3 border-b border-slate-100">
-                <span className="block text-xs font-semibold text-slate-700">
-                  Trạng thái thu tiền tháng này
-                </span>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-semibold text-slate-700">
+                    Trạng thái thu tiền tháng này
+                  </span>
+                  {draftDueInfo && (
+                    <span
+                      className={`text-xs font-bold tabular-nums ${
+                        draftDueInfo.state === 'overdue'
+                          ? 'text-rose-700'
+                          : draftDueInfo.state === 'due_soon'
+                            ? 'text-amber-700'
+                            : draftDueInfo.state === 'paid'
+                              ? 'text-emerald-700'
+                              : 'text-slate-600'
+                      }`}
+                    >
+                      {draftDueInfo.label}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
                   {(['upcoming', 'paid', 'debt'] as RoomPaymentStatus[]).map((ps) => {
                     const meta = ROOM_PAYMENT_META[ps];
                     const selected = paymentStatus === ps;
@@ -520,23 +653,277 @@ export function RoomActionModal({
                         key={ps}
                         type="button"
                         disabled={!canUpdatePayment}
-                        onClick={() => setPaymentStatus(ps)}
-                        className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-70 disabled:cursor-not-allowed ${
+                        onClick={() => {
+                          setPaymentStatus(ps);
+                          updateRoomPaymentStatus(room.id, ps);
+                        }}
+                        className={`min-h-[42px] px-2.5 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-70 disabled:cursor-not-allowed ${
                           selected ? meta.activeClass : meta.btnClass
                         }`}
                       >
                         <span
-                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                          className={`w-2 h-2 rounded-full shrink-0 ${
                             selected ? 'bg-white' : meta.dotClass
                           }`}
                         />
-                        <span>{meta.label}</span>
+                        <span className="truncate">{meta.label}</span>
                       </button>
                     );
                   })}
                 </div>
               </div>
 
+              {/* Quick Embedded Monthly Meter & Invoice Panel */}
+              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowBillingPanel((v) => !v)}
+                  className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-100/70 transition-colors"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Calculator className="w-4 h-4 text-[#0D9488] shrink-0" />
+                    <span className="text-xs sm:text-sm font-bold text-slate-900">
+                      Chốt điện nước & Tính tiền tháng
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-xs sm:text-sm font-bold text-[#0D9488] tabular-nums">
+                      {formatVND(billingCalc.total)}
+                    </span>
+                    {showBillingPanel ? (
+                      <ChevronUp className="w-4 h-4 text-slate-500" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-500" />
+                    )}
+                  </div>
+                </button>
+
+                {showBillingPanel && (
+                  <div className="p-3.5 pt-2 border-t border-[#E2E8F0] bg-white space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                      {/* Điện */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-semibold text-slate-700">
+                            Chỉ số điện (kWh)
+                          </span>
+                          <span className="text-[11px] text-slate-500 tabular-nums">
+                            {formatVND(building.defaultElecPrice)}/kWh
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">
+                              Số cũ
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              disabled={!canCalcBilling}
+                              value={elecOld}
+                              onChange={(e) => setElecOld(e.target.value)}
+                              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-500 mb-0.5">
+                              Số mới
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              disabled={!canCalcBilling}
+                              value={elecNew}
+                              onChange={(e) => setElecNew(e.target.value)}
+                              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                            />
+                          </div>
+                        </div>
+                        <p className="text-xs text-slate-600 tabular-nums">
+                          {billingCalc.elecUsed} kWh ={' '}
+                          <span className="font-semibold text-slate-900">
+                            {formatVND(billingCalc.elecCost)}
+                          </span>
+                        </p>
+                      </div>
+
+                      {/* Nước */}
+                      {building.waterMode === 'per_person' ? (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-slate-700">
+                              Bao nước theo người
+                            </span>
+                            <span className="text-[11px] text-[#0D9488] font-medium tabular-nums">
+                              {formatVND(building.waterPerPersonPrice)}/người
+                            </span>
+                          </div>
+                          {members.length > 0 ? (
+                            <div className="min-h-[38px] px-3 py-1.5 rounded-lg border border-teal-200 bg-teal-50/70 text-xs font-semibold text-slate-900 flex items-center justify-between tabular-nums">
+                              <span>{syncedCounts.occupants} người (theo Thành viên)</span>
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab('members')}
+                                className="text-[#0D9488] underline ml-2"
+                              >
+                                Sửa
+                              </button>
+                            </div>
+                          ) : (
+                            <input
+                              type="number"
+                              min={0}
+                              max={20}
+                              disabled={!canCalcBilling}
+                              value={occupants}
+                              onChange={(e) => setOccupants(e.target.value)}
+                              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                            />
+                          )}
+                          <p className="text-xs text-slate-600 tabular-nums">
+                            {billingCalc.occupants} người ={' '}
+                            <span className="font-semibold text-slate-900">
+                              {formatVND(billingCalc.waterCost)}
+                            </span>
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-slate-700">
+                              Chỉ số nước (m³)
+                            </span>
+                            <span className="text-[11px] text-slate-500 tabular-nums">
+                              {formatVND(building.defaultWaterPrice)}/m³
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-0.5">
+                                Số cũ
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                disabled={!canCalcBilling}
+                                value={waterOld}
+                                onChange={(e) => setWaterOld(e.target.value)}
+                                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] text-slate-500 mb-0.5">
+                                Số mới
+                              </label>
+                              <input
+                                type="number"
+                                min={0}
+                                disabled={!canCalcBilling}
+                                value={waterNew}
+                                onChange={(e) => setWaterNew(e.target.value)}
+                                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                              />
+                            </div>
+                          </div>
+                          <p className="text-xs text-slate-600 tabular-nums">
+                            {billingCalc.waterUsed} m³ ={' '}
+                            <span className="font-semibold text-slate-900">
+                              {formatVND(billingCalc.waterCost)}
+                            </span>
+                          </p>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Phí sinh hoạt (rác, wifi)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={10000}
+                          disabled={!canCalcBilling}
+                          value={serviceFee}
+                          onChange={(e) => setServiceFee(e.target.value)}
+                          className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="block text-[11px] font-semibold text-slate-700">
+                            Phí gửi xe ({syncedCounts.vehicles} xe)
+                          </label>
+                          {canCalcBilling && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setParkingFee(
+                                  String(syncedCounts.vehicles * building.defaultParkingFee)
+                                )
+                              }
+                              className="text-[11px] font-semibold text-[#0D9488] hover:underline"
+                            >
+                              Tính theo {syncedCounts.vehicles} xe
+                            </button>
+                          )}
+                        </div>
+                        <input
+                          type="number"
+                          min={0}
+                          step={10000}
+                          disabled={!canCalcBilling}
+                          value={parkingFee}
+                          onChange={(e) => setParkingFee(e.target.value)}
+                          className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs text-slate-500 block">Tổng cần thu tháng này</span>
+                        <span className="text-lg font-bold text-[#0D9488] tabular-nums">
+                          {formatVND(billingCalc.total)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleCopyBill}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
+                        >
+                          {copiedBill ? (
+                            <Check className="w-3.5 h-3.5 text-[#0D9488]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedBill ? 'Đã copy' : 'Copy Zalo'}</span>
+                        </button>
+                        {canCalcBilling && (
+                          <button
+                            type="button"
+                            onClick={() => handleSaveMeters(paymentStatus)}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+                          >
+                            Lưu chỉ số
+                          </button>
+                        )}
+                        {canUpdatePayment && canCalcBilling && (
+                          <button
+                            type="button"
+                            onClick={() => handleSaveMeters('paid')}
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                          >
+                            Thu tiền & Lưu
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Room & Contract Fields */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -603,6 +990,36 @@ export function RoomActionModal({
                     disabled={!canEditRoom}
                     value={rentPrice}
                     onChange={(e) => setRentPrice(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Ngày thu tiền định kỳ hàng tháng (1–31)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    disabled={!canEditRoom}
+                    value={billingDay}
+                    onChange={(e) => setBillingDay(e.target.value)}
+                    placeholder="VD: 5, 10, 15"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tiền cọc hiện tại (VNĐ)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={100000}
+                    disabled={!canEditRoom}
+                    value={depositAmount}
+                    onChange={(e) => setDepositAmount(e.target.value)}
+                    placeholder="VD: 4500000"
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
@@ -736,19 +1153,47 @@ export function RoomActionModal({
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Hết hạn tạm trú
-                  </label>
-                  <input
-                    type="date"
-                    disabled={!canEditRoom}
-                    value={residenceExpiry}
-                    onChange={(e) => {
-                      setResidenceExpiry(e.target.value);
-                      setQuickResExpiry(e.target.value);
-                    }}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
-                  />
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Hết hạn tạm trú
+                    </label>
+                    {resWarning && (
+                      <span
+                        className={`text-[11px] font-semibold ${
+                          resWarning.isExpired ? 'text-rose-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {resWarning.shortLabel}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      disabled={!canEditResExpiry}
+                      value={residenceExpiry}
+                      onChange={(e) => setResidenceExpiry(e.target.value)}
+                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    />
+                    {canEditResExpiry && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleExtendResMonths(6)}
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+                        >
+                          +6T
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateRoomResidenceExpiry(room.id, residenceExpiry)}
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl bg-teal-50 border border-teal-200 hover:bg-teal-100 text-[#0F766E] text-xs font-semibold shrink-0"
+                        >
+                          Lưu TT
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -781,44 +1226,127 @@ export function RoomActionModal({
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
-                {canDeleteRoom ? (
-                  !confirmDelete ? (
+              {/* Inline Checkout / End Contract Panel */}
+              {canCheckout && showCheckoutPanel && (
+                <div className="p-4 rounded-xl border-2 border-amber-300 bg-amber-50/70 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-sm font-bold text-slate-900 inline-flex items-center gap-1.5">
+                      <LogOut className="w-4 h-4 text-amber-700" />
+                      <span>Trả phòng & Lưu lịch sử khách thuê ({room.tenantName || room.code})</span>
+                    </h4>
                     <button
                       type="button"
-                      onClick={() => setConfirmDelete(true)}
-                      className="min-h-[44px] px-4 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                      onClick={() => setShowCheckoutPanel(false)}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-800"
                     >
-                      <Trash2 className="w-4 h-4" />
-                      <span>Xóa phòng</span>
+                      Đóng
                     </button>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold text-rose-700">
-                        Xóa phòng {room.code}?
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await deleteRoom(room.id);
-                          onClose();
-                        }}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-                      >
-                        Đồng ý xóa
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(false)}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] text-xs font-medium text-slate-700"
-                      >
-                        Hủy
-                      </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Ngày trả phòng thực tế
+                      </label>
+                      <input
+                        type="date"
+                        value={checkoutDate}
+                        onChange={(e) => setCheckoutDate(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      />
                     </div>
-                  )
-                ) : (
-                  <span />
-                )}
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Tiền cọc quyết toán / hoàn trả (VNĐ)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={100000}
+                        value={checkoutDeposit}
+                        onChange={(e) => setCheckoutDeposit(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Ghi chú bàn giao phòng & thiết bị
+                      </label>
+                      <input
+                        type="text"
+                        value={checkoutNote}
+                        onChange={(e) => setCheckoutNote(e.target.value)}
+                        placeholder="VD: Đã kiểm tra phòng sạch sẽ, trả đủ chìa khóa, hoàn cọc 100%..."
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowCheckoutPanel(false)}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-slate-700"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmCheckout}
+                      className="min-h-[38px] px-4 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold"
+                    >
+                      Xác nhận trả phòng & Chuyển sang Trống
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {canCheckout && !showCheckoutPanel && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCheckoutPanel(true)}
+                      className="min-h-[44px] px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>Trả phòng / Kết thúc HĐ</span>
+                    </button>
+                  )}
+
+                  {canDeleteRoom &&
+                    (!confirmDelete ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(true)}
+                        className="min-h-[44px] px-3.5 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                        <span>Xóa phòng</span>
+                      </button>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-rose-700">
+                          Xóa phòng {room.code}?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteRoom(room.id);
+                            onClose();
+                          }}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                        >
+                          Đồng ý xóa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(false)}
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] text-xs font-medium text-slate-700"
+                        >
+                          Hủy
+                        </button>
+                      </div>
+                    ))}
+                </div>
 
                 <div className="flex justify-end gap-2.5">
                   <button
@@ -849,11 +1377,13 @@ export function RoomActionModal({
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm font-semibold text-slate-800 tabular-nums">
                   <span className="inline-flex items-center gap-1.5">
                     <Users className="w-4 h-4 text-[#0D9488]" />
-                    Tổng số người: <span className="text-[#0D9488]">{syncedCounts.occupants} người</span>
+                    Tổng số người:{' '}
+                    <span className="text-[#0D9488]">{syncedCounts.occupants} người</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
                     <Bike className="w-4 h-4 text-[#0D9488]" />
-                    Tổng số xe: <span className="text-[#0D9488]">{syncedCounts.vehicles} xe</span>
+                    Tổng số xe:{' '}
+                    <span className="text-[#0D9488]">{syncedCounts.vehicles} xe</span>
                   </span>
                 </div>
                 <div className="text-xs text-slate-600 tabular-nums">
@@ -1094,499 +1624,318 @@ export function RoomActionModal({
             </div>
           )}
 
-          {/* TAB 3: TÍNH TIỀN THÁNG */}
-          {activeTab === 'billing' && (
-            <div className="space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {/* Điện */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-700">Chỉ số điện (kWh)</span>
-                    <span className="text-xs text-slate-500 tabular-nums">
-                      Đơn giá: {formatVND(building.defaultElecPrice)}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">Số cũ</label>
-                      <input
-                        type="number"
-                        min={0}
-                        disabled={!canCalcBilling}
-                        value={elecOld}
-                        onChange={(e) => setElecOld(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">Số mới</label>
-                      <input
-                        type="number"
-                        min={0}
-                        disabled={!canCalcBilling}
-                        value={elecNew}
-                        onChange={(e) => setElecNew(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
-                      />
-                    </div>
-                  </div>
-                  <p className="text-xs text-slate-600 tabular-nums">
-                    Tiêu thụ: <span className="font-semibold">{billingCalc.elecUsed} kWh</span> ={' '}
-                    <span className="font-semibold text-slate-900">{formatVND(billingCalc.elecCost)}</span>
-                  </p>
-                </div>
+          {/* TAB 3: LỊCH SỬ PHÒNG (HÓA ĐƠN, KHÁCH THUÊ, BẢO TRÌ) */}
+          {activeTab === 'history' && (
+            <div className="space-y-4">
+              {/* Filter & Add Maintenance Toolbar */}
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 pb-3 border-b border-slate-100">
+                <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto pb-0.5">
+                  <select
+                    aria-label="Lọc theo năm"
+                    value={historyYearFilter}
+                    onChange={(e) => setHistoryYearFilter(e.target.value)}
+                    className="min-h-[36px] px-2.5 py-1 rounded-full border border-[#E2E8F0] bg-white text-xs font-semibold text-slate-700 shrink-0 focus:outline-none focus:border-[#0D9488]"
+                  >
+                    <option value="all">Tất cả năm</option>
+                    {availableHistoryYears.map((yr) => (
+                      <option key={yr} value={yr}>
+                        Năm {yr}
+                      </option>
+                    ))}
+                  </select>
 
-                {/* Nước */}
-                {building.waterMode === 'per_person' ? (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-700">
-                        Bao nước theo đầu người
-                      </span>
-                      <span className="text-xs text-[#0D9488] font-medium tabular-nums">
-                        {formatVND(building.waterPerPersonPrice)}/người/tháng
-                      </span>
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-500 mb-1">
-                        Số người đang ở thực tế (không cần chốt đồng hồ nước)
-                      </label>
-                      {members.length > 0 ? (
-                        <div className="min-h-[42px] px-3 py-2 rounded-xl border border-teal-200 bg-teal-50/70 text-sm font-semibold text-slate-900 flex items-center justify-between tabular-nums">
-                          <span>{syncedCounts.occupants} người (từ danh sách thành viên)</span>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab('members')}
-                            className="text-xs text-[#0D9488] underline shrink-0 ml-2"
-                          >
-                            {canEditMembers ? 'Sửa' : 'Xem'}
-                          </button>
-                        </div>
-                      ) : status === 'vacant' || status === 'maintenance' ? (
-                        <div className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-slate-50 text-sm font-medium text-slate-600 flex items-center justify-between tabular-nums">
-                          <span>0 người (Phòng chưa có khách)</span>
-                          {canEditMembers && (
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('members')}
-                              className="text-xs font-semibold text-[#0D9488] underline shrink-0 ml-2"
-                            >
-                              Thêm người
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <input
-                          type="number"
-                          min={1}
-                          max={20}
-                          disabled={!canCalcBilling}
-                          value={occupants}
-                          onChange={(e) => setOccupants(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
-                        />
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-600 tabular-nums">
-                      Tiền nước:{' '}
-                      <span className="font-semibold">
-                        {billingCalc.occupants} người × {formatVND(building.waterPerPersonPrice)}
-                      </span>{' '}
-                      ={' '}
-                      <span className="font-semibold text-slate-900">
-                        {formatVND(billingCalc.waterCost)}
-                      </span>
-                    </p>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-700">Chỉ số nước (m³)</span>
-                      <span className="text-xs text-slate-500 tabular-nums">
-                        Đơn giá: {formatVND(building.defaultWaterPrice)}/m³
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="block text-[11px] text-slate-500 mb-1">Số cũ</label>
-                        <input
-                          type="number"
-                          min={0}
-                          disabled={!canCalcBilling}
-                          value={waterOld}
-                          onChange={(e) => setWaterOld(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-slate-500 mb-1">Số mới</label>
-                        <input
-                          type="number"
-                          min={0}
-                          disabled={!canCalcBilling}
-                          value={waterNew}
-                          onChange={(e) => setWaterNew(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
-                        />
-                      </div>
-                    </div>
-                    <p className="text-xs text-slate-600 tabular-nums">
-                      Tiền nước:{' '}
-                      <span className="font-semibold">
-                        {billingCalc.waterUsed} m³ × {formatVND(building.defaultWaterPrice)}
-                      </span>{' '}
-                      ={' '}
-                      <span className="font-semibold text-slate-900">
-                        {formatVND(billingCalc.waterCost)}
-                      </span>
-                    </p>
-                  </div>
-                )}
-
-                {/* Phí sinh hoạt & gửi xe */}
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Phí sinh hoạt (rác, wifi, vệ sinh)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={10000}
-                    disabled={!canCalcBilling}
-                    value={serviceFee}
-                    onChange={(e) => setServiceFee(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
-                  />
-                </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Phí gửi xe ({syncedCounts.vehicles} xe)
-                    </label>
-                    {canCalcBilling && (
+                  {(
+                    [
+                      { id: 'all', label: 'Tất cả' },
+                      { id: 'invoice', label: 'Hóa đơn' },
+                      { id: 'tenant', label: 'Khách thuê' },
+                      { id: 'maintenance', label: 'Bảo trì' },
+                    ] as const
+                  ).map((item) => {
+                    const active = historyTypeFilter === item.id;
+                    return (
                       <button
+                        key={item.id}
                         type="button"
-                        onClick={() =>
-                          setParkingFee(String(syncedCounts.vehicles * building.defaultParkingFee))
-                        }
-                        className="text-[11px] font-semibold text-[#0D9488] hover:underline tabular-nums"
+                        onClick={() => setHistoryTypeFilter(item.id)}
+                        className={`min-h-[36px] px-3 py-1 rounded-full border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                          active
+                            ? 'bg-[#0D9488] border-[#0D9488] text-white'
+                            : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                        }`}
                       >
-                        Tính theo {syncedCounts.vehicles} xe
+                        {item.label}
                       </button>
-                    )}
-                  </div>
-                  <input
-                    type="number"
-                    min={0}
-                    step={10000}
-                    disabled={!canCalcBilling}
-                    value={parkingFee}
-                    onChange={(e) => setParkingFee(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
-                  />
+                    );
+                  })}
                 </div>
-              </div>
 
-              {/* Total Receipt Summary */}
-              <div className="pt-4 border-t border-slate-100 space-y-2">
-                <div className="flex items-center justify-between text-sm text-slate-600">
-                  <span>Tiền thuê phòng</span>
-                  <span className="tabular-nums font-medium">
-                    {formatVND(Number(rentPrice) || room.rentPrice)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-sm text-slate-600">
-                  <span>Tiền điện ({billingCalc.elecUsed} kWh)</span>
-                  <span className="tabular-nums font-medium">{formatVND(billingCalc.elecCost)}</span>
-                </div>
-                <div className="flex items-center justify-between text-sm text-slate-600">
-                  <span>
-                    {billingCalc.waterMode === 'per_person'
-                      ? `Tiền nước (${billingCalc.occupants} người × ${formatVND(building.waterPerPersonPrice)})`
-                      : `Tiền nước (${billingCalc.waterUsed} m³ × ${formatVND(building.defaultWaterPrice)})`}
-                  </span>
-                  <span className="tabular-nums font-medium">{formatVND(billingCalc.waterCost)}</span>
-                </div>
-                <div className="flex items-center justify-between text-sm text-slate-600">
-                  <span>Phí sinh hoạt + Gửi xe ({syncedCounts.vehicles} xe)</span>
-                  <span className="tabular-nums font-medium">
-                    {formatVND((Number(serviceFee) || 0) + (Number(parkingFee) || 0))}
-                  </span>
-                </div>
-                <div className="pt-3 border-t border-slate-200 flex items-center justify-between">
-                  <span className="text-base font-bold text-slate-900">Tổng cộng cần thu</span>
-                  <span className="text-xl font-bold text-[#0D9488] tabular-nums">
-                    {formatVND(billingCalc.total)}
-                  </span>
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div className="space-y-2.5 pt-2">
-                <div className={`grid grid-cols-1 ${canCalcBilling ? 'sm:grid-cols-2' : ''} gap-2.5`}>
+                {canEditRoom && (
                   <button
                     type="button"
-                    onClick={handleCopyBill}
-                    className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                    onClick={() => setShowAddMaintenance((v) => !v)}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors"
                   >
-                    {copiedBill ? <Check className="w-4 h-4 text-[#0D9488]" /> : <Copy className="w-4 h-4" />}
-                    <span>{copiedBill ? 'Đã sao chép' : 'Copy phiếu báo'}</span>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Ghi nhận bảo trì / sự cố</span>
                   </button>
-                  {canCalcBilling && (
-                    <button
-                      type="button"
-                      onClick={() => handleSaveMeters(paymentStatus)}
-                      className="min-h-[44px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] bg-slate-50 hover:bg-slate-100 text-slate-800 text-sm font-semibold transition-colors"
-                    >
-                      Lưu chỉ số điện nước
-                    </button>
-                  )}
-                </div>
-
-                {canUpdatePayment && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        canCalcBilling
-                          ? handleSaveMeters('upcoming')
-                          : (setPaymentStatus('upcoming'), updateRoomPaymentStatus(room.id, 'upcoming'))
-                      }
-                      className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors ${
-                        paymentStatus === 'upcoming'
-                          ? ROOM_PAYMENT_META.upcoming.activeClass
-                          : ROOM_PAYMENT_META.upcoming.btnClass
-                      }`}
-                    >
-                      Sắp tới kỳ thu
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        canCalcBilling
-                          ? handleSaveMeters('paid')
-                          : (setPaymentStatus('paid'), updateRoomPaymentStatus(room.id, 'paid'))
-                      }
-                      className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors ${
-                        paymentStatus === 'paid'
-                          ? ROOM_PAYMENT_META.paid.activeClass
-                          : ROOM_PAYMENT_META.paid.btnClass
-                      }`}
-                    >
-                      Đã thu tiền
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        canCalcBilling
-                          ? handleSaveMeters('debt')
-                          : (setPaymentStatus('debt'), updateRoomPaymentStatus(room.id, 'debt'))
-                      }
-                      className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition-colors ${
-                        paymentStatus === 'debt'
-                          ? ROOM_PAYMENT_META.debt.activeClass
-                          : ROOM_PAYMENT_META.debt.btnClass
-                      }`}
-                    >
-                      Nợ / Chưa thu
-                    </button>
-                  </div>
                 )}
               </div>
-            </div>
-          )}
 
-          {/* TAB 4: TRẠNG THÁI & TẠM TRÚ */}
-          {activeTab === 'status' && (
-            <div className="space-y-6">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900 mb-3">
-                  Đổi nhanh trạng thái phòng
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {(Object.keys(ROOM_STATUS_META) as RoomStatus[]).map((st) => {
-                    const meta = ROOM_STATUS_META[st];
-                    const selected = room.status === st;
-                    return (
-                      <button
-                        key={st}
-                        type="button"
-                        disabled={!canEditRoom}
-                        onClick={() => {
-                          setStatus(st);
-                          updateRoomStatus(room.id, st);
-                        }}
-                        className={`min-h-[54px] px-4 py-3 rounded-xl border text-left flex items-center justify-between gap-3 transition-colors disabled:opacity-75 disabled:cursor-not-allowed ${
-                          selected
-                            ? `${meta.cardBg} ${meta.cardBorder} ring-2 ring-[#0D9488]/30`
-                            : 'bg-white border-[#E2E8F0] hover:bg-slate-50'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <span className={`w-3 h-3 rounded-full shrink-0 ${meta.indicatorColor}`} />
-                          <span className="text-sm font-semibold text-slate-900">
-                            {meta.label}
-                          </span>
-                        </div>
-                        {selected && <Check className="w-4 h-4 text-[#0D9488]" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 1-tap Payment Status */}
-              <div className="pt-4 border-t border-slate-100 space-y-2.5">
-                <h3 className="text-sm font-semibold text-slate-900">
-                  Trạng thái thanh toán tháng này
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  {(['upcoming', 'paid', 'debt'] as RoomPaymentStatus[]).map((ps) => {
-                    const meta = ROOM_PAYMENT_META[ps];
-                    const selected = getRoomPaymentStatus(room) === ps;
-                    return (
-                      <button
-                        key={ps}
-                        type="button"
-                        disabled={!canUpdatePayment}
-                        onClick={() => {
-                          setPaymentStatus(ps);
-                          updateRoomPaymentStatus(room.id, ps);
-                        }}
-                        className={`min-h-[44px] px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-70 disabled:cursor-not-allowed ${
-                          selected ? meta.activeClass : meta.btnClass
-                        }`}
-                      >
-                        <span
-                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                            selected ? 'bg-white' : meta.dotClass
-                          }`}
-                        />
-                        <span>{meta.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="pt-4 border-t border-slate-100 space-y-4">
-                <div className="space-y-2 text-sm">
-                  <h3 className="font-semibold text-slate-900">Thông tin khách & Hạn tạm trú</h3>
-                  <p className="text-slate-600">
-                    Khách đại diện:{' '}
-                    <span className="font-medium text-slate-900">
-                      {room.tenantName || 'Chưa có khách'}
-                    </span>
+              {/* Inline Add Maintenance Form */}
+              {showAddMaintenance && canEditRoom && (
+                <form
+                  onSubmit={handleAddMaintenanceSubmit}
+                  className="p-4 rounded-xl border border-teal-200 bg-teal-50/40 space-y-3"
+                >
+                  <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                    <Wrench className="w-4 h-4 text-[#0D9488]" />
+                    <span>Thêm nhật ký bảo trì / thay thế thiết bị phòng {room.code}</span>
                   </p>
-                  <p className="text-slate-600">
-                    Số điện thoại:{' '}
-                    <span className="font-medium text-slate-900 tabular-nums">
-                      {room.tenantPhone || '—'}
-                    </span>
-                  </p>
-                  <p className="text-slate-600">
-                    Thời hạn hợp đồng:{' '}
-                    <span className="font-medium text-slate-900 tabular-nums">
-                      {room.contractStart || '—'} → {room.contractEnd || '—'}
-                    </span>
-                  </p>
-                </div>
-
-                {/* Temporary Residence Expiry Update / Renewal */}
-                <div className="pt-3 border-t border-slate-100 space-y-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <label className="text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5">
-                      <CalendarClock className="w-4 h-4 text-[#0D9488]" />
-                      <span>Ngày hết hạn tạm trú</span>
-                    </label>
-                    {resWarning && (
-                      <span
-                        className={`text-xs font-semibold ${
-                          resWarning.isExpired ? 'text-rose-700' : 'text-amber-700'
-                        }`}
-                      >
-                        {resWarning.label}
-                      </span>
-                    )}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Ngày thực hiện
+                      </label>
+                      <input
+                        type="date"
+                        value={maintDate}
+                        onChange={(e) => setMaintDate(e.target.value)}
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Chi phí (VNĐ)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10000}
+                        value={maintCost}
+                        onChange={(e) => setMaintCost(e.target.value)}
+                        placeholder="VD: 350000"
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Người xử lý
+                      </label>
+                      <input
+                        type="text"
+                        value={maintHandler}
+                        onChange={(e) => setMaintHandler(e.target.value)}
+                        placeholder="VD: Anh Tuấn (Kỹ thuật)"
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        Nội dung sửa chữa / thay thế *
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        value={maintContent}
+                        onChange={(e) => setMaintContent(e.target.value)}
+                        placeholder="VD: Thay vòi sen inox, vệ sinh máy lạnh..."
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
                   </div>
-
-                  <div className="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="date"
-                      disabled={!canEditResExpiry}
-                      value={quickResExpiry}
-                      onChange={(e) => {
-                        setQuickResExpiry(e.target.value);
-                        setResidenceExpiry(e.target.value);
-                      }}
-                      className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
-                    />
-                    {canEditResExpiry && (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleExtendResMonths(6)}
-                          className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
-                        >
-                          +6 tháng
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleExtendResMonths(12)}
-                          className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
-                        >
-                          +12 tháng
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updateRoomResidenceExpiry(room.id, quickResExpiry)}
-                          className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold whitespace-nowrap"
-                        >
-                          Lưu hạn
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {canDeleteRoom && (
-                <div className="pt-4 border-t border-slate-100">
-                  {!confirmDelete ? (
+                  <div className="flex justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => setConfirmDelete(true)}
-                      className="min-h-[44px] px-4 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                      onClick={() => setShowAddMaintenance(false)}
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-slate-700"
                     >
-                      <Trash2 className="w-4 h-4" />
-                      <span>Xóa phòng này</span>
+                      Hủy
                     </button>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-3">
-                      <span className="text-sm font-medium text-rose-700">
-                        Xác nhận xóa phòng {room.code}?
-                      </span>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await deleteRoom(room.id);
-                          onClose();
-                        }}
-                        className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
+                    <button
+                      type="submit"
+                      className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-bold"
+                    >
+                      Lưu lịch sử bảo trì
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* History Timeline List */}
+              {filteredHistories.length === 0 ? (
+                <div className="p-8 rounded-xl border border-dashed border-slate-300 text-center space-y-1.5">
+                  <History className="w-8 h-8 text-slate-300 mx-auto" />
+                  <p className="text-sm font-semibold text-slate-700">
+                    Chưa có dữ liệu lịch sử phù hợp cho phòng {room.code}
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    Khi chốt điện nước, thu tiền, trả phòng hoặc thêm bảo trì, hệ thống sẽ tự động lưu mốc lịch sử tại đây.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredHistories.map((entry) => {
+                    if (entry.type === 'invoice') {
+                      const invPaymentStatus = entry.paymentStatus || 'upcoming';
+                      const invPaid = invPaymentStatus === 'paid';
+                      const invDebt = invPaymentStatus === 'debt';
+                      return (
+                        <div
+                          key={entry.id}
+                          className="p-3.5 rounded-xl border border-[#E2E8F0] bg-white space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2">
+                              <span className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center shrink-0">
+                                <Receipt className="w-3.5 h-3.5" />
+                              </span>
+                              <div>
+                                <p className="text-xs sm:text-sm font-bold text-slate-900">
+                                  Hóa đơn kỳ {entry.monthKey || entry.occurredAt.slice(0, 7)}
+                                </p>
+                                <p className="text-[11px] text-slate-500 tabular-nums">
+                                  Ghi nhận: {entry.occurredAt}
+                                  {entry.paidAt ? ` · Ngày thu: ${entry.paidAt}` : ''}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-bold text-[#0D9488] tabular-nums">
+                                {formatVND(entry.totalAmount || 0)}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                                  invPaid
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    : invDebt
+                                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                                }`}
+                              >
+                                {invPaid ? 'Đã thu' : invDebt ? 'Còn nợ' : 'Chưa thu'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs text-slate-600 bg-slate-50 rounded-lg px-3 py-2 tabular-nums">
+                            <span>
+                              Điện: {entry.elecOld ?? 0} → {entry.elecNew ?? 0} (
+                              <strong>{entry.elecUsed ?? 0} kWh</strong>)
+                            </span>
+                            <span>
+                              {entry.waterMode === 'per_person'
+                                ? `Nước: theo ${entry.occupants ?? 0} người`
+                                : `Nước: ${entry.waterOld ?? 0} → ${entry.waterNew ?? 0} (${entry.waterUsed ?? 0} m³)`}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    if (entry.type === 'tenant') {
+                      return (
+                        <div
+                          key={entry.id}
+                          className="p-3.5 rounded-xl border border-[#E2E8F0] bg-white space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2">
+                              <span className="w-7 h-7 rounded-lg bg-sky-50 border border-sky-200 text-sky-700 flex items-center justify-center shrink-0">
+                                <Users className="w-3.5 h-3.5" />
+                              </span>
+                              <div>
+                                <p className="text-xs sm:text-sm font-bold text-slate-900">
+                                  Khách thuê trước: {entry.tenantName || 'Khách thuê'}
+                                </p>
+                                <p className="text-[11px] text-slate-500 tabular-nums">
+                                  {entry.tenantPhone || 'Không có SĐT'} ·{' '}
+                                  {entry.memberCount || 1} người ở
+                                </p>
+                              </div>
+                            </div>
+
+                            <span className="px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-bold tabular-nums">
+                              Trả phòng: {entry.moveOutDate || entry.occurredAt}
+                            </span>
+                          </div>
+
+                          <div className="text-xs text-slate-600 bg-slate-50 rounded-lg px-3 py-2 space-y-1 tabular-nums">
+                            <div className="flex flex-wrap gap-x-4 gap-y-1">
+                              <span>
+                                Hợp đồng: {entry.contractStart || '—'} →{' '}
+                                {entry.moveOutDate || entry.contractEnd || '—'}
+                              </span>
+                              <span>
+                                Tiền cọc: <strong>{formatVND(entry.depositAmount || 0)}</strong>
+                              </span>
+                            </div>
+                            {entry.handoverNote && (
+                              <p className="text-slate-700">Bàn giao: {entry.handoverNote}</p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    // maintenance
+                    return (
+                      <div
+                        key={entry.id}
+                        className="p-3.5 rounded-xl border border-[#E2E8F0] bg-white space-y-2"
                       >
-                        Đồng ý xóa
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(false)}
-                        className="min-h-[40px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-xs font-medium text-slate-700"
-                      >
-                        Hủy
-                      </button>
-                    </div>
-                  )}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="w-7 h-7 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                              <Wrench className="w-3.5 h-3.5" />
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-xs sm:text-sm font-bold text-slate-900">
+                                Bảo trì / Sửa chữa
+                              </p>
+                              <p className="text-[11px] text-slate-500 tabular-nums">
+                                Ngày: {entry.occurredAt}
+                                {entry.handler ? ` · Xử lý: ${entry.handler}` : ''}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-sm font-bold text-amber-700 tabular-nums">
+                              {formatVND(entry.cost || 0)}
+                            </span>
+                            {canEditRoom && (
+                              <button
+                                type="button"
+                                onClick={() => deleteRoomHistory(entry.id)}
+                                title="Xóa ghi nhận bảo trì"
+                                aria-label="Xóa ghi nhận bảo trì"
+                                className="min-h-[30px] min-w-[30px] rounded-lg border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-400 flex items-center justify-center transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-xs text-slate-700 bg-slate-50 rounded-lg px-3 py-2">
+                          {entry.content}
+                        </p>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
+
+              <div className="pt-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-medium text-slate-700"
+                >
+                  Đóng
+                </button>
+              </div>
             </div>
           )}
         </div>

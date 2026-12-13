@@ -28,13 +28,16 @@ import {
   LIMITS,
   ResidenceRecord,
   Room,
+  RoomHistoryRecord,
   RoomInvoice,
   RoomMember,
   RoomPaymentStatus,
   StaffAccount,
   calculateRoomMonthlyTotal,
   countRoomVehicles,
+  createSafeId,
   normalizeAccountPermissions,
+  normalizeBillingDay,
 } from '../types';
 import {
   FIRESTORE_COLLECTIONS,
@@ -63,6 +66,7 @@ interface WorkspaceData {
   residences: ResidenceRecord[];
   assets: AssetItem[];
   accounts: StaffAccount[];
+  roomHistories: RoomHistoryRecord[];
 }
 
 interface StoreContextValue extends WorkspaceData {
@@ -119,6 +123,26 @@ interface StoreContextValue extends WorkspaceData {
     }
   ) => Promise<void>;
   deleteRoom: (roomId: string) => Promise<void>;
+  batchUpdateRoomBilling: (
+    updates: BatchRoomBillingUpdate[],
+    monthKey?: string,
+    toastLabel?: string
+  ) => Promise<void>;
+  checkoutRoom: (
+    roomId: string,
+    options?: {
+      moveOutDate?: string;
+      depositAmount?: number;
+      handoverNote?: string;
+    }
+  ) => Promise<void>;
+  addRoomHistory: (
+    entry: Omit<RoomHistoryRecord, 'id' | 'ownerId' | 'createdAt'> & {
+      id?: string;
+      createdAt?: string;
+    }
+  ) => Promise<void>;
+  deleteRoomHistory: (historyId: string) => Promise<void>;
 
   addExpense: (expense: Expense) => Promise<void>;
   deleteExpense: (expenseId: string) => Promise<void>;
@@ -133,6 +157,13 @@ interface StoreContextValue extends WorkspaceData {
     note: string
   ) => Promise<void>;
   deleteAsset: (assetId: string) => Promise<void>;
+}
+
+export interface BatchRoomBillingUpdate {
+  roomId: string;
+  elecNew: number;
+  waterNew?: number;
+  paymentStatus?: RoomPaymentStatus;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -266,6 +297,11 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
         ? r.residenceExpiry
         : fallback?.residenceExpiry ?? '',
     paymentStatus,
+    billingDay: normalizeBillingDay(r.billingDay ?? fallback?.billingDay ?? 5),
+    depositAmount:
+      r.depositAmount !== undefined
+        ? Math.max(0, Number(r.depositAmount) || 0)
+        : fallback?.depositAmount ?? 0,
     members,
     isPaidThisMonth: paymentStatus === 'paid',
   };
@@ -318,8 +354,15 @@ function buildCurrentMonthKey(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 }
 
-function buildInvoiceForRoom(room: Room, building?: Building): RoomInvoice {
-  const monthKey = buildCurrentMonthKey();
+function buildInvoiceForRoom(
+  room: Room,
+  building?: Building,
+  customMonthKey?: string
+): RoomInvoice {
+  const monthKey =
+    customMonthKey && /^\d{4}-\d{2}$/.test(customMonthKey)
+      ? customMonthKey
+      : buildCurrentMonthKey();
   const calc = calculateRoomMonthlyTotal(room, building);
   const nowIso = new Date().toISOString();
   const isPaid = room.paymentStatus === 'paid' || room.isPaidThisMonth;
@@ -393,6 +436,9 @@ function loadLocalWorkspace(): WorkspaceData {
           accounts: rawAccounts.map((a) =>
             normalizeAccountRecord(a, sampleAccountsById.get(a.id))
           ),
+          roomHistories: Array.isArray(parsed.roomHistories)
+            ? parsed.roomHistories
+            : sampleSeed.roomHistories,
         };
       }
     }
@@ -515,6 +561,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       residents: [],
       assets: [],
       users: [],
+      room_histories: [],
     };
 
     const allKeys: CloudColKey[] = [
@@ -525,6 +572,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       'residents',
       'assets',
       'users',
+      'room_histories',
     ];
 
     const applyCloudSnapshot = () => {
@@ -563,6 +611,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const invoices = cloudCache.invoices as unknown as RoomInvoice[];
       const residences = cloudCache.residents as unknown as ResidenceRecord[];
       const assets = cloudCache.assets as unknown as AssetItem[];
+      const roomHistories = cloudCache.room_histories as unknown as RoomHistoryRecord[];
 
       const accounts =
         cloudCache.users.length > 0
@@ -584,6 +633,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         residences,
         assets,
         accounts,
+        roomHistories,
       });
     };
 
@@ -649,6 +699,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     );
     snapshot.accounts.forEach((acc) =>
       ops.push({ col: FIRESTORE_COLLECTIONS.users, id: acc.id, payload: stripUndefined({ ...acc }) })
+    );
+    snapshot.roomHistories.forEach((h) =>
+      ops.push({
+        col: FIRESTORE_COLLECTIONS.room_histories,
+        id: h.id,
+        payload: stripUndefined({ ...h }),
+      })
     );
 
     for (const op of ops) {
@@ -723,6 +780,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         invoices: data.invoices,
         residences: data.residences,
         assets: data.assets,
+        roomHistories: data.roomHistories,
       };
     }
     const allowedSet = new Set(activeAccount.allowedBuildingIds);
@@ -733,6 +791,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       invoices: data.invoices.filter((inv) => allowedSet.has(inv.buildingId)),
       residences: data.residences.filter((res) => allowedSet.has(res.buildingId)),
       assets: data.assets.filter((a) => allowedSet.has(a.buildingId)),
+      roomHistories: data.roomHistories.filter((h) => allowedSet.has(h.buildingId)),
     };
   }, [data, activeAccount]);
 
@@ -1008,6 +1067,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const assetIdsToDelete = data.assets
         .filter((a) => a.buildingId === buildingId)
         .map((a) => a.id);
+      const historyIdsToDelete = data.roomHistories
+        .filter((h) => h.buildingId === buildingId)
+        .map((h) => h.id);
 
       setData((prev) => ({
         ...prev,
@@ -1017,6 +1079,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         invoices: prev.invoices.filter((inv) => inv.buildingId !== buildingId),
         residences: prev.residences.filter((r) => r.buildingId !== buildingId),
         assets: prev.assets.filter((a) => a.buildingId !== buildingId),
+        roomHistories: prev.roomHistories.filter((h) => h.buildingId !== buildingId),
       }));
 
       beginWrite();
@@ -1028,6 +1091,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ...invoiceIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.invoices, id)),
           ...resIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.residents, id)),
           ...assetIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.assets, id)),
+          ...historyIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.room_histories, id)),
         ];
         const CHUNK_SIZE = 400;
         for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
@@ -1041,7 +1105,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [data.rooms, data.expenses, data.invoices, data.residences, data.assets, beginWrite, endWrite, showToast]
+    [
+      data.rooms,
+      data.expenses,
+      data.invoices,
+      data.residences,
+      data.assets,
+      data.roomHistories,
+      beginWrite,
+      endWrite,
+      showToast,
+    ]
   );
 
   const saveRoom = useCallback(
@@ -1113,6 +1187,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           )
         : 0;
 
+      const previousRoom = !isNew ? data.rooms.find((r) => r.id === room.id) : undefined;
       const clean: Room = stripUndefined({
         ...room,
         ownerId: room.ownerId || DEFAULT_OWNER_ID,
@@ -1122,6 +1197,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         occupants: cleanOccupants,
         vehicleCount: cleanVehicles,
         rentPrice: Math.max(0, Number(room.rentPrice) || 0),
+        billingDay: normalizeBillingDay(room.billingDay ?? previousRoom?.billingDay ?? 5),
+        depositAmount: Math.max(
+          0,
+          Number(room.depositAmount ?? previousRoom?.depositAmount ?? 0) || 0
+        ),
         tenantName: clampStr((room.tenantName || repMember?.fullName || '').trim(), LIMITS.NAME_MAX),
         tenantPhone: clampStr((room.tenantPhone || repMember?.phone || '').trim(), LIMITS.PHONE_MAX),
         contractStart: clampStr((room.contractStart || '').trim(), LIMITS.DATE_MAX),
@@ -1145,16 +1225,55 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      // Auto-record outgoing tenant when replaced by another tenant or cleared to vacant
+      let tenantHistoryEntry: RoomHistoryRecord | null = null;
+      if (previousRoom && previousRoom.tenantName.trim()) {
+        const prevName = previousRoom.tenantName.trim();
+        const nextName = clean.tenantName.trim();
+        const replacedTenant = Boolean(nextName) && nextName.toLowerCase() !== prevName.toLowerCase();
+        const clearedTenant = !nextName && clean.status === 'vacant';
+        if (replacedTenant || clearedTenant) {
+          const todayStr = new Date().toISOString().slice(0, 10);
+          tenantHistoryEntry = stripUndefined({
+            id: createSafeId('hist'),
+            ownerId: clean.ownerId,
+            buildingId: clean.buildingId,
+            roomId: clean.id,
+            roomCode: clean.code,
+            type: 'tenant' as const,
+            occurredAt: todayStr,
+            createdAt: new Date().toISOString(),
+            tenantName: prevName,
+            tenantPhone: previousRoom.tenantPhone || '',
+            memberCount:
+              previousRoom.members && previousRoom.members.length > 0
+                ? previousRoom.members.length
+                : Math.max(1, previousRoom.occupants || 1),
+            contractStart: previousRoom.contractStart || '',
+            contractEnd: previousRoom.contractEnd || '',
+            moveOutDate: todayStr,
+            depositAmount: Math.max(0, Number(previousRoom.depositAmount) || 0),
+            handoverNote: replacedTenant
+              ? `Chuyển giao sang khách mới (${nextName}).`
+              : 'Khách trả phòng (cập nhật trạng thái Trống).',
+          });
+        }
+      }
+
       setData((prev) => ({
         ...prev,
         rooms: isNew
           ? [...prev.rooms, clean]
           : prev.rooms.map((r) => (r.id === clean.id ? clean : r)),
+        roomHistories: tenantHistoryEntry
+          ? [tenantHistoryEntry, ...prev.roomHistories]
+          : prev.roomHistories,
       }));
 
       beginWrite();
       try {
-        await setDoc(
+        const batch = writeBatch(db);
+        batch.set(
           doc(db, FIRESTORE_COLLECTIONS.rooms, clean.id),
           {
             ...clean,
@@ -1162,13 +1281,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
           { merge: true }
         );
+        if (tenantHistoryEntry) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.room_histories, tenantHistoryEntry.id),
+            {
+              ...tenantHistoryEntry,
+              _updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+        await batch.commit();
         endWrite();
         showToast(isNew ? `Đã thêm phòng ${clean.code}` : `Đã lưu thông tin ${clean.code}`);
       } catch (err) {
         endWrite(err);
       }
     },
-    [data.buildings, beginWrite, endWrite, checkPayloadSize, showToast]
+    [data.buildings, data.rooms, beginWrite, endWrite, checkPayloadSize, showToast]
   );
 
   const updateRoomStatus = useCallback(
@@ -1223,6 +1353,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }
         : null;
       const invoice = updatedRoom ? buildInvoiceForRoom(updatedRoom, targetBuilding) : null;
+      const invoiceHistoryEntry: RoomHistoryRecord | null =
+        invoice && paymentStatus === 'paid'
+          ? stripUndefined({
+              id: createSafeId('hist'),
+              ownerId: invoice.ownerId,
+              buildingId: invoice.buildingId,
+              roomId: invoice.roomId,
+              roomCode: invoice.roomCode,
+              type: 'invoice' as const,
+              occurredAt: new Date().toISOString().slice(0, 10),
+              createdAt: new Date().toISOString(),
+              monthKey: invoice.monthKey,
+              elecOld: invoice.elecOld,
+              elecNew: invoice.elecNew,
+              elecUsed: invoice.elecUsed,
+              waterMode: invoice.waterMode,
+              waterOld: invoice.waterOld,
+              waterNew: invoice.waterNew,
+              waterUsed: invoice.waterUsed,
+              occupants: invoice.occupants,
+              totalAmount: invoice.totalAmount,
+              paymentStatus: invoice.paymentStatus,
+              paidAt: new Date().toISOString().slice(0, 10),
+            })
+          : null;
 
       setData((prev) => ({
         ...prev,
@@ -1241,6 +1396,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? prev.invoices.map((inv) => (inv.id === invoice.id ? invoice : inv))
             : [invoice, ...prev.invoices]
           : prev.invoices,
+        roomHistories: invoiceHistoryEntry
+          ? [invoiceHistoryEntry, ...prev.roomHistories]
+          : prev.roomHistories,
       }));
 
       beginWrite();
@@ -1264,6 +1422,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           batch.set(
             doc(db, FIRESTORE_COLLECTIONS.invoices, invoice.id),
             stripUndefined({ ...invoice, _updatedAt: serverTimestamp() }),
+            { merge: true }
+          );
+        }
+        if (invoiceHistoryEntry) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.room_histories, invoiceHistoryEntry.id),
+            stripUndefined({ ...invoiceHistoryEntry, _updatedAt: serverTimestamp() }),
             { merge: true }
           );
         }
@@ -1424,6 +1589,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ? stripUndefined({ ...existingRoom, ...cleanBilling })
         : null;
       const invoice = mergedRoom ? buildInvoiceForRoom(mergedRoom, targetBuilding) : null;
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const invoiceHistoryEntry: RoomHistoryRecord | null = invoice
+        ? stripUndefined({
+            id: createSafeId('hist'),
+            ownerId: invoice.ownerId,
+            buildingId: invoice.buildingId,
+            roomId: invoice.roomId,
+            roomCode: invoice.roomCode,
+            type: 'invoice' as const,
+            occurredAt: todayStr,
+            createdAt: new Date().toISOString(),
+            monthKey: invoice.monthKey,
+            elecOld: invoice.elecOld,
+            elecNew: invoice.elecNew,
+            elecUsed: invoice.elecUsed,
+            waterMode: invoice.waterMode,
+            waterOld: invoice.waterOld,
+            waterNew: invoice.waterNew,
+            waterUsed: invoice.waterUsed,
+            occupants: invoice.occupants,
+            totalAmount: invoice.totalAmount,
+            paymentStatus: invoice.paymentStatus,
+            paidAt: invoice.isPaid ? todayStr : '',
+          })
+        : null;
 
       setData((prev) => ({
         ...prev,
@@ -1435,6 +1625,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? prev.invoices.map((inv) => (inv.id === invoice.id ? invoice : inv))
             : [invoice, ...prev.invoices]
           : prev.invoices,
+        roomHistories: invoiceHistoryEntry
+          ? [invoiceHistoryEntry, ...prev.roomHistories]
+          : prev.roomHistories,
       }));
 
       beginWrite();
@@ -1468,12 +1661,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             { merge: true }
           );
         }
+        if (invoiceHistoryEntry) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.room_histories, invoiceHistoryEntry.id),
+            stripUndefined({
+              ...invoiceHistoryEntry,
+              _updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        }
         await batch.commit();
         endWrite();
         showToast(
           cleanBilling.isPaidThisMonth
-            ? 'Đã xác nhận thu tiền phòng tháng này'
-            : 'Đã lưu chỉ số điện nước & hóa đơn tháng'
+            ? 'Đã xác nhận thu tiền & lưu lịch sử hóa đơn'
+            : 'Đã lưu chỉ số điện nước & ghi nhận lịch sử'
         );
       } catch (err) {
         endWrite(err);
@@ -1487,6 +1690,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const invoiceIds = data.invoices.filter((i) => i.roomId === roomId).map((i) => i.id);
       const resIds = data.residences.filter((r) => r.roomId === roomId).map((r) => r.id);
       const assetIds = data.assets.filter((a) => a.roomId === roomId).map((a) => a.id);
+      const historyIds = data.roomHistories.filter((h) => h.roomId === roomId).map((h) => h.id);
 
       setData((prev) => ({
         ...prev,
@@ -1494,6 +1698,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         invoices: prev.invoices.filter((i) => i.roomId !== roomId),
         residences: prev.residences.filter((res) => res.roomId !== roomId),
         assets: prev.assets.filter((a) => a.roomId !== roomId),
+        roomHistories: prev.roomHistories.filter((h) => h.roomId !== roomId),
       }));
 
       beginWrite();
@@ -1503,6 +1708,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         invoiceIds.forEach((id) => batch.delete(doc(db, FIRESTORE_COLLECTIONS.invoices, id)));
         resIds.forEach((id) => batch.delete(doc(db, FIRESTORE_COLLECTIONS.residents, id)));
         assetIds.forEach((id) => batch.delete(doc(db, FIRESTORE_COLLECTIONS.assets, id)));
+        historyIds.forEach((id) =>
+          batch.delete(doc(db, FIRESTORE_COLLECTIONS.room_histories, id))
+        );
         await batch.commit();
         endWrite();
         showToast('Đã xóa phòng');
@@ -1510,7 +1718,325 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [data.invoices, data.residences, data.assets, beginWrite, endWrite, showToast]
+    [data.invoices, data.residences, data.assets, data.roomHistories, beginWrite, endWrite, showToast]
+  );
+
+  const checkoutRoom = useCallback(
+    async (
+      roomId: string,
+      options?: {
+        moveOutDate?: string;
+        depositAmount?: number;
+        handoverNote?: string;
+      }
+    ) => {
+      const targetRoom = data.rooms.find((r) => r.id === roomId);
+      if (!targetRoom) return;
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const moveOutDate = clampStr((options?.moveOutDate || todayStr).trim(), LIMITS.DATE_MAX);
+      const depositAmount = Math.max(
+        0,
+        Number(options?.depositAmount ?? targetRoom.depositAmount ?? targetRoom.rentPrice) || 0
+      );
+      const handoverNote = clampStr((options?.handoverNote || '').trim(), LIMITS.NOTE_MAX);
+
+      const tenantHistoryEntry: RoomHistoryRecord | null = targetRoom.tenantName.trim()
+        ? stripUndefined({
+            id: createSafeId('hist'),
+            ownerId: targetRoom.ownerId || DEFAULT_OWNER_ID,
+            buildingId: targetRoom.buildingId,
+            roomId: targetRoom.id,
+            roomCode: targetRoom.code,
+            type: 'tenant' as const,
+            occurredAt: moveOutDate,
+            createdAt: new Date().toISOString(),
+            tenantName: targetRoom.tenantName.trim(),
+            tenantPhone: targetRoom.tenantPhone.trim(),
+            memberCount:
+              targetRoom.members && targetRoom.members.length > 0
+                ? targetRoom.members.length
+                : Math.max(1, targetRoom.occupants || 1),
+            contractStart: targetRoom.contractStart || '',
+            contractEnd: targetRoom.contractEnd || '',
+            moveOutDate,
+            depositAmount,
+            handoverNote:
+              handoverNote || 'Khách trả phòng, kết thúc hợp đồng và bàn giao phòng trống.',
+          })
+        : null;
+
+      const resetRoom: Room = stripUndefined({
+        ...targetRoom,
+        status: 'vacant',
+        occupants: 0,
+        vehicleCount: 0,
+        tenantName: '',
+        tenantPhone: '',
+        contractStart: '',
+        contractEnd: '',
+        residenceExpiry: '',
+        depositAmount: 0,
+        members: [],
+        paymentStatus: 'upcoming',
+        isPaidThisMonth: false,
+        paidAmount: 0,
+        elecOld: targetRoom.elecNew,
+        waterOld: targetRoom.waterNew,
+      });
+
+      setData((prev) => ({
+        ...prev,
+        rooms: prev.rooms.map((r) => (r.id === roomId ? resetRoom : r)),
+        roomHistories: tenantHistoryEntry
+          ? [tenantHistoryEntry, ...prev.roomHistories]
+          : prev.roomHistories,
+      }));
+
+      beginWrite();
+      try {
+        const batch = writeBatch(db);
+        batch.set(
+          doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
+          {
+            ...resetRoom,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        if (tenantHistoryEntry) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.room_histories, tenantHistoryEntry.id),
+            {
+              ...tenantHistoryEntry,
+              _updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+        await batch.commit();
+        endWrite();
+        showToast(`Đã trả phòng ${targetRoom.code} và lưu lịch sử khách thuê`);
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [data.rooms, beginWrite, endWrite, showToast]
+  );
+
+  const addRoomHistory = useCallback(
+    async (
+      entry: Omit<RoomHistoryRecord, 'id' | 'ownerId' | 'createdAt'> & {
+        id?: string;
+        createdAt?: string;
+      }
+    ) => {
+      const clean: RoomHistoryRecord = stripUndefined({
+        ...entry,
+        id: entry.id || createSafeId('hist'),
+        ownerId: DEFAULT_OWNER_ID,
+        roomCode: clampStr(entry.roomCode.trim(), LIMITS.CODE_MAX),
+        occurredAt: clampStr(
+          entry.occurredAt.trim() || new Date().toISOString().slice(0, 10),
+          LIMITS.DATE_MAX
+        ),
+        createdAt: entry.createdAt || new Date().toISOString(),
+        content: entry.content ? clampStr(entry.content.trim(), LIMITS.DESC_MAX) : undefined,
+        handler: entry.handler ? clampStr(entry.handler.trim(), LIMITS.NAME_MAX) : undefined,
+        handoverNote: entry.handoverNote
+          ? clampStr(entry.handoverNote.trim(), LIMITS.NOTE_MAX)
+          : undefined,
+        cost: entry.cost !== undefined ? Math.max(0, Number(entry.cost) || 0) : undefined,
+      });
+
+      setData((prev) => ({
+        ...prev,
+        roomHistories: [clean, ...prev.roomHistories],
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.room_histories, clean.id),
+          {
+            ...clean,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast('Đã lưu ghi nhận vào lịch sử phòng');
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [beginWrite, endWrite, showToast]
+  );
+
+  const deleteRoomHistory = useCallback(
+    async (historyId: string) => {
+      setData((prev) => ({
+        ...prev,
+        roomHistories: prev.roomHistories.filter((h) => h.id !== historyId),
+      }));
+
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.room_histories, historyId));
+        endWrite();
+        showToast('Đã xóa mục lịch sử');
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [beginWrite, endWrite, showToast]
+  );
+
+  const batchUpdateRoomBilling = useCallback(
+    async (
+      updates: BatchRoomBillingUpdate[],
+      monthKey?: string,
+      toastLabel?: string
+    ) => {
+      if (updates.length === 0) return;
+      const targetMonthKey =
+        monthKey && /^\d{4}-\d{2}$/.test(monthKey) ? monthKey : buildCurrentMonthKey();
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const nowIso = new Date().toISOString();
+
+      const buildingsMap = new Map(data.buildings.map((b) => [b.id, b]));
+      const roomsMap = new Map(data.rooms.map((r) => [r.id, r]));
+
+      const updatedRoomsMap = new Map<string, Room>();
+      const newInvoices: RoomInvoice[] = [];
+      const newHistories: RoomHistoryRecord[] = [];
+
+      updates.forEach((upd) => {
+        const existingRoom = roomsMap.get(upd.roomId);
+        if (!existingRoom) return;
+        const targetBuilding = buildingsMap.get(existingRoom.buildingId);
+        const nextElecNew = Math.max(0, Number(upd.elecNew) || 0);
+        const nextWaterNew =
+          upd.waterNew !== undefined
+            ? Math.max(0, Number(upd.waterNew) || 0)
+            : existingRoom.waterNew;
+
+        const nextPaymentStatus: RoomPaymentStatus =
+          upd.paymentStatus || existingRoom.paymentStatus || 'upcoming';
+        const isPaid = nextPaymentStatus === 'paid';
+
+        const provisionalRoom: Room = {
+          ...existingRoom,
+          elecNew: nextElecNew,
+          waterNew: nextWaterNew,
+          paymentStatus: nextPaymentStatus,
+          isPaidThisMonth: isPaid,
+        };
+        const calc = calculateRoomMonthlyTotal(provisionalRoom, targetBuilding);
+        const mergedRoom: Room = stripUndefined({
+          ...provisionalRoom,
+          paidAmount: isPaid ? calc.total : 0,
+        });
+
+        const invoice = buildInvoiceForRoom(mergedRoom, targetBuilding, targetMonthKey);
+        const historyEntry: RoomHistoryRecord = stripUndefined({
+          id: createSafeId('hist'),
+          ownerId: invoice.ownerId,
+          buildingId: invoice.buildingId,
+          roomId: invoice.roomId,
+          roomCode: invoice.roomCode,
+          type: 'invoice' as const,
+          occurredAt: todayStr,
+          createdAt: nowIso,
+          monthKey: targetMonthKey,
+          elecOld: invoice.elecOld,
+          elecNew: invoice.elecNew,
+          elecUsed: invoice.elecUsed,
+          waterMode: invoice.waterMode,
+          waterOld: invoice.waterOld,
+          waterNew: invoice.waterNew,
+          waterUsed: invoice.waterUsed,
+          occupants: invoice.occupants,
+          totalAmount: invoice.totalAmount,
+          paymentStatus: invoice.paymentStatus,
+          paidAt: isPaid ? todayStr : '',
+        });
+
+        updatedRoomsMap.set(mergedRoom.id, mergedRoom);
+        newInvoices.push(invoice);
+        newHistories.push(historyEntry);
+      });
+
+      if (updatedRoomsMap.size === 0) return;
+
+      const invoicesById = new Map(newInvoices.map((inv) => [inv.id, inv]));
+
+      setData((prev) => {
+        const mergedInvoices = prev.invoices.map(
+          (inv) => invoicesById.get(inv.id) || inv
+        );
+        const existingInvIds = new Set(prev.invoices.map((i) => i.id));
+        const addedInvoices = newInvoices.filter((inv) => !existingInvIds.has(inv.id));
+
+        return {
+          ...prev,
+          rooms: prev.rooms.map((r) => updatedRoomsMap.get(r.id) || r),
+          invoices: [...addedInvoices, ...mergedInvoices],
+          roomHistories: [...newHistories, ...prev.roomHistories],
+        };
+      });
+
+      beginWrite();
+      try {
+        const ops: Array<{ col: string; id: string; payload: Record<string, unknown> }> = [];
+        updatedRoomsMap.forEach((rm) => {
+          ops.push({
+            col: FIRESTORE_COLLECTIONS.rooms,
+            id: rm.id,
+            payload: stripUndefined({ ...rm }),
+          });
+        });
+        newInvoices.forEach((inv) => {
+          ops.push({
+            col: FIRESTORE_COLLECTIONS.invoices,
+            id: inv.id,
+            payload: stripUndefined({ ...inv }),
+          });
+        });
+        newHistories.forEach((hist) => {
+          ops.push({
+            col: FIRESTORE_COLLECTIONS.room_histories,
+            id: hist.id,
+            payload: stripUndefined({ ...hist }),
+          });
+        });
+
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const chunk = ops.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          chunk.forEach((op) => {
+            batch.set(
+              doc(db, op.col, op.id),
+              {
+                ...op.payload,
+                _updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          });
+          await batch.commit();
+        }
+        endWrite();
+        showToast(
+          toastLabel ||
+            `Đã chốt sổ ${updatedRoomsMap.size} phòng (kỳ ${targetMonthKey}) lên Cloud`
+        );
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [data.buildings, data.rooms, beginWrite, endWrite, showToast]
   );
 
   const addExpense = useCallback(
@@ -1766,6 +2292,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         invoices: scopedWorkspace.invoices,
         residences: scopedWorkspace.residences,
         assets: scopedWorkspace.assets,
+        roomHistories: scopedWorkspace.roomHistories,
         accounts: data.accounts,
         allBuildings: data.buildings,
         activeAccount,
@@ -1794,6 +2321,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateRoomResidenceExpiry,
         updateRoomBilling,
         deleteRoom,
+        batchUpdateRoomBilling,
+        checkoutRoom,
+        addRoomHistory,
+        deleteRoomHistory,
         addExpense,
         deleteExpense,
         saveResidence,
