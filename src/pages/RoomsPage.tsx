@@ -29,6 +29,7 @@ import {
   createSafeId,
   formatVND,
   getContractExpiryInfo,
+  getEffectiveBuildingDistrict,
   getEffectiveOccupants,
   getEffectiveVehicleCount,
   getResidenceWarning,
@@ -40,6 +41,7 @@ import { ROOM_PRESET_IMAGES } from '../data/sampleData';
 import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
 import { RoomsExcelTable } from '../components/RoomsExcelTable';
 import { BuildingDetailModal } from '../components/BuildingDetailModal';
+import { DistrictFilterBar } from '../components/DistrictFilterBar';
 
 type RoomFilterOption =
   | 'all'
@@ -72,6 +74,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
   const canDeleteRoom = activePermissions.rooms.delete;
   const canUpdatePayment = activePermissions.rooms.updatePayment;
 
+  const [selectedDistrict, setSelectedDistrict] = useState<string>('all');
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>(
     buildings[0]?.id || ''
   );
@@ -92,12 +95,23 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
   const [copiedPhoneRoomId, setCopiedPhoneRoomId] = useState<string | null>(null);
   const [showBuildingConfig, setShowBuildingConfig] = useState(false);
 
-  // Keep selected building valid if buildings list changes
-  useEffect(() => {
-    if (buildings.length > 0 && !buildings.some((b) => b.id === selectedBuildingId)) {
-      setSelectedBuildingId(buildings[0].id);
+  const buildingsInDistrict = useMemo(() => {
+    if (selectedDistrict === 'all') return buildings;
+    if (selectedDistrict === '__unassigned__') {
+      return buildings.filter((b) => !getEffectiveBuildingDistrict(b));
     }
-  }, [buildings, selectedBuildingId]);
+    return buildings.filter((b) => getEffectiveBuildingDistrict(b) === selectedDistrict);
+  }, [buildings, selectedDistrict]);
+
+  // Keep selected building valid when buildings list or district filter changes
+  useEffect(() => {
+    if (
+      buildingsInDistrict.length > 0 &&
+      !buildingsInDistrict.some((b) => b.id === selectedBuildingId)
+    ) {
+      setSelectedBuildingId(buildingsInDistrict[0].id);
+    }
+  }, [buildingsInDistrict, selectedBuildingId]);
 
   const handleChangeViewMode = (mode: RoomViewMode) => {
     setViewMode(mode);
@@ -132,8 +146,12 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
   const [rDescription, setRDescription] = useState('');
 
   const activeBuilding = useMemo(() => {
-    return buildings.find((b) => b.id === selectedBuildingId) || buildings[0] || null;
-  }, [buildings, selectedBuildingId]);
+    return (
+      buildingsInDistrict.find((b) => b.id === selectedBuildingId) ||
+      buildingsInDistrict[0] ||
+      null
+    );
+  }, [buildingsInDistrict, selectedBuildingId]);
 
   const buildingRooms = useMemo(() => {
     if (!activeBuilding) return [];
@@ -395,62 +413,97 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
         </div>
       </div>
 
-      {/* Building Selector Tabs */}
+      {/* District Quick Filter + Building Selector Tabs */}
       {buildings.length > 0 && (
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
-          {buildings.map((bld) => {
-            const active = activeBuilding?.id === bld.id;
-            const roomCount = rooms.filter((r) => r.buildingId === bld.id).length;
-            return (
-              <button
-                key={bld.id}
-                type="button"
-                onClick={() => setSelectedBuildingId(bld.id)}
-                className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
-                  active
-                    ? 'bg-[#0D9488] border-[#0D9488] text-white'
-                    : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <Building2 className="w-4 h-4 shrink-0" />
-                <span>{bld.name}</span>
-                <span
-                  className={`text-xs font-medium tabular-nums ${
-                    active ? 'text-teal-100' : 'text-slate-400'
-                  }`}
-                >
-                  ({roomCount})
-                </span>
-              </button>
-            );
-          })}
+        <div className="space-y-2.5">
+          <DistrictFilterBar
+            buildings={buildings}
+            selectedDistrict={selectedDistrict}
+            onSelectDistrict={setSelectedDistrict}
+            compact
+          />
+
+          {buildingsInDistrict.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {buildingsInDistrict.map((bld) => {
+                const active = activeBuilding?.id === bld.id;
+                const roomCount = rooms.filter((r) => r.buildingId === bld.id).length;
+                return (
+                  <button
+                    key={bld.id}
+                    type="button"
+                    onClick={() => setSelectedBuildingId(bld.id)}
+                    className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#0D9488] border-[#0D9488] text-white'
+                        : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Building2 className="w-4 h-4 shrink-0" />
+                    <span>{bld.name}</span>
+                    <span
+                      className={`text-xs font-medium tabular-nums ${
+                        active ? 'text-teal-100' : 'text-slate-400'
+                      }`}
+                    >
+                      ({roomCount})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
       {!activeBuilding ? (
-        <div className="zin-card p-10 text-center space-y-3">
-          <Building2 className="w-10 h-10 text-[#0D9488] mx-auto" />
-          <h2 className="text-base font-bold text-slate-900">Chưa có tòa nhà nào</h2>
-          <p className="text-sm text-slate-500">
-            Hãy thêm tòa nhà ở mục Tòa nhà trước khi tạo sơ đồ phòng và tính tiền hàng tháng.
-          </p>
-          {onNavigate && canViewBuildings && (
+        buildings.length > 0 ? (
+          <div className="zin-card p-8 text-center space-y-3">
+            <MapPin className="w-9 h-9 text-[#0FA9B3] mx-auto" />
+            <h2 className="text-base font-bold text-slate-900">
+              Chưa có tòa nhà nào tại {selectedDistrict === '__unassigned__' ? 'nhóm khác' : selectedDistrict}
+            </h2>
+            <p className="text-sm text-slate-500">
+              Chọn quận khác hoặc bấm nút bên dưới để xem lại toàn bộ tòa nhà và sơ đồ phòng.
+            </p>
             <button
               type="button"
-              onClick={() => onNavigate('buildings')}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0D9488] text-white text-sm font-semibold"
+              onClick={() => setSelectedDistrict('all')}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
             >
-              Đi tới quản lý Tòa nhà
+              Xem tất cả quận
             </button>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="zin-card p-10 text-center space-y-3">
+            <Building2 className="w-10 h-10 text-[#0D9488] mx-auto" />
+            <h2 className="text-base font-bold text-slate-900">Chưa có tòa nhà nào</h2>
+            <p className="text-sm text-slate-500">
+              Hãy thêm tòa nhà ở mục Tòa nhà trước khi tạo sơ đồ phòng và tính tiền hàng tháng.
+            </p>
+            {onNavigate && canViewBuildings && (
+              <button
+                type="button"
+                onClick={() => onNavigate('buildings')}
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0D9488] text-white text-sm font-semibold"
+              >
+                Đi tới quản lý Tòa nhà
+              </button>
+            )}
+          </div>
+        )
       ) : (
         <>
           {/* Active Building Info Strip + View Switcher */}
           <div className="zin-card px-4 py-3 sm:px-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 min-w-0">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 min-w-0">
-                <MapPin className="w-4 h-4 text-[#0D9488] shrink-0" />
+                <MapPin className="w-4 h-4 text-[#0FA9B3] shrink-0" />
+                {getEffectiveBuildingDistrict(activeBuilding) && (
+                  <span className="px-2 py-0.5 rounded-md bg-teal-50 text-[#0B8A93] text-xs font-bold whitespace-nowrap shrink-0">
+                    {getEffectiveBuildingDistrict(activeBuilding)}
+                  </span>
+                )}
                 <span className="truncate">{activeBuilding.address}</span>
               </div>
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 tabular-nums">

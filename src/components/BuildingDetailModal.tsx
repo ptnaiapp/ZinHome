@@ -31,6 +31,8 @@ import {
   formatVND,
   getBuildingAlerts,
   getDaysUntil,
+  getEffectiveBuildingDistrict,
+  inferHcmcDistrict,
 } from '../types';
 import { useStore } from '../context/StoreContext';
 import {
@@ -41,6 +43,7 @@ import {
 } from '../lib/documentStorage';
 import { estimateFirestoreDocBytes, MAX_FIRESTORE_DOC_BYTES } from '../lib/firebase';
 import { DEFAULT_HOUSE_RULES } from '../data/sampleData';
+import { DistrictPicker } from './DistrictPicker';
 
 export type BuildingDetailTab = 'media' | 'info' | 'landlord' | 'pccc' | 'rules';
 
@@ -133,6 +136,7 @@ export function BuildingDetailModal({
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   const [draft, setDraft] = useState<Building>(() => ({
     ...building,
+    district: getEffectiveBuildingDistrict(building),
     freeVehiclesPerRoom: building.freeVehiclesPerRoom ?? 0,
     vehicleFee: building.vehicleFee ?? building.defaultParkingFee ?? 0,
   }));
@@ -184,7 +188,9 @@ export function BuildingDetailModal({
       showToast('Vui lòng nhập đầy đủ tên và địa chỉ tòa nhà');
       return;
     }
-    await saveBuilding(draft, false);
+    const nextDistrict =
+      (draft.district || '').trim() || inferHcmcDistrict(draft.address, draft.name);
+    await saveBuilding({ ...draft, district: nextDistrict }, false);
     onClose();
   };
 
@@ -500,6 +506,11 @@ export function BuildingDetailModal({
           <div className="min-w-0">
             <div className="flex items-center gap-2.5 flex-wrap">
               <h2 className="text-lg font-bold text-slate-900 truncate">{draft.name || 'Hồ sơ tòa nhà'}</h2>
+              {getEffectiveBuildingDistrict(draft) && (
+                <span className="text-xs font-bold text-white bg-[#0FA9B3] px-2.5 py-0.5 rounded-lg whitespace-nowrap">
+                  {getEffectiveBuildingDistrict(draft)}
+                </span>
+              )}
               <span className="text-xs font-semibold text-[#0D9488] bg-teal-50 px-2.5 py-1 rounded-lg tabular-nums">
                 {roomCount} phòng · Còn {vacantCount} trống
               </span>
@@ -893,6 +904,15 @@ export function BuildingDetailModal({
                     value={draft.address}
                     onChange={(e) => setDraft({ ...draft, address: e.target.value })}
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <DistrictPicker
+                    value={draft.district || ''}
+                    address={draft.address}
+                    buildingName={draft.name}
+                    disabled={!canEdit}
+                    onChange={(district) => setDraft({ ...draft, district })}
                   />
                 </div>
                 <div className="sm:col-span-2">

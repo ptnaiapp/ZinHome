@@ -30,8 +30,10 @@ import {
   calculateRoomMonthlyTotal,
   createSafeId,
   formatVND,
+  getEffectiveBuildingDistrict,
   getEffectiveOccupants,
 } from '../types';
+import { DistrictFilterBar } from '../components/DistrictFilterBar';
 
 interface OverviewPageProps {
   onNavigate: (tab: NavTab) => void;
@@ -87,6 +89,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
   // Tier 4 Directory states
   const [directoryTab, setDirectoryTab] = useState<DirectoryTab>('vacant');
+  const [selectedDistrictFilter, setSelectedDistrictFilter] = useState<string>('all');
   const [selectedBuildingFilter, setSelectedBuildingFilter] = useState<string>('all');
   const [copiedRoomId, setCopiedRoomId] = useState<string | null>(null);
   const [copiedReminderId, setCopiedReminderId] = useState<string | null>(null);
@@ -133,6 +136,16 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
     buildings.forEach((b) => map.set(b.id, b));
     return map;
   }, [buildings]);
+
+  const buildingsInSelectedDistrict = useMemo(() => {
+    if (selectedDistrictFilter === 'all') return buildings;
+    if (selectedDistrictFilter === '__unassigned__') {
+      return buildings.filter((b) => !getEffectiveBuildingDistrict(b));
+    }
+    return buildings.filter(
+      (b) => getEffectiveBuildingDistrict(b) === selectedDistrictFilter
+    );
+  }, [buildings, selectedDistrictFilter]);
 
   // Tier 2 KPIs & Active calculations
   const stats = useMemo(() => {
@@ -209,9 +222,13 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
   // Tier 4 counts & filtered rooms
   const directoryCounts = useMemo(() => {
-    const scoped = rooms.filter(
-      (r) => selectedBuildingFilter === 'all' || r.buildingId === selectedBuildingFilter
-    );
+    const allowedBuildingIds = new Set(buildingsInSelectedDistrict.map((b) => b.id));
+    const scoped = rooms.filter((r) => {
+      if (selectedDistrictFilter !== 'all' && !allowedBuildingIds.has(r.buildingId)) {
+        return false;
+      }
+      return selectedBuildingFilter === 'all' || r.buildingId === selectedBuildingFilter;
+    });
     return {
       vacant: scoped.filter((r) => r.status === 'vacant').length,
       unpaid: scoped.filter(
@@ -224,10 +241,14 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
       }).length,
       all: scoped.length,
     };
-  }, [rooms, selectedBuildingFilter]);
+  }, [rooms, buildingsInSelectedDistrict, selectedDistrictFilter, selectedBuildingFilter]);
 
   const directoryRooms = useMemo(() => {
+    const allowedBuildingIds = new Set(buildingsInSelectedDistrict.map((b) => b.id));
     return rooms.filter((r) => {
+      if (selectedDistrictFilter !== 'all' && !allowedBuildingIds.has(r.buildingId)) {
+        return false;
+      }
       if (selectedBuildingFilter !== 'all' && r.buildingId !== selectedBuildingFilter) {
         return false;
       }
@@ -242,7 +263,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
       }
       return true;
     });
-  }, [rooms, selectedBuildingFilter, directoryTab]);
+  }, [rooms, buildingsInSelectedDistrict, selectedDistrictFilter, selectedBuildingFilter, directoryTab]);
 
   const scrollToVacantRooms = () => {
     setDirectoryTab('vacant');
@@ -1036,6 +1057,19 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
             </p>
           </div>
 
+          {/* Quick District Filter Row */}
+          {buildings.length > 0 && (
+            <DistrictFilterBar
+              buildings={buildings}
+              selectedDistrict={selectedDistrictFilter}
+              onSelectDistrict={(d) => {
+                setSelectedDistrictFilter(d);
+                setSelectedBuildingFilter('all');
+              }}
+              compact
+            />
+          )}
+
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             {/* Left Quick Status Tabs */}
             <div className="flex flex-wrap items-center gap-2">
@@ -1065,8 +1099,8 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
               })}
             </div>
 
-            {/* Right Building Filter */}
-            {buildings.length > 1 && (
+            {/* Right Building Filter (auto-narrowed by selected district) */}
+            {buildingsInSelectedDistrict.length > 0 && (buildings.length > 1 || selectedDistrictFilter !== 'all') && (
               <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E8F0] rounded-xl overflow-x-auto max-w-full self-start lg:self-auto">
                 <button
                   type="button"
@@ -1077,9 +1111,11 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Tất cả tòa nhà
+                  {selectedDistrictFilter === 'all'
+                    ? 'Tất cả tòa nhà'
+                    : `Tất cả (${buildingsInSelectedDistrict.length})`}
                 </button>
-                {buildings.map((b) => (
+                {buildingsInSelectedDistrict.map((b) => (
                   <button
                     key={b.id}
                     type="button"
@@ -1109,15 +1145,29 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
             <p className="text-sm text-slate-500 max-w-md mx-auto">
               Bạn có thể chuyển sang tab "Tất cả phòng" hoặc vào mục Sơ đồ phòng để kiểm tra chi tiết.
             </p>
-            {canViewRooms && (
-              <button
-                type="button"
-                onClick={() => onNavigate('rooms')}
-                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
-              >
-                Mở sơ đồ phòng
-              </button>
-            )}
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              {selectedDistrictFilter !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedDistrictFilter('all');
+                    setSelectedBuildingFilter('all');
+                  }}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold transition-colors"
+                >
+                  Xem tất cả quận
+                </button>
+              )}
+              {canViewRooms && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('rooms')}
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
+                >
+                  Mở sơ đồ phòng
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">

@@ -108,6 +108,7 @@ export interface Building {
   ownerId: string;
   name: string;
   address: string;
+  district?: string;
   totalFloors: number;
   operationNote: string;
   defaultElecPrice: number;
@@ -312,6 +313,7 @@ export const LIMITS = {
   HOUSE_RULES_MAX: 4000,
   PLATE_MAX: 32,
   VEHICLE_TYPE_MAX: 48,
+  DISTRICT_MAX: 64,
 } as const;
 
 export const ROOM_STATUS_META: Record<
@@ -410,6 +412,106 @@ export const ASSET_CONDITION_LABELS: Record<AssetCondition, string> = {
   maintenance: 'Cần bảo trì',
   broken: 'Hư hỏng',
 };
+
+export const HCMC_DISTRICTS = [
+  'Quận 1',
+  'Quận 3',
+  'Quận 4',
+  'Quận 5',
+  'Quận 6',
+  'Quận 7',
+  'Quận 8',
+  'Quận 10',
+  'Quận 11',
+  'Quận 12',
+  'Gò Vấp',
+  'Bình Thạnh',
+  'Phú Nhuận',
+  'Tân Bình',
+  'Tân Phú',
+  'Bình Tân',
+  'TP. Thủ Đức',
+  'Hóc Môn / Bình Chánh / Nhà Bè',
+] as const;
+
+export type HcmcDistrict = (typeof HCMC_DISTRICTS)[number];
+
+function foldVietnameseText(input: string): string {
+  return (input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .trim();
+}
+
+export function normalizeHcmcDistrict(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+  const folded = foldVietnameseText(trimmed);
+
+  for (const d of HCMC_DISTRICTS) {
+    if (foldVietnameseText(d) === folded) return d;
+  }
+
+  return inferHcmcDistrict(trimmed, '') || trimmed;
+}
+
+export function inferHcmcDistrict(address?: string, name?: string): string {
+  const combined = `${address || ''} ${name || ''}`.trim();
+  if (!combined) return '';
+
+  const checkSource = (text: string): string => {
+    const folded = foldVietnameseText(text);
+    if (!folded) return '';
+
+    // 1. Named districts (accent-insensitive, full names first)
+    if (/\bgo\s*vap\b/.test(folded)) return 'Gò Vấp';
+    if (/\bbinh\s*thanh\b/.test(folded)) return 'Bình Thạnh';
+    if (/\bphu\s*nhuan\b/.test(folded)) return 'Phú Nhuận';
+    if (/\btan\s*binh\b/.test(folded)) return 'Tân Bình';
+    if (/\btan\s*phu\b/.test(folded)) return 'Tân Phú';
+    if (/\bbinh\s*tan\b/.test(folded)) return 'Bình Tân';
+    if (/\bthu\s*duc\b/.test(folded)) return 'TP. Thủ Đức';
+    if (/\b(hoc\s*mon|binh\s*chanh|nha\s*be|cu\s*chi|can\s*gio)\b/.test(folded)) {
+      return 'Hóc Môn / Bình Chánh / Nhà Bè';
+    }
+
+    // 2. Numbered districts (match 10, 11, 12 before 1; require q/quan prefix to avoid matching P.2, P.10 wards)
+    const numMatch = folded.match(/\b(?:quan|q)\.?\s*(10|11|12|1|2|3|4|5|6|7|8|9)\b/);
+    if (numMatch) {
+      const num = numMatch[1];
+      if (num === '2' || num === '9') return 'TP. Thủ Đức';
+      return `Quận ${num}`;
+    }
+
+    // 3. Common shorthand prefixes in building names like "GV. 223 DQH", "BT - 48 NGT", "PN."
+    if (/(?:^|[\s\-—–/])gv(?:\.|\b)/.test(folded)) return 'Gò Vấp';
+    if (/(?:^|[\s\-—–/])bt(?:\.|\b)/.test(folded)) return 'Bình Thạnh';
+    if (/(?:^|[\s\-—–/])pn(?:\.|\b)/.test(folded)) return 'Phú Nhuận';
+    if (/(?:^|[\s\-—–/])tb(?:\.|\b)/.test(folded)) return 'Tân Bình';
+    if (/(?:^|[\s\-—–/])td(?:\.|\b)/.test(folded)) return 'TP. Thủ Đức';
+
+    // 4. Unambiguous street fallbacks
+    if (/\bduong\s*quang\s*ham\b|\bdqh\b/.test(folded)) return 'Gò Vấp';
+    if (/\bphan\s*xich\s*long\b/.test(folded)) return 'Phú Nhuận';
+    if (/\bnguyen\s*gia\s*tri\b/.test(folded)) return 'Bình Thạnh';
+
+    return '';
+  };
+
+  // Prefer address over name when explicit district is present in address
+  return checkSource(address || '') || checkSource(name || '') || checkSource(combined);
+}
+
+export function getEffectiveBuildingDistrict(building?: Pick<Building, 'district' | 'address' | 'name'> | null): string {
+  if (!building) return '';
+  if (building.district && building.district.trim()) {
+    return normalizeHcmcDistrict(building.district);
+  }
+  return inferHcmcDistrict(building.address, building.name);
+}
 
 export function formatVND(value: number): string {
   return new Intl.NumberFormat('vi-VN').format(Math.round(value || 0)) + ' đ';

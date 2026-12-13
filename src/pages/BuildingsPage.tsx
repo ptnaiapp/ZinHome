@@ -18,6 +18,8 @@ import {
   createSafeId,
   formatVND,
   getBuildingAlerts,
+  getEffectiveBuildingDistrict,
+  inferHcmcDistrict,
 } from '../types';
 import {
   BUILDING_EXTERIOR_SAMPLE,
@@ -27,6 +29,8 @@ import {
 } from '../data/sampleData';
 import { getLocalDocImage } from '../lib/documentStorage';
 import { BuildingDetailModal } from '../components/BuildingDetailModal';
+import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import { DistrictPicker } from '../components/DistrictPicker';
 
 function BuildingCoverImage({ refOrUrl, alt }: { refOrUrl: string; alt: string }) {
   const [src, setSrc] = useState<string>(() =>
@@ -76,11 +80,14 @@ export function BuildingsPage() {
   const canCreateBuilding = activePermissions.buildings.create;
   const canViewLandlordAndLease = activePermissions.buildings.viewLandlordAndLease;
   const [activeBuildingId, setActiveBuildingId] = useState<string | null>(null);
+  const [selectedDistrict, setSelectedDistrict] = useState<string>('all');
   const [showCreateModal, setShowCreateModal] = useState(false);
 
   // Quick Create Building form states
   const [bName, setBName] = useState('');
   const [bAddress, setBAddress] = useState('');
+  const [bDistrict, setBDistrict] = useState('');
+  const [districtTouched, setDistrictTouched] = useState(false);
   const [bFloors, setBFloors] = useState('4');
   const [bElec, setBElec] = useState('3800');
   const [bWaterMode, setBWaterMode] = useState<WaterMode>('meter');
@@ -92,6 +99,14 @@ export function BuildingsPage() {
   const [bLandlordName, setBLandlordName] = useState('');
   const [bLandlordPhone, setBLandlordPhone] = useState('');
   const [bLeaseEnd, setBLeaseEnd] = useState('');
+
+  const filteredBuildings = useMemo(() => {
+    if (selectedDistrict === 'all') return buildings;
+    if (selectedDistrict === '__unassigned__') {
+      return buildings.filter((b) => !getEffectiveBuildingDistrict(b));
+    }
+    return buildings.filter((b) => getEffectiveBuildingDistrict(b) === selectedDistrict);
+  }, [buildings, selectedDistrict]);
 
   const roomStatsByBuilding = useMemo(() => {
     const map = new Map<string, { total: number; vacant: number; occupied: number }>();
@@ -114,6 +129,8 @@ export function BuildingsPage() {
   const resetCreateForm = () => {
     setBName('');
     setBAddress('');
+    setBDistrict('');
+    setDistrictTouched(false);
     setBFloors('4');
     setBElec('3800');
     setBWaterMode('meter');
@@ -131,11 +148,14 @@ export function BuildingsPage() {
     e.preventDefault();
     if (!bName.trim() || !bAddress.trim()) return;
     const id = createSafeId('bld');
+    const resolvedDistrict =
+      bDistrict.trim() || inferHcmcDistrict(bAddress.trim(), bName.trim());
     const created: Building = {
       id,
       ownerId: '',
       name: bName.trim(),
       address: bAddress.trim(),
+      district: resolvedDistrict,
       totalFloors: Math.max(1, Number(bFloors) || 3),
       operationNote: '',
       defaultElecPrice: Math.max(0, Number(bElec) || 0),
@@ -192,6 +212,13 @@ export function BuildingsPage() {
         )}
       </div>
 
+      {/* Quick District Filter Bar */}
+      <DistrictFilterBar
+        buildings={buildings}
+        selectedDistrict={selectedDistrict}
+        onSelectDistrict={setSelectedDistrict}
+      />
+
       {/* Buildings Grid */}
       {buildings.length === 0 ? (
         <div className="zin-card p-10 text-center space-y-3">
@@ -210,14 +237,32 @@ export function BuildingsPage() {
             </button>
           )}
         </div>
+      ) : filteredBuildings.length === 0 ? (
+        <div className="zin-card p-8 text-center space-y-3">
+          <MapPin className="w-9 h-9 text-[#0FA9B3] mx-auto" />
+          <h2 className="text-base font-bold text-slate-900">
+            Chưa có tòa nhà nào tại {selectedDistrict === '__unassigned__' ? 'nhóm khác' : selectedDistrict}
+          </h2>
+          <p className="text-sm text-slate-500">
+            Bạn có thể chọn quận khác hoặc bấm nút bên dưới để xem toàn bộ danh sách tòa nhà.
+          </p>
+          <button
+            type="button"
+            onClick={() => setSelectedDistrict('all')}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold transition-colors"
+          >
+            Xem tất cả tòa nhà ({buildings.length})
+          </button>
+        </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-          {buildings.map((bld) => {
+          {filteredBuildings.map((bld) => {
             const stat = roomStatsByBuilding.get(bld.id) || { total: 0, vacant: 0, occupied: 0 };
             const vacancyPct = stat.total > 0 ? Math.round((stat.vacant / stat.total) * 100) : 0;
             const coverRef =
               bld.images?.[bld.coverImageIndex] || bld.images?.[0] || BUILDING_EXTERIOR_SAMPLE;
             const alerts = getBuildingAlerts(bld);
+            const districtLabel = getEffectiveBuildingDistrict(bld);
 
             return (
               <article
@@ -236,6 +281,12 @@ export function BuildingsPage() {
                 {/* Cover Image */}
                 <div className="aspect-[16/9] w-full bg-slate-100 overflow-hidden relative">
                   <BuildingCoverImage refOrUrl={coverRef} alt={bld.name} />
+                  {districtLabel && (
+                    <span className="absolute top-3 left-3 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0FA9B3] text-white text-xs font-bold shadow-sm">
+                      <MapPin className="w-3 h-3 shrink-0" />
+                      <span>{districtLabel}</span>
+                    </span>
+                  )}
                   <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
                     <span className="px-2.5 py-1 rounded-lg bg-slate-900/75 backdrop-blur-xs text-white text-xs font-semibold tabular-nums">
                       {stat.total} phòng · {stat.vacant} trống ({vacancyPct}%)
@@ -370,7 +421,14 @@ export function BuildingsPage() {
                     type="text"
                     required
                     value={bName}
-                    onChange={(e) => setBName(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBName(val);
+                      if (!districtTouched) {
+                        const inferred = inferHcmcDistrict(bAddress, val);
+                        if (inferred) setBDistrict(inferred);
+                      }
+                    }}
                     placeholder="Ví dụ: Zin Home — 223 DQH"
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
                   />
@@ -395,11 +453,28 @@ export function BuildingsPage() {
                   type="text"
                   required
                   value={bAddress}
-                  onChange={(e) => setBAddress(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setBAddress(val);
+                    if (!districtTouched) {
+                      const inferred = inferHcmcDistrict(val, bName);
+                      if (inferred) setBDistrict(inferred);
+                    }
+                  }}
                   placeholder="Số nhà, tên đường, phường, quận..."
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
                 />
               </div>
+
+              <DistrictPicker
+                value={bDistrict}
+                address={bAddress}
+                buildingName={bName}
+                onChange={(val) => {
+                  setBDistrict(val);
+                  setDistrictTouched(true);
+                }}
+              />
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

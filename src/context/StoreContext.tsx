@@ -43,8 +43,10 @@ import {
   countRoomVehicles,
   createSafeId,
   getDefaultPermissionsForRole,
+  inferHcmcDistrict,
   normalizeAccountPermissions,
   normalizeBillingDay,
+  normalizeHcmcDistrict,
 } from '../types';
 import {
   FIRESTORE_COLLECTIONS,
@@ -316,11 +318,20 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
     Array.isArray(b.images) && b.images.length > 0
       ? b.images
       : fallback?.images || [BUILDING_EXTERIOR_SAMPLE];
+  const resolvedName = b.name || fallback?.name || 'Zin Home';
+  const resolvedAddress = b.address || fallback?.address || '';
+  const rawDistrict =
+    typeof b.district === 'string' && b.district.trim()
+      ? normalizeHcmcDistrict(b.district)
+      : fallback?.district?.trim()
+        ? normalizeHcmcDistrict(fallback.district)
+        : inferHcmcDistrict(resolvedAddress, resolvedName);
   return {
     id: b.id || fallback?.id || '',
     ownerId: b.ownerId || fallback?.ownerId || DEFAULT_OWNER_ID,
-    name: b.name || fallback?.name || 'Zin Home',
-    address: b.address || fallback?.address || '',
+    name: resolvedName,
+    address: resolvedAddress,
+    district: rawDistrict,
     totalFloors: Math.max(1, Number(b.totalFloors) || fallback?.totalFloors || 3),
     operationNote: b.operationNote ?? fallback?.operationNote ?? '',
     defaultElecPrice: Number(b.defaultElecPrice) || fallback?.defaultElecPrice || 3800,
@@ -1517,11 +1528,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         note: clampStr(p.note.trim(), LIMITS.NOTE_MAX),
       }));
 
+      const trimmedName = clampStr(building.name.trim(), LIMITS.NAME_MAX);
+      const trimmedAddress = clampStr(building.address.trim(), LIMITS.ADDRESS_MAX);
+      const resolvedDistrict = clampStr(
+        building.district && building.district.trim()
+          ? normalizeHcmcDistrict(building.district)
+          : inferHcmcDistrict(trimmedAddress, trimmedName),
+        LIMITS.DISTRICT_MAX
+      );
+
       const clean: Building = stripUndefined({
         id: building.id,
         ownerId: building.ownerId || DEFAULT_OWNER_ID,
-        name: clampStr(building.name.trim(), LIMITS.NAME_MAX),
-        address: clampStr(building.address.trim(), LIMITS.ADDRESS_MAX),
+        name: trimmedName,
+        address: trimmedAddress,
+        district: resolvedDistrict,
         totalFloors: Math.min(100, Math.max(1, Number(building.totalFloors) || 1)),
         operationNote: clampStr((building.operationNote || '').trim(), LIMITS.OP_NOTE_MAX),
         defaultElecPrice: Math.max(0, Number(building.defaultElecPrice) || 0),
