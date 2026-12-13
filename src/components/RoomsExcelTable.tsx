@@ -728,16 +728,16 @@ export function RoomsExcelTable({
               onChange={(e) => {
                 if (e.target.value) setBillingMonth(e.target.value);
               }}
-              className="min-h-[38px] px-2.5 py-1 rounded-xl border border-[#E2E8F0] bg-white text-xs sm:text-sm font-semibold text-slate-900 tabular-nums focus:outline-none focus:border-[#0D9488]"
+              className="min-h-[38px] px-2.5 py-1 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
             />
           </div>
 
-          <div className="h-5 w-px bg-slate-200 hidden sm:block" />
+          <div className="h-5 w-px bg-[#D9EFF1] hidden sm:block" />
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
             <span className="text-slate-600">
               Tổng dự kiến:{' '}
-              <strong className="text-sm text-[#0D9488]">
+              <strong className="text-sm text-[#0FA9B3]">
                 {formatVND(summary.totalBillable)}
               </strong>
             </span>
@@ -760,7 +760,7 @@ export function RoomsExcelTable({
             <button
               type="button"
               onClick={handleResetDrafts}
-              className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Hoàn tác</span>
@@ -772,7 +772,7 @@ export function RoomsExcelTable({
               type="button"
               disabled={savingAll || syncing || summary.invalidCount > 0}
               onClick={handleSaveAllClosing}
-              className="min-h-[40px] px-4 py-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              className="min-h-[40px] px-4 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Save className="w-4 h-4" />
               <span>
@@ -790,46 +790,46 @@ export function RoomsExcelTable({
       {/* Keyboard & Policy Hint */}
       <p className="text-[11px] text-slate-500 px-1 hidden sm:block">
         Đơn giá điện, nước & chính sách xe được lấy tự động từ Tòa nhà hoặc cấu hình riêng của từng Phòng. Nhấn{' '}
-        <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 font-mono text-[10px]">
+        <kbd className="px-1.5 py-0.5 rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0F292E] font-mono text-[10px]">
           Enter
         </kbd>{' '}
         /{' '}
-        <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-300 font-mono text-[10px]">
+        <kbd className="px-1.5 py-0.5 rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0F292E] font-mono text-[10px]">
           Tab
         </kbd>{' '}
         để nhảy ô, mũi tên lên/xuống để chuyển giữa các phòng.
       </p>
 
       {/* Excel-Style Spreadsheet Table */}
-      <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
+      <div className="overflow-x-auto rounded-xl border border-[#D9EFF1] bg-white">
         <table className="w-full border-collapse text-left min-w-[1380px]">
           <thead>
-            <tr className="bg-slate-100 text-slate-700 text-[11px] font-bold border-b border-slate-300">
-              <th className="sticky left-0 z-20 bg-slate-100 px-3 py-3 border-r border-slate-300 shadow-[2px_0_6px_-2px_rgba(0,0,0,0.08)] min-w-[175px] sm:min-w-[200px]">
+            <tr className="bg-[#E6F7F8] text-[#0F292E] text-[11px] font-bold border-b border-[#B2E5E8]">
+              <th className="sticky left-0 z-20 bg-[#E6F7F8] px-3 py-3 border-r border-[#B2E5E8] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.08)] min-w-[175px] sm:min-w-[200px]">
                 Phòng & Khách thuê
               </th>
-              <th className="px-2.5 py-3 border-r border-slate-200 text-right whitespace-nowrap w-[96px]">
+              <th className="px-2.5 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[96px]">
                 Điện cũ
               </th>
-              <th className="px-2.5 py-3 border-r border-slate-200 text-right whitespace-nowrap w-[112px]">
+              <th className="px-2.5 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[112px]">
                 Điện mới
               </th>
-              <th className="px-2.5 py-3 border-r border-slate-200 text-right whitespace-nowrap w-[132px]">
+              <th className="px-2.5 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[132px]">
                 Tiền điện ({formatVND(building.defaultElecPrice)})
               </th>
-              <th className="px-2.5 py-3 border-r border-slate-200 text-right whitespace-nowrap w-[196px]">
+              <th className="px-2.5 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[196px]">
                 Chỉ số / SL nước
               </th>
-              <th className="px-2.5 py-3 border-r border-slate-200 text-right whitespace-nowrap w-[134px]">
+              <th className="px-2.5 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[134px]">
                 Tiền nước
               </th>
-              <th className="px-2.5 py-3 border-r border-slate-200 text-right whitespace-nowrap w-[134px]">
+              <th className="px-2.5 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[134px]">
                 Tiền phòng
               </th>
-              <th className="px-2.5 py-3 border-r border-slate-200 text-right whitespace-nowrap w-[170px]">
+              <th className="px-2.5 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[170px]">
                 Dịch vụ
               </th>
-              <th className="px-3 py-3 border-r border-slate-200 text-right whitespace-nowrap w-[136px]">
+              <th className="px-3 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[136px]">
                 Tổng tiền kỳ này
               </th>
               <th className="px-2.5 py-3 text-center whitespace-nowrap w-[172px]">
@@ -838,7 +838,7 @@ export function RoomsExcelTable({
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-slate-200 text-sm">
+          <tbody className="divide-y divide-[#D9EFF1] text-sm">
             {computedRows.map((row, rowIndex) => {
               const {
                 room,
@@ -906,10 +906,10 @@ export function RoomsExcelTable({
                 <tr key={room.id} className={`transition-colors ${rowBgClass}`}>
                   {/* 1. Sticky Column: Phòng & Khách thuê */}
                   <td
-                    className={`sticky left-0 z-10 px-3 py-2.5 border-r border-slate-300 shadow-[2px_0_6px_-2px_rgba(0,0,0,0.06)] align-top ${stickyBgClass}`}
+                    className={`sticky left-0 z-10 px-3 py-2.5 border-r border-[#B2E5E8] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.06)] align-top ${stickyBgClass}`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
-                      <span className="font-bold text-slate-900 text-sm whitespace-nowrap">
+                      <span className="font-bold text-[#0F292E] text-sm whitespace-nowrap">
                         {room.code}
                       </span>
                       <span
@@ -937,7 +937,7 @@ export function RoomsExcelTable({
                         )}
                     </p>
                     {waterConfig.isCustomMode && (
-                      <p className="text-[10px] font-semibold text-[#0F766E] truncate mt-0.5">
+                      <p className="text-[10px] font-semibold text-[#0B8A93] truncate mt-0.5">
                         Nước riêng:{' '}
                         {waterConfig.mode === 'per_person'
                           ? `${formatVND(waterConfig.unitPrice)}/người`
@@ -947,7 +947,7 @@ export function RoomsExcelTable({
                   </td>
 
                   {/* 2. Điện cũ (Editable) */}
-                  <td className="px-2 py-2 border-r border-slate-200 align-top">
+                  <td className="px-2 py-2 border-r border-[#D9EFF1] align-top">
                     <input
                       ref={registerInputRef(`${room.id}:elecOld`)}
                       type="number"
@@ -965,7 +965,7 @@ export function RoomsExcelTable({
                       }
                       onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'elecOld')}
                       aria-label={`Chỉ số điện cũ phòng ${room.code}`}
-                      className={`${INPUT_BASE_CLASS} border-slate-200 bg-slate-50/70 text-slate-700 focus:bg-white focus:border-[#0D9488] focus:ring-[#0D9488]/25`}
+                      className={`${INPUT_BASE_CLASS} border-[#D9EFF1] bg-[#F4FAFB] text-slate-700 focus:bg-white focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25`}
                     />
                     <span className="block text-[10px] text-slate-400 text-right mt-1">
                       kWh cũ
@@ -973,7 +973,7 @@ export function RoomsExcelTable({
                   </td>
 
                   {/* 3. Điện mới (Editable + Live diff) */}
-                  <td className="px-2 py-2 border-r border-slate-200 align-top">
+                  <td className="px-2 py-2 border-r border-[#D9EFF1] align-top">
                     <input
                       ref={registerInputRef(`${room.id}:elecNew`)}
                       type="number"
@@ -994,7 +994,7 @@ export function RoomsExcelTable({
                       className={`${INPUT_BASE_CLASS} ${
                         elecInvalid
                           ? 'border-rose-500 bg-rose-50 text-rose-800 focus:ring-rose-300'
-                          : 'border-slate-300 bg-white text-slate-900 focus:border-[#0D9488] focus:ring-[#0D9488]/25'
+                          : 'border-[#B2E5E8] bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
                       }`}
                     />
                     {elecInvalid ? (
@@ -1009,7 +1009,7 @@ export function RoomsExcelTable({
                   </td>
 
                   {/* 4. Tiền điện (Auto + Editable Override) */}
-                  <td className="px-2 py-2 border-r border-slate-200 align-top">
+                  <td className="px-2 py-2 border-r border-[#D9EFF1] align-top">
                     <input
                       ref={registerInputRef(`${room.id}:elecCost`)}
                       type="number"
@@ -1028,8 +1028,8 @@ export function RoomsExcelTable({
                       aria-label={`Tiền điện phòng ${room.code}`}
                       className={`${INPUT_BASE_CLASS} ${
                         isElecOverridden
-                          ? 'border-amber-400 bg-amber-50/70 text-amber-900 focus:border-[#0D9488] focus:ring-[#0D9488]/25'
-                          : 'border-slate-300 bg-white text-slate-900 focus:border-[#0D9488] focus:ring-[#0D9488]/25'
+                          ? 'border-amber-400 bg-amber-50/70 text-amber-900 focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
+                          : 'border-[#B2E5E8] bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
                       }`}
                     />
                     <div className="flex items-center justify-end gap-1.5 mt-1 text-[10px] tabular-nums">
@@ -1043,7 +1043,7 @@ export function RoomsExcelTable({
                               onClick={() =>
                                 updateRoomDraft(room.id, { elecCostOverrideStr: null })
                               }
-                              className="text-[#0D9488] hover:underline font-semibold"
+                              className="text-[#0FA9B3] hover:underline font-semibold"
                             >
                               Tự động
                             </button>
@@ -1063,7 +1063,7 @@ export function RoomsExcelTable({
                   </td>
 
                   {/* 5. Chỉ số / SL nước (Adaptive per room water mode, no Đơn giá khoán column) */}
-                  <td className="px-2 py-2 border-r border-slate-200 align-top">
+                  <td className="px-2 py-2 border-r border-[#D9EFF1] align-top">
                     {isMeterWater ? (
                       <>
                         <div className="grid grid-cols-2 gap-1.5">
@@ -1084,7 +1084,7 @@ export function RoomsExcelTable({
                             }
                             onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterOld')}
                             aria-label={`Chỉ số nước cũ phòng ${room.code}`}
-                            className={`${INPUT_BASE_CLASS} border-slate-200 bg-slate-50/70 text-slate-700 focus:bg-white focus:border-[#0D9488] focus:ring-[#0D9488]/25`}
+                            className={`${INPUT_BASE_CLASS} border-[#D9EFF1] bg-[#F4FAFB] text-slate-700 focus:bg-white focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25`}
                           />
                           <input
                             ref={registerInputRef(`${room.id}:waterNew`)}
@@ -1106,7 +1106,7 @@ export function RoomsExcelTable({
                             className={`${INPUT_BASE_CLASS} ${
                               waterInvalid
                                 ? 'border-rose-500 bg-rose-50 text-rose-800 focus:ring-rose-300'
-                                : 'border-slate-300 bg-white text-slate-900 focus:border-[#0D9488] focus:ring-[#0D9488]/25'
+                                : 'border-[#B2E5E8] bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
                             }`}
                           />
                         </div>
@@ -1140,7 +1140,7 @@ export function RoomsExcelTable({
                           }
                           onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterQuota')}
                           aria-label={`Số người tính nước phòng ${room.code}`}
-                          className={`${INPUT_BASE_CLASS} border-slate-300 bg-white text-slate-900 focus:border-[#0D9488] focus:ring-[#0D9488]/25`}
+                          className={`${INPUT_BASE_CLASS} border-[#B2E5E8] bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25`}
                         />
                         <p className="text-[10px] text-slate-500 text-right mt-1 tabular-nums">
                           SL người × {formatVND(waterConfig.unitPrice)}
@@ -1150,7 +1150,7 @@ export function RoomsExcelTable({
                   </td>
 
                   {/* 6. Tiền nước (Auto + Editable Override) */}
-                  <td className="px-2 py-2 border-r border-slate-200 align-top">
+                  <td className="px-2 py-2 border-r border-[#D9EFF1] align-top">
                     <input
                       ref={registerInputRef(`${room.id}:waterCost`)}
                       type="number"
@@ -1169,8 +1169,8 @@ export function RoomsExcelTable({
                       aria-label={`Tiền nước phòng ${room.code}`}
                       className={`${INPUT_BASE_CLASS} ${
                         isWaterOverridden
-                          ? 'border-amber-400 bg-amber-50/70 text-amber-900 focus:border-[#0D9488] focus:ring-[#0D9488]/25'
-                          : 'border-slate-300 bg-white text-slate-900 focus:border-[#0D9488] focus:ring-[#0D9488]/25'
+                          ? 'border-amber-400 bg-amber-50/70 text-amber-900 focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
+                          : 'border-[#B2E5E8] bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
                       }`}
                     />
                     <div className="flex items-center justify-end gap-1.5 mt-1 text-[10px] tabular-nums">
@@ -1184,7 +1184,7 @@ export function RoomsExcelTable({
                               onClick={() =>
                                 updateRoomDraft(room.id, { waterCostOverrideStr: null })
                               }
-                              className="text-[#0D9488] hover:underline font-semibold"
+                              className="text-[#0FA9B3] hover:underline font-semibold"
                             >
                               Tự động
                             </button>
@@ -1201,7 +1201,7 @@ export function RoomsExcelTable({
                   </td>
 
                   {/* 7. Tiền phòng (Separated & Editable) */}
-                  <td className="px-2 py-2 border-r border-slate-200 align-top">
+                  <td className="px-2 py-2 border-r border-[#D9EFF1] align-top">
                     <input
                       ref={registerInputRef(`${room.id}:rentPrice`)}
                       type="number"
@@ -1216,7 +1216,7 @@ export function RoomsExcelTable({
                       }
                       onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'rentPrice')}
                       aria-label={`Tiền phòng ${room.code}`}
-                      className={`${INPUT_BASE_CLASS} border-slate-300 bg-white text-slate-900 focus:border-[#0D9488] focus:ring-[#0D9488]/25`}
+                      className={`${INPUT_BASE_CLASS} border-[#B2E5E8] bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25`}
                     />
                     <span className="block text-[10px] text-slate-500 text-right mt-1 tabular-nums">
                       {formatVND(rentPrice)}
@@ -1224,7 +1224,7 @@ export function RoomsExcelTable({
                   </td>
 
                   {/* 8. Dịch vụ (Auto-includes Parking Fee minus Free Vehicles + Editable) */}
-                  <td className="px-2 py-2 border-r border-slate-200 align-top">
+                  <td className="px-2 py-2 border-r border-[#D9EFF1] align-top">
                     <input
                       ref={registerInputRef(`${room.id}:serviceTotal`)}
                       type="number"
@@ -1239,7 +1239,7 @@ export function RoomsExcelTable({
                       }
                       onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'serviceTotal')}
                       aria-label={`Phí dịch vụ phòng ${room.code}`}
-                      className={`${INPUT_BASE_CLASS} border-slate-300 bg-white text-slate-900 focus:border-[#0D9488] focus:ring-[#0D9488]/25`}
+                      className={`${INPUT_BASE_CLASS} border-[#B2E5E8] bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25`}
                     />
                     <p className="text-[10px] text-slate-500 text-right mt-1 tabular-nums leading-snug">
                       {parkingCalc.vehicleCount > 0 ? (
@@ -1256,7 +1256,7 @@ export function RoomsExcelTable({
                             )
                           </span>
                         ) : (
-                          <span className="text-[#0F766E] font-medium">
+                          <span className="text-[#0B8A93] font-medium">
                             Miễn phí gửi xe ({parkingCalc.vehicleCount}/
                             {parkingCalc.freeVehicles} xe)
                           </span>
@@ -1268,10 +1268,10 @@ export function RoomsExcelTable({
                   </td>
 
                   {/* 9. Tổng tiền kỳ này */}
-                  <td className="px-3 py-2.5 border-r border-slate-200 text-right align-top tabular-nums">
+                  <td className="px-3 py-2.5 border-r border-[#D9EFF1] text-right align-top tabular-nums">
                     <span
                       className={`text-sm font-bold ${
-                        hasInvalid ? 'text-rose-600' : 'text-[#0D9488]'
+                        hasInvalid ? 'text-rose-600' : 'text-[#0FA9B3]'
                       }`}
                     >
                       {formatVND(calc.total)}
@@ -1328,7 +1328,7 @@ export function RoomsExcelTable({
                           onClick={() => handleSaveSingleRow(row)}
                           title={`Lưu riêng phòng ${room.code}`}
                           aria-label={`Lưu riêng phòng ${room.code}`}
-                          className="min-h-[36px] px-2 py-1 rounded-lg bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors shrink-0"
+                          className="min-h-[36px] px-2 py-1 rounded-lg bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors shrink-0"
                         >
                           <Save className="w-3.5 h-3.5" />
                           <span>{isRowSaving ? '...' : 'Lưu'}</span>
@@ -1341,9 +1341,9 @@ export function RoomsExcelTable({
                         onClick={() => onOpenRoomDetail(room.id)}
                         title={`Mở chi tiết phòng ${room.code}`}
                         aria-label={`Mở chi tiết phòng ${room.code}`}
-                        className="min-h-[36px] min-w-[36px] px-2 py-1 rounded-lg bg-white border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 inline-flex items-center justify-center transition-colors shrink-0"
+                        className="min-h-[36px] min-w-[36px] px-2 py-1 rounded-lg bg-white border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 inline-flex items-center justify-center transition-colors shrink-0"
                       >
-                        <Edit3 className="w-3.5 h-3.5 text-[#0D9488]" />
+                        <Edit3 className="w-3.5 h-3.5 text-[#0FA9B3]" />
                       </button>
                     </div>
                   </td>

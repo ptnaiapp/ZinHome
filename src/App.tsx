@@ -60,17 +60,17 @@ function MainAppContent() {
 
   if (activeAccount.status === 'locked') {
     return (
-      <div className="min-h-screen bg-[#F4F6F9] flex items-center justify-center p-4">
+      <div className="min-h-screen bg-[#F4FAFB] flex items-center justify-center p-4">
         <div className="zin-card max-w-md w-full p-6 sm:p-8 text-center space-y-4">
           <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
             <Lock className="w-7 h-7" />
           </div>
           <div className="space-y-1.5">
-            <h1 className="text-xl font-bold text-slate-900">
+            <h1 className="text-xl font-bold text-[#0F292E]">
               Tài khoản đang bị tạm khóa
             </h1>
             <p className="text-sm text-slate-600 leading-relaxed">
-              Tài khoản <span className="font-semibold text-slate-900">{activeAccount.fullName}</span>{' '}
+              Tài khoản <span className="font-semibold text-[#0F292E]">{activeAccount.fullName}</span>{' '}
               (@{activeAccount.username}) hiện đã bị Admin tạm khóa quyền truy cập hệ thống Zin Home.
             </p>
             {activeAccount.note && (
@@ -96,7 +96,7 @@ function MainAppContent() {
     <Layout activeTab={effectiveTab || 'overview'} onChangeTab={setActiveTab}>
       {loadingData ? (
         <div className="space-y-4">
-          <div className="h-8 w-56 rounded-xl bg-slate-200/70 animate-pulse" />
+          <div className="h-8 w-56 rounded-xl bg-[#D9EFF1]/70 animate-pulse" />
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             {[1, 2, 3, 4].map((i) => (
               <div key={i} className="zin-card h-32 p-5 bg-white animate-pulse" />
@@ -105,10 +105,10 @@ function MainAppContent() {
         </div>
       ) : permittedTabs.length === 0 ? (
         <div className="zin-card max-w-lg mx-auto p-8 text-center space-y-3">
-          <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+          <div className="w-12 h-12 rounded-2xl bg-amber-50 text-[#F59E0B] flex items-center justify-center mx-auto">
             <ShieldAlert className="w-6 h-6" />
           </div>
-          <h1 className="text-lg font-bold text-slate-900">
+          <h1 className="text-lg font-bold text-[#0F292E]">
             Chưa có menu nào được cấp quyền
           </h1>
           <p className="text-sm text-slate-600 leading-relaxed">

@@ -17,13 +17,13 @@ import {
 } from '../types';
 
 const CONDITION_COLOR: Record<AssetCondition, string> = {
-  good: 'text-[#0D9488]',
+  good: 'text-[#0FA9B3]',
   maintenance: 'text-amber-700',
   broken: 'text-rose-700',
 };
 
 const CONDITION_DOT: Record<AssetCondition, string> = {
-  good: 'bg-[#0D9488]',
+  good: 'bg-[#0FA9B3]',
   maintenance: 'bg-amber-600',
   broken: 'bg-rose-600',
 };
@@ -155,7 +155,7 @@ export function AssetsPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-slate-900">
+          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
             Tài sản tòa nhà & Phòng
           </h1>
           <p className="text-sm text-slate-500 mt-1">
@@ -168,7 +168,7 @@ export function AssetsPage() {
             type="button"
             onClick={openCreateModal}
             disabled={buildings.length === 0}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span>Thêm tài sản</span>
@@ -194,8 +194,8 @@ export function AssetsPage() {
                 onClick={() => setScopeFilter(s.id)}
                 className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-[#0D9488] border-[#0D9488] text-white'
-                    : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                    ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                    : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
                 }`}
               >
                 {s.label}
@@ -209,7 +209,7 @@ export function AssetsPage() {
             value={selectedBuildingId}
             onChange={(e) => setSelectedBuildingId(e.target.value)}
             aria-label="Lọc theo tòa nhà"
-            className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0D9488]"
+            className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0FA9B3]"
           >
             <option value="all">Tất cả tòa nhà</option>
             {buildings.map((b) => (
@@ -223,7 +223,7 @@ export function AssetsPage() {
             value={conditionFilter}
             onChange={(e) => setConditionFilter(e.target.value as 'all' | AssetCondition)}
             aria-label="Lọc theo tình trạng"
-            className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0D9488]"
+            className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0FA9B3]"
           >
             <option value="all">Mọi tình trạng</option>
             <option value="good">Hoạt động tốt</option>
@@ -236,8 +236,8 @@ export function AssetsPage() {
       {/* Assets Grid / Table */}
       {filteredAssets.length === 0 ? (
         <div className="zin-card p-10 text-center space-y-3">
-          <Package className="w-10 h-10 text-[#0D9488] mx-auto" />
-          <h2 className="text-base font-bold text-slate-900">
+          <Package className="w-10 h-10 text-[#0FA9B3] mx-auto" />
+          <h2 className="text-base font-bold text-[#0F292E]">
             Chưa có tài sản phù hợp
           </h2>
           <p className="text-sm text-slate-500">
@@ -253,7 +253,7 @@ export function AssetsPage() {
                 <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <h3 className="text-base font-bold text-slate-900 leading-snug">
+                      <h3 className="text-base font-bold text-[#0F292E] leading-snug">
                         {ast.name}
                       </h3>
                       <p className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
@@ -261,7 +261,7 @@ export function AssetsPage() {
                         <span className="truncate">{bld?.name || 'Zin Home'}</span>
                       </p>
                     </div>
-                    <span className="text-xs font-mono font-semibold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-lg shrink-0 tabular-nums">
+                    <span className="text-xs font-mono font-semibold text-[#0F292E] bg-[#F4FAFB] border border-[#D9EFF1] px-2.5 py-1 rounded-lg shrink-0 tabular-nums">
                       SL: {ast.quantity}
                     </span>
                   </div>
@@ -297,7 +297,7 @@ export function AssetsPage() {
                         className={`min-h-[38px] pr-2 py-1 text-xs font-semibold bg-transparent focus:outline-none cursor-pointer ${CONDITION_COLOR[ast.condition]}`}
                       >
                         {(Object.keys(ASSET_CONDITION_LABELS) as AssetCondition[]).map((c) => (
-                          <option key={c} value={c} className="text-slate-900">
+                          <option key={c} value={c} className="text-[#0F292E]">
                             {ASSET_CONDITION_LABELS[c]}
                           </option>
                         ))}
@@ -316,7 +316,7 @@ export function AssetsPage() {
                           type="button"
                           onClick={() => openEditModal(ast)}
                           aria-label={`Chỉnh sửa ${ast.name}`}
-                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                          className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-[#F4FAFB] hover:text-[#0F292E] transition-colors"
                         >
                           <Edit3 className="w-4 h-4" />
                         </button>
@@ -342,17 +342,17 @@ export function AssetsPage() {
 
       {/* Add / Edit Asset Modal */}
       {modalOpen && canSubmitModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl max-h-[90vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">
+        <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl max-h-[90vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-[#D9EFF1] flex items-center justify-between">
+              <h2 className="text-base font-bold text-[#0F292E]">
                 {editingAsset ? 'Chỉnh sửa tài sản' : 'Thêm tài sản mới'}
               </h2>
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
                 aria-label="Đóng biểu mẫu tài sản"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-[#F4FAFB]"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -369,7 +369,7 @@ export function AssetsPage() {
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder="Ví dụ: Máy giặt LG 10kg, Máy lạnh Daikin, Tủ lạnh..."
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                 />
               </div>
 
@@ -386,7 +386,7 @@ export function AssetsPage() {
                       const firstR = rooms.find((r) => r.buildingId === bId);
                       setFormRoomId(firstR?.id || '');
                     }}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {buildings.map((b) => (
                       <option key={b.id} value={b.id}>
@@ -403,7 +403,7 @@ export function AssetsPage() {
                   <select
                     value={formScope}
                     onChange={(e) => setFormScope(e.target.value as AssetScope)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     <option value="building">Chung tòa nhà</option>
                     <option value="room">Gán riêng vào phòng</option>
@@ -424,7 +424,7 @@ export function AssetsPage() {
                     <select
                       value={formRoomId}
                       onChange={(e) => setFormRoomId(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                     >
                       {roomsInFormBuilding.map((rm) => (
                         <option key={rm.id} value={rm.id}>
@@ -444,7 +444,7 @@ export function AssetsPage() {
                   <select
                     value={formCategory}
                     onChange={(e) => setFormCategory(e.target.value)}
-                    className="w-full min-h-[42px] px-2.5 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-2.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {ASSET_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -462,7 +462,7 @@ export function AssetsPage() {
                     min={1}
                     value={formQty}
                     onChange={(e) => setFormQty(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -472,7 +472,7 @@ export function AssetsPage() {
                   <select
                     value={formCondition}
                     onChange={(e) => setFormCondition(e.target.value as AssetCondition)}
-                    className="w-full min-h-[42px] px-2.5 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-2.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     <option value="good">Hoạt động tốt</option>
                     <option value="maintenance">Cần bảo trì</option>
@@ -490,7 +490,7 @@ export function AssetsPage() {
                   value={formNote}
                   onChange={(e) => setFormNote(e.target.value)}
                   placeholder="Ví dụ: Mới vệ sinh định kỳ, còn bảo hành..."
-                  className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                  className="w-full px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                 />
               </div>
 
@@ -498,14 +498,14 @@ export function AssetsPage() {
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-medium text-slate-700"
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
                   disabled={formScope === 'room' && roomsInFormBuilding.length === 0}
-                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 text-white text-sm font-semibold"
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 text-white text-sm font-semibold"
                 >
                   {editingAsset ? 'Lưu thay đổi' : 'Thêm tài sản'}
                 </button>

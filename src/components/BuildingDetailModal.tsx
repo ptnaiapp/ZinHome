@@ -102,7 +102,7 @@ function SlideThumbnail({
       type="button"
       onClick={onSelect}
       className={`relative w-20 h-14 rounded-xl overflow-hidden border-2 shrink-0 transition-all ${
-        isActive ? 'border-[#0D9488] ring-2 ring-[#0D9488]/25' : 'border-[#E2E8F0] opacity-80 hover:opacity-100'
+        isActive ? 'border-[#0FA9B3] ring-2 ring-[#0FA9B3]/25' : 'border-[#D9EFF1] opacity-80 hover:opacity-100'
       }`}
     >
       {src ? (
@@ -111,7 +111,7 @@ function SlideThumbnail({
         <div className="w-full h-full bg-slate-100" />
       )}
       {isCover && (
-        <span className="absolute top-1 left-1 w-4 h-4 rounded-full bg-[#0D9488] text-white flex items-center justify-center">
+        <span className="absolute top-1 left-1 w-4 h-4 rounded-full bg-[#0FA9B3] text-white flex items-center justify-center">
           <Star className="w-2.5 h-2.5 fill-current" />
         </span>
       )}
@@ -499,19 +499,19 @@ export function BuildingDetailModal({
   ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full sm:max-w-4xl rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-2xl max-h-[93vh] flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full sm:max-w-4xl rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-2xl max-h-[93vh] flex flex-col overflow-hidden">
         {/* Modal Header */}
-        <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-start justify-between gap-3 bg-white shrink-0">
+        <div className="px-5 py-4 border-b border-[#D9EFF1] flex items-start justify-between gap-3 bg-white shrink-0">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5 flex-wrap">
-              <h2 className="text-lg font-bold text-slate-900 truncate">{draft.name || 'Hồ sơ tòa nhà'}</h2>
+              <h2 className="text-lg font-bold text-[#0F292E] truncate">{draft.name || 'Hồ sơ tòa nhà'}</h2>
               {getEffectiveBuildingDistrict(draft) && (
                 <span className="text-xs font-bold text-white bg-[#0FA9B3] px-2.5 py-0.5 rounded-lg whitespace-nowrap">
                   {getEffectiveBuildingDistrict(draft)}
                 </span>
               )}
-              <span className="text-xs font-semibold text-[#0D9488] bg-teal-50 px-2.5 py-1 rounded-lg tabular-nums">
+              <span className="text-xs font-semibold text-[#0FA9B3] bg-[#E6F7F8] px-2.5 py-1 rounded-lg tabular-nums">
                 {roomCount} phòng · Còn {vacantCount} trống
               </span>
             </div>
@@ -528,7 +528,7 @@ export function BuildingDetailModal({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-5 pt-2 border-b border-[#E2E8F0] flex items-center gap-1 overflow-x-auto bg-slate-50/50 shrink-0">
+        <div className="px-5 pt-2 border-b border-[#D9EFF1] flex items-center gap-1 overflow-x-auto bg-slate-50/50 shrink-0">
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -538,8 +538,8 @@ export function BuildingDetailModal({
                 onClick={() => setActiveTab(tab.id)}
                 className={`min-h-[42px] px-3.5 py-2 text-xs sm:text-sm font-semibold border-b-2 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   active
-                    ? 'border-[#0D9488] text-[#0D9488] bg-white rounded-t-lg'
-                    : 'border-transparent text-slate-600 hover:text-slate-900'
+                    ? 'border-[#0FA9B3] text-[#0FA9B3] bg-white rounded-t-lg'
+                    : 'border-transparent text-slate-600 hover:text-[#0F292E]'
                 }`}
               >
                 <span>{tab.label}</span>
@@ -560,7 +560,7 @@ export function BuildingDetailModal({
               <section className="space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900">
+                    <h3 className="text-sm font-bold text-[#0F292E]">
                       Bộ sưu tập hình ảnh tòa nhà ({draft.images.length}/15)
                     </h3>
                     <p className="text-xs text-slate-500">
@@ -581,7 +581,7 @@ export function BuildingDetailModal({
                         type="button"
                         disabled={uploadingMedia}
                         onClick={() => slideUploadRef.current?.click()}
-                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                       >
                         <ImagePlus className="w-4 h-4" />
                         <span>{uploadingMedia ? 'Đang xử lý...' : 'Tải ảnh từ máy'}</span>
@@ -598,7 +598,7 @@ export function BuildingDetailModal({
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    <div className="relative aspect-[16/9] w-full rounded-2xl overflow-hidden bg-slate-100 border border-[#E2E8F0]">
+                    <div className="relative aspect-[16/9] w-full rounded-2xl overflow-hidden bg-slate-100 border border-[#D9EFF1]">
                       {activeSlideSrc ? (
                         <img
                           src={activeSlideSrc}
@@ -625,7 +625,7 @@ export function BuildingDetailModal({
                               setSlideIdx((prev) => (prev - 1 + draft.images.length) % draft.images.length)
                             }
                             aria-label="Ảnh trước"
-                            className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 hover:bg-white text-slate-900 shadow-md flex items-center justify-center transition-colors"
+                            className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 hover:bg-white text-[#0F292E] shadow-md flex items-center justify-center transition-colors"
                           >
                             <ChevronLeft className="w-5 h-5" />
                           </button>
@@ -633,7 +633,7 @@ export function BuildingDetailModal({
                             type="button"
                             onClick={() => setSlideIdx((prev) => (prev + 1) % draft.images.length)}
                             aria-label="Ảnh tiếp theo"
-                            className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 hover:bg-white text-slate-900 shadow-md flex items-center justify-center transition-colors"
+                            className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-white/90 hover:bg-white text-[#0F292E] shadow-md flex items-center justify-center transition-colors"
                           >
                             <ChevronRight className="w-5 h-5" />
                           </button>
@@ -642,7 +642,7 @@ export function BuildingDetailModal({
 
                       {/* Top Action Bar inside Slide */}
                       <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
-                        <span className="px-2.5 py-1 rounded-lg bg-slate-900/70 text-white text-xs font-semibold tabular-nums">
+                        <span className="px-2.5 py-1 rounded-lg bg-[#0F292E]/70 text-white text-xs font-semibold tabular-nums">
                           {safeSlideIdx + 1} / {draft.images.length}
                           {draft.coverImageIndex === safeSlideIdx ? ' · Ảnh bìa' : ''}
                         </span>
@@ -664,7 +664,7 @@ export function BuildingDetailModal({
                             <button
                               type="button"
                               onClick={() => handleSetCover(safeSlideIdx)}
-                              className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-white text-[#0D9488] text-xs font-semibold inline-flex items-center gap-1 shadow-sm"
+                              className="min-h-[36px] px-2.5 py-1.5 rounded-lg bg-white/90 hover:bg-white text-[#0FA9B3] text-xs font-semibold inline-flex items-center gap-1 shadow-sm"
                             >
                               <Star className="w-3.5 h-3.5" />
                               <span>Đặt ảnh bìa</span>
@@ -685,7 +685,7 @@ export function BuildingDetailModal({
 
                       {/* Indicator Dots */}
                       {draft.images.length > 1 && (
-                        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-900/45">
+                        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0F292E]/45">
                           {draft.images.map((_, idx) => (
                             <button
                               key={idx}
@@ -726,13 +726,13 @@ export function BuildingDetailModal({
                         value={imageUrlInput}
                         onChange={(e) => setImageUrlInput(e.target.value)}
                         placeholder="Hoặc dán đường dẫn ảnh (https://...)"
-                        className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[42px] pl-9 pr-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={handleAddSlideUrl}
-                      className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap"
+                      className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-slate-800 text-xs font-semibold whitespace-nowrap"
                     >
                       + Thêm link ảnh
                     </button>
@@ -744,8 +744,8 @@ export function BuildingDetailModal({
               <section className="pt-6 border-t border-slate-100 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                      <MapIcon className="w-4 h-4 text-[#0D9488]" />
+                    <h3 className="text-sm font-bold text-[#0F292E] flex items-center gap-2">
+                      <MapIcon className="w-4 h-4 text-[#0FA9B3]" />
                       <span>Mặt bằng tòa nhà & Ghi chú kết cấu</span>
                     </h3>
                     <p className="text-xs text-slate-500">
@@ -765,9 +765,9 @@ export function BuildingDetailModal({
                         type="button"
                         disabled={uploadingMedia}
                         onClick={() => floorPlanUploadRef.current?.click()}
-                        className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
                       >
-                        <Upload className="w-3.5 h-3.5 text-[#0D9488]" />
+                        <Upload className="w-3.5 h-3.5 text-[#0FA9B3]" />
                         <span>Tải ảnh mặt bằng</span>
                       </button>
                     </div>
@@ -775,7 +775,7 @@ export function BuildingDetailModal({
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-start">
-                  <div className="rounded-2xl border border-[#E2E8F0] bg-slate-50 overflow-hidden">
+                  <div className="rounded-2xl border border-[#D9EFF1] bg-slate-50 overflow-hidden">
                     {floorPlanSrc ? (
                       <div className="relative aspect-[4/3] w-full">
                         <img
@@ -795,7 +795,7 @@ export function BuildingDetailModal({
                               setZoomImageSrc(floorPlanSrc);
                               setZoomTitle(`Mặt bằng tòa nhà — ${draft.name}`);
                             }}
-                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white/95 border border-[#E2E8F0] text-slate-800 text-xs font-semibold inline-flex items-center gap-1 shadow-xs"
+                            className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white/95 border border-[#D9EFF1] text-slate-800 text-xs font-semibold inline-flex items-center gap-1 shadow-xs"
                           >
                             <Maximize2 className="w-3.5 h-3.5" />
                             <span>Phóng to</span>
@@ -810,7 +810,7 @@ export function BuildingDetailModal({
                                 await persistDraftImmediate({ ...draft, floorPlanImage: '' });
                               }}
                               aria-label="Xóa ảnh mặt bằng"
-                              className="min-h-[34px] px-2 py-1 rounded-lg bg-white/95 border border-[#E2E8F0] text-rose-600 text-xs font-semibold shadow-xs"
+                              className="min-h-[34px] px-2 py-1 rounded-lg bg-white/95 border border-[#D9EFF1] text-rose-600 text-xs font-semibold shadow-xs"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -836,7 +836,7 @@ export function BuildingDetailModal({
                         value={draft.floorPlanNote}
                         onChange={(e) => setDraft({ ...draft, floorPlanNote: e.target.value })}
                         placeholder="Ví dụ: Tầng 1 để xe + 2 phòng, tầng 2-4 mỗi tầng 4 phòng, lối thoát hiểm phía sau..."
-                        className="w-full px-3 py-2.5 rounded-xl border border-[#E2E8F0] text-sm disabled:bg-slate-50 focus:outline-none focus:border-[#0D9488]"
+                        className="w-full px-3 py-2.5 rounded-xl border border-[#D9EFF1] text-sm disabled:bg-slate-50 focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     {canEdit && (
@@ -846,12 +846,12 @@ export function BuildingDetailModal({
                           value={floorPlanUrlInput}
                           onChange={(e) => setFloorPlanUrlInput(e.target.value)}
                           placeholder="Hoặc dán link ảnh mặt bằng..."
-                          className="flex-1 min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs focus:outline-none focus:border-[#0D9488]"
+                          className="flex-1 min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs focus:outline-none focus:border-[#0FA9B3]"
                         />
                         <button
                           type="button"
                           onClick={handleSetFloorPlanUrl}
-                          className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                          className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
                         >
                           Áp dụng link
                         </button>
@@ -876,7 +876,7 @@ export function BuildingDetailModal({
                     required
                     value={draft.name}
                     onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -891,7 +891,7 @@ export function BuildingDetailModal({
                     onChange={(e) =>
                       setDraft({ ...draft, totalFloors: Math.max(1, Number(e.target.value) || 1) })
                     }
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -903,7 +903,7 @@ export function BuildingDetailModal({
                     required
                     value={draft.address}
                     onChange={(e) => setDraft({ ...draft, address: e.target.value })}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -924,7 +924,7 @@ export function BuildingDetailModal({
                     value={draft.operationNote}
                     onChange={(e) => setDraft({ ...draft, operationNote: e.target.value })}
                     placeholder="Ví dụ: Khóa vân tay 2 lớp, giờ thu rác, thông tin đồng hồ tổng..."
-                    className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
               </div>
@@ -932,7 +932,7 @@ export function BuildingDetailModal({
               {/* Utility Pricing Configuration */}
               <div className="pt-5 border-t border-slate-100 space-y-4">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
+                  <h3 className="text-sm font-bold text-[#0F292E]">
                     Cấu hình đơn giá điện, nước & dịch vụ mặc định
                   </h3>
                   <p className="text-xs text-slate-500">
@@ -968,17 +968,17 @@ export function BuildingDetailModal({
                           onClick={() => setDraft({ ...draft, waterMode: opt.id })}
                           className={`p-3.5 rounded-xl border text-left transition-all flex items-start justify-between gap-3 ${
                             active
-                              ? 'border-[#0D9488] bg-teal-50/70 ring-2 ring-[#0D9488]/20'
-                              : 'border-[#E2E8F0] bg-white hover:bg-slate-50'
+                              ? 'border-[#0FA9B3] bg-[#E6F7F8]/70 ring-2 ring-[#0FA9B3]/20'
+                              : 'border-[#D9EFF1] bg-white hover:bg-slate-50'
                           }`}
                         >
                           <div className="space-y-1">
-                            <p className="text-sm font-semibold text-slate-900">{opt.title}</p>
+                            <p className="text-sm font-semibold text-[#0F292E]">{opt.title}</p>
                             <p className="text-xs text-slate-600 leading-relaxed">{opt.desc}</p>
                           </div>
                           <span
                             className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
-                              active ? 'border-[#0D9488] bg-[#0D9488] text-white' : 'border-slate-300'
+                              active ? 'border-[#0FA9B3] bg-[#0FA9B3] text-white' : 'border-slate-300'
                             }`}
                           >
                             {active && <Check className="w-3 h-3" />}
@@ -1002,7 +1002,7 @@ export function BuildingDetailModal({
                       onChange={(e) =>
                         setDraft({ ...draft, defaultElecPrice: Math.max(0, Number(e.target.value) || 0) })
                       }
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                   </div>
 
@@ -1022,7 +1022,7 @@ export function BuildingDetailModal({
                             defaultWaterPrice: Math.max(0, Number(e.target.value) || 0),
                           })
                         }
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                   ) : (
@@ -1041,7 +1041,7 @@ export function BuildingDetailModal({
                             waterPerPersonPrice: Math.max(0, Number(e.target.value) || 0),
                           })
                         }
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#0D9488] bg-teal-50/40 text-sm font-mono tabular-nums focus:outline-none"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#0FA9B3] bg-[#E6F7F8]/40 text-sm font-mono tabular-nums focus:outline-none"
                       />
                     </div>
                   )}
@@ -1058,7 +1058,7 @@ export function BuildingDetailModal({
                       onChange={(e) =>
                         setDraft({ ...draft, defaultServiceFee: Math.max(0, Number(e.target.value) || 0) })
                       }
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                   </div>
                   <div>
@@ -1074,10 +1074,10 @@ export function BuildingDetailModal({
                         const val = Math.max(0, Number(e.target.value) || 0);
                         setDraft({ ...draft, vehicleFee: val, defaultParkingFee: val });
                       }}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                   </div>
-                  <div className="sm:col-span-2 p-3.5 rounded-xl bg-teal-50/50 border border-teal-200/80 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  <div className="sm:col-span-2 p-3.5 rounded-xl bg-[#E6F7F8]/50 border border-[#B2E5E8]/80 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
                     <div>
                       <label className="block text-xs font-semibold text-slate-800 mb-1">
                         Số xe miễn phí / phòng (xe)
@@ -1097,21 +1097,21 @@ export function BuildingDetailModal({
                             ),
                           })
                         }
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div className="text-xs text-slate-600 leading-relaxed tabular-nums">
-                      <span className="font-semibold text-slate-900 block mb-0.5">
+                      <span className="font-semibold text-[#0F292E] block mb-0.5">
                         Chính sách tính phí xe tự động:
                       </span>
                       {(draft.freeVehiclesPerRoom ?? 0) > 0 ? (
                         <span>
                           Miễn phí{' '}
-                          <strong className="text-[#0F766E]">
+                          <strong className="text-[#0B8A93]">
                             {draft.freeVehiclesPerRoom} xe/phòng
                           </strong>
                           . Từ xe thứ {(draft.freeVehiclesPerRoom ?? 0) + 1} trở đi tính{' '}
-                          <strong className="text-slate-900">
+                          <strong className="text-[#0F292E]">
                             {formatVND(draft.vehicleFee ?? draft.defaultParkingFee)}
                           </strong>
                           /xe/tháng.
@@ -1119,7 +1119,7 @@ export function BuildingDetailModal({
                       ) : (
                         <span>
                           Chưa miễn phí xe (0 xe). Mỗi xe tính{' '}
-                          <strong className="text-slate-900">
+                          <strong className="text-[#0F292E]">
                             {formatVND(draft.vehicleFee ?? draft.defaultParkingFee)}
                           </strong>
                           /xe/tháng.
@@ -1159,7 +1159,7 @@ export function BuildingDetailModal({
                     value={draft.landlordName}
                     onChange={(e) => setDraft({ ...draft, landlordName: e.target.value })}
                     placeholder="Ông/Bà..."
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1172,14 +1172,14 @@ export function BuildingDetailModal({
                       value={draft.landlordPhone}
                       onChange={(e) => setDraft({ ...draft, landlordPhone: e.target.value })}
                       placeholder="09xx xxx xxx"
-                      className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                     {draft.landlordPhone && (
                       <>
                         <a
                           href={`tel:${draft.landlordPhone.replace(/\s+/g, '')}`}
                           aria-label="Gọi chủ nhà"
-                          className="min-h-[42px] px-3 rounded-xl bg-teal-50 text-[#0D9488] hover:bg-teal-100 inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+                          className="min-h-[42px] px-3 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] hover:bg-teal-100 inline-flex items-center gap-1 text-xs font-semibold shrink-0"
                         >
                           <Phone className="w-3.5 h-3.5" />
                           <span className="hidden sm:inline">Gọi</span>
@@ -1188,9 +1188,9 @@ export function BuildingDetailModal({
                           type="button"
                           onClick={handleCopyPhone}
                           aria-label="Sao chép SĐT chủ nhà"
-                          className="min-h-[42px] px-3 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+                          className="min-h-[42px] px-3 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1 text-xs font-semibold shrink-0"
                         >
-                          {copiedPhone ? <Check className="w-3.5 h-3.5 text-[#0D9488]" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedPhone ? <Check className="w-3.5 h-3.5 text-[#0FA9B3]" /> : <Copy className="w-3.5 h-3.5" />}
                         </button>
                       </>
                     )}
@@ -1204,7 +1204,7 @@ export function BuildingDetailModal({
                     type="date"
                     value={draft.leaseStart}
                     onChange={(e) => setDraft({ ...draft, leaseStart: e.target.value })}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1219,7 +1219,7 @@ export function BuildingDetailModal({
                             ? 'text-rose-600'
                             : alerts.leaseSeverity === 'warning'
                               ? 'text-amber-700'
-                              : 'text-[#0D9488]'
+                              : 'text-[#0FA9B3]'
                         }`}
                       >
                         {alerts.leaseDaysLeft >= 0
@@ -1232,7 +1232,7 @@ export function BuildingDetailModal({
                     type="date"
                     value={draft.leaseEnd}
                     onChange={(e) => setDraft({ ...draft, leaseEnd: e.target.value })}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
               </div>
@@ -1241,7 +1241,7 @@ export function BuildingDetailModal({
               <div className="pt-5 border-t border-slate-100 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-bold text-slate-900">
+                    <h3 className="text-sm font-bold text-[#0F292E]">
                       File hợp đồng thuê nhà nguyên căn ({draft.leaseFiles.length}/15)
                     </h3>
                     <p className="text-xs text-slate-500">
@@ -1262,7 +1262,7 @@ export function BuildingDetailModal({
                         type="button"
                         disabled={uploadingMedia}
                         onClick={() => leaseFileUploadRef.current?.click()}
-                        className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                        className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center gap-1.5"
                       >
                         <Upload className="w-4 h-4" />
                         <span>{uploadingMedia ? 'Đang tải...' : 'Tải lên Hợp đồng (Ảnh / PDF)'}</span>
@@ -1278,19 +1278,19 @@ export function BuildingDetailModal({
                       value={leaseLinkTitle}
                       onChange={(e) => setLeaseLinkTitle(e.target.value)}
                       placeholder="Tên file (VD: HĐ thuê nguyên căn PDF)"
-                      className="sm:col-span-4 min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs focus:outline-none focus:border-[#0D9488]"
+                      className="sm:col-span-4 min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs focus:outline-none focus:border-[#0FA9B3]"
                     />
                     <input
                       type="url"
                       value={leaseLinkUrl}
                       onChange={(e) => setLeaseLinkUrl(e.target.value)}
                       placeholder="Dán link Google Drive / PDF (https://...)"
-                      className="sm:col-span-6 min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-xs focus:outline-none focus:border-[#0D9488]"
+                      className="sm:col-span-6 min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs focus:outline-none focus:border-[#0FA9B3]"
                     />
                     <button
                       type="button"
                       onClick={handleAddLeaseLink}
-                      className="sm:col-span-2 min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-800 whitespace-nowrap"
+                      className="sm:col-span-2 min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-xs font-semibold text-slate-800 whitespace-nowrap"
                     >
                       + Lưu link
                     </button>
@@ -1303,7 +1303,7 @@ export function BuildingDetailModal({
                     <p className="text-sm text-slate-600">Chưa có tệp hợp đồng nào được đính kèm.</p>
                   </div>
                 ) : (
-                  <div className="divide-y divide-slate-100 rounded-2xl border border-[#E2E8F0] overflow-hidden bg-white">
+                  <div className="divide-y divide-slate-100 rounded-2xl border border-[#D9EFF1] overflow-hidden bg-white">
                     {draft.leaseFiles.map((file) => {
                       const isPdf = file.mimeType === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
                       return (
@@ -1314,13 +1314,13 @@ export function BuildingDetailModal({
                           <div className="flex items-center gap-3 min-w-0">
                             <div
                               className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                                isPdf ? 'bg-rose-50 text-rose-600' : 'bg-teal-50 text-[#0D9488]'
+                                isPdf ? 'bg-rose-50 text-rose-600' : 'bg-[#E6F7F8] text-[#0FA9B3]'
                               }`}
                             >
                               <FileText className="w-5 h-5" />
                             </div>
                             <div className="min-w-0">
-                              <p className="text-sm font-semibold text-slate-900 truncate">{file.name}</p>
+                              <p className="text-sm font-semibold text-[#0F292E] truncate">{file.name}</p>
                               <p className="text-xs text-slate-500 tabular-nums">
                                 {isPdf ? 'Tài liệu PDF' : 'Hình ảnh'} · {file.sizeLabel || 'Đã lưu'} · Tải lên{' '}
                                 {file.uploadedAt}
@@ -1332,7 +1332,7 @@ export function BuildingDetailModal({
                             <button
                               type="button"
                               onClick={() => handleViewLeaseFile(file)}
-                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#E6F7F8] hover:bg-teal-100 text-[#0B8A93] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                             >
                               <Eye className="w-3.5 h-3.5" />
                               <span>Xem hợp đồng</span>
@@ -1341,7 +1341,7 @@ export function BuildingDetailModal({
                               type="button"
                               onClick={() => handleDownloadLeaseFile(file)}
                               aria-label={`Tải xuống ${file.name}`}
-                              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
                             >
                               <Download className="w-3.5 h-3.5" />
                               <span className="hidden sm:inline">Tải xuống</span>
@@ -1371,7 +1371,7 @@ export function BuildingDetailModal({
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-[#0F292E] flex items-center gap-2">
                     <Flame className="w-4 h-4 text-amber-600" />
                     <span>Theo dõi hạn kiểm định & bảo dưỡng thiết bị PCCC</span>
                   </h3>
@@ -1383,7 +1383,7 @@ export function BuildingDetailModal({
                   <button
                     type="button"
                     onClick={() => openPcccForm()}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 self-start sm:self-auto"
                   >
                     <Plus className="w-4 h-4" />
                     <span>Thêm thiết bị PCCC</span>
@@ -1394,10 +1394,10 @@ export function BuildingDetailModal({
               {showAddPccc && (
                 <form
                   onSubmit={handleSavePccc}
-                  className="p-4 rounded-2xl border border-[#0D9488]/30 bg-teal-50/35 space-y-3"
+                  className="p-4 rounded-2xl border border-[#0FA9B3]/30 bg-[#E6F7F8]/35 space-y-3"
                 >
                   <div className="flex items-center justify-between">
-                    <h4 className="text-sm font-bold text-slate-900">
+                    <h4 className="text-sm font-bold text-[#0F292E]">
                       {editingPcccId ? 'Cập nhật thiết bị PCCC' : 'Thêm thiết bị PCCC mới'}
                     </h4>
                     <button
@@ -1422,7 +1422,7 @@ export function BuildingDetailModal({
                         value={pName}
                         onChange={(e) => setPName(e.target.value)}
                         placeholder="Ví dụ: Bình chữa cháy bột ABC 4kg, Đèn sự cố..."
-                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div>
@@ -1432,7 +1432,7 @@ export function BuildingDetailModal({
                         min={1}
                         value={pQty}
                         onChange={(e) => setPQty(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div>
@@ -1442,7 +1442,7 @@ export function BuildingDetailModal({
                         value={pLocation}
                         onChange={(e) => setPLocation(e.target.value)}
                         placeholder="Hành lang tầng 1-3..."
-                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div>
@@ -1453,7 +1453,7 @@ export function BuildingDetailModal({
                         type="date"
                         value={pLastChecked}
                         onChange={(e) => setPLastChecked(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div>
@@ -1465,7 +1465,7 @@ export function BuildingDetailModal({
                         required
                         value={pExpiryDate}
                         onChange={(e) => setPExpiryDate(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div className="sm:col-span-3">
@@ -1475,7 +1475,7 @@ export function BuildingDetailModal({
                         value={pNote}
                         onChange={(e) => setPNote(e.target.value)}
                         placeholder="Đơn vị nạp bình, tình trạng áp suất..."
-                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                   </div>
@@ -1483,13 +1483,13 @@ export function BuildingDetailModal({
                     <button
                       type="button"
                       onClick={() => setShowAddPccc(false)}
-                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-slate-700"
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs font-semibold text-slate-700"
                     >
                       Hủy
                     </button>
                     <button
                       type="submit"
-                      className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0D9488] text-white text-xs font-semibold"
+                      className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0FA9B3] text-white text-xs font-semibold"
                     >
                       {editingPcccId ? 'Lưu thiết bị' : 'Thêm thiết bị'}
                     </button>
@@ -1516,12 +1516,12 @@ export function BuildingDetailModal({
                             ? 'bg-rose-50/65 border-rose-200'
                             : isExpiring
                               ? 'bg-amber-50/75 border-amber-200'
-                              : 'bg-white border-[#E2E8F0]'
+                              : 'bg-white border-[#D9EFF1]'
                         }`}
                       >
                         <div className="space-y-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-bold text-slate-900">{item.name}</span>
+                            <span className="text-sm font-bold text-[#0F292E]">{item.name}</span>
                             <span className="text-xs font-semibold text-slate-600 tabular-nums">
                               · SL: {item.quantity}
                             </span>
@@ -1532,7 +1532,7 @@ export function BuildingDetailModal({
                                     ? 'text-rose-700'
                                     : isExpiring
                                       ? 'text-amber-800'
-                                      : 'text-[#0D9488]'
+                                      : 'text-[#0FA9B3]'
                                 }`}
                               >
                                 ·{' '}
@@ -1558,21 +1558,21 @@ export function BuildingDetailModal({
                               <button
                                 type="button"
                                 onClick={() => handleExtendPccc(item, 6)}
-                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
                               >
                                 +6 tháng
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleExtendPccc(item, 12)}
-                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
                               >
                                 +12 tháng
                               </button>
                               <button
                                 type="button"
                                 onClick={() => openPcccForm(item)}
-                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
                               >
                                 Sửa
                               </button>
@@ -1602,7 +1602,7 @@ export function BuildingDetailModal({
             <div className="space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">Nội quy sinh hoạt & An toàn tòa nhà</h3>
+                  <h3 className="text-sm font-bold text-[#0F292E]">Nội quy sinh hoạt & An toàn tòa nhà</h3>
                   <p className="text-xs text-slate-500">
                     Chỉnh sửa linh hoạt theo từng tòa nhà và sao chép nhanh để gửi khách mới qua Zalo.
                   </p>
@@ -1612,7 +1612,7 @@ export function BuildingDetailModal({
                     <button
                       type="button"
                       onClick={() => setDraft({ ...draft, houseRules: DEFAULT_HOUSE_RULES })}
-                      className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700"
+                      className="min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-xs font-semibold text-slate-700"
                     >
                       Dùng mẫu chuẩn
                     </button>
@@ -1620,7 +1620,7 @@ export function BuildingDetailModal({
                   <button
                     type="button"
                     onClick={handleCopyHouseRules}
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1.5"
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#E6F7F8] hover:bg-teal-100 border border-[#B2E5E8] text-[#0B8A93] text-xs font-semibold inline-flex items-center gap-1.5"
                   >
                     {copiedRules ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                     <span>{copiedRules ? 'Đã sao chép nội quy' : 'Sao chép nội quy gửi Zalo'}</span>
@@ -1634,14 +1634,14 @@ export function BuildingDetailModal({
                 value={draft.houseRules}
                 onChange={(e) => setDraft({ ...draft, houseRules: e.target.value })}
                 placeholder="Nhập nội quy giờ giấc, gửi xe, PCCC, giữ vệ sinh chung..."
-                className="w-full px-4 py-3 rounded-2xl border border-[#E2E8F0] text-sm leading-relaxed disabled:bg-slate-50 focus:outline-none focus:border-[#0D9488]"
+                className="w-full px-4 py-3 rounded-2xl border border-[#D9EFF1] text-sm leading-relaxed disabled:bg-slate-50 focus:outline-none focus:border-[#0FA9B3]"
               />
             </div>
           )}
         </div>
 
         {/* Modal Footer */}
-        <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="px-5 py-3.5 border-t border-[#D9EFF1] bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div>
             {canDelete && (!confirmDelete ? (
               <button
@@ -1670,7 +1670,7 @@ export function BuildingDetailModal({
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(false)}
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-xs font-medium text-slate-700"
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs font-medium text-slate-700"
                 >
                   Hủy
                 </button>
@@ -1682,7 +1682,7 @@ export function BuildingDetailModal({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               Đóng
             </button>
@@ -1690,7 +1690,7 @@ export function BuildingDetailModal({
               <button
                 type="button"
                 onClick={() => handleSaveAll()}
-                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold inline-flex items-center gap-1.5"
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold inline-flex items-center gap-1.5"
               >
                 <UserCheck className="w-4 h-4" />
                 <span>Lưu hồ sơ tòa nhà</span>
@@ -1729,17 +1729,17 @@ export function BuildingDetailModal({
       {/* Inline Lease Document Viewer Modal (Images & PDF) */}
       {viewerLeaseFile && (
         <div className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-xs p-3 sm:p-6 flex items-center justify-center">
-          <div className="bg-white w-full max-w-4xl h-[88vh] rounded-2xl border border-[#E2E8F0] shadow-2xl flex flex-col overflow-hidden">
-            <div className="px-4 py-3 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+          <div className="bg-white w-full max-w-4xl h-[88vh] rounded-2xl border border-[#D9EFF1] shadow-2xl flex flex-col overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#D9EFF1] flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-sm font-bold text-slate-900 truncate">{viewerLeaseFile.file.name}</p>
+                <p className="text-sm font-bold text-[#0F292E] truncate">{viewerLeaseFile.file.name}</p>
                 <p className="text-xs text-slate-500">Hợp đồng thuê nhà nguyên căn · {draft.name}</p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => handleDownloadLeaseFile(viewerLeaseFile.file)}
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0D9488] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0FA9B3] text-white text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Tải xuống</span>
@@ -1748,7 +1748,7 @@ export function BuildingDetailModal({
                   type="button"
                   onClick={() => setViewerLeaseFile(null)}
                   aria-label="Đóng xem hợp đồng"
-                  className="min-h-[38px] min-w-[38px] rounded-xl border border-[#E2E8F0] flex items-center justify-center text-slate-600 hover:bg-slate-100"
+                  className="min-h-[38px] min-w-[38px] rounded-xl border border-[#D9EFF1] flex items-center justify-center text-slate-600 hover:bg-slate-100"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1758,17 +1758,17 @@ export function BuildingDetailModal({
             <div className="flex-1 bg-slate-100 overflow-auto p-3 sm:p-5 flex items-center justify-center">
               {viewerLeaseFile.dataUrl.startsWith('http://') ||
               viewerLeaseFile.dataUrl.startsWith('https://') ? (
-                <div className="bg-white rounded-2xl border border-[#E2E8F0] p-6 max-w-md w-full text-center space-y-4">
-                  <FileText className="w-10 h-10 text-[#0D9488] mx-auto" />
+                <div className="bg-white rounded-2xl border border-[#D9EFF1] p-6 max-w-md w-full text-center space-y-4">
+                  <FileText className="w-10 h-10 text-[#0FA9B3] mx-auto" />
                   <div className="space-y-1">
-                    <p className="text-sm font-bold text-slate-900">{viewerLeaseFile.file.name}</p>
+                    <p className="text-sm font-bold text-[#0F292E]">{viewerLeaseFile.file.name}</p>
                     <p className="text-xs text-slate-500 break-all">{viewerLeaseFile.dataUrl}</p>
                   </div>
                   <a
                     href={viewerLeaseFile.dataUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center justify-center gap-2"
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center justify-center gap-2"
                   >
                     <Link2 className="w-4 h-4" />
                     <span>Mở liên kết tài liệu</span>
@@ -1779,7 +1779,7 @@ export function BuildingDetailModal({
                 <iframe
                   title={viewerLeaseFile.file.name}
                   src={viewerLeaseFile.dataUrl}
-                  className="w-full h-full rounded-xl bg-white border border-[#E2E8F0]"
+                  className="w-full h-full rounded-xl bg-white border border-[#D9EFF1]"
                 />
               ) : (
                 <img

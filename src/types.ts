@@ -981,7 +981,7 @@ export const ACCOUNT_ROLE_META: Record<
     label: 'Super Admin (Quản trị viên)',
     shortLabel: 'Super Admin',
     description: 'Toàn quyền hệ thống, xem tài chính, hợp đồng gốc và quản lý tài khoản.',
-    badgeClass: 'bg-teal-50 text-[#0F766E] border-teal-200',
+    badgeClass: 'bg-[#E6F7F8] text-[#0B8A93] border-[#B2E5E8]',
   },
   manager: {
     label: 'Quản lý vận hành',

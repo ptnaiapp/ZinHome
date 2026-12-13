@@ -74,7 +74,7 @@ export function DistrictFilterBar({
           className={`${btnPadding} rounded-xl border font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
             selectedDistrict === 'all'
               ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
-              : 'bg-white border-[#E2E8F0] text-slate-700 hover:border-[#0FA9B3]/60 hover:text-[#0B8A93]'
+              : 'bg-white border-[#D9EFF1] text-slate-700 hover:border-[#0FA9B3]/60 hover:text-[#0B8A93]'
           }`}
         >
           <span>Tất cả ({buildings.length})</span>
@@ -90,7 +90,7 @@ export function DistrictFilterBar({
               className={`${btnPadding} rounded-xl border font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                 active
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
-                  : 'bg-white border-[#E2E8F0] text-slate-700 hover:border-[#0FA9B3]/60 hover:text-[#0B8A93]'
+                  : 'bg-white border-[#D9EFF1] text-slate-700 hover:border-[#0FA9B3]/60 hover:text-[#0B8A93]'
               }`}
             >
               <span>{district}</span>
@@ -110,7 +110,7 @@ export function DistrictFilterBar({
             className={`${btnPadding} rounded-xl border font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
               selectedDistrict === '__unassigned__'
                 ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
-                : 'bg-white border-[#E2E8F0] text-slate-600 hover:border-[#0FA9B3]/60'
+                : 'bg-white border-[#D9EFF1] text-slate-600 hover:border-[#0FA9B3]/60'
             }`}
           >
             <span>Khác ({unassignedCount})</span>
@@ -121,7 +121,7 @@ export function DistrictFilterBar({
           <button
             type="button"
             onClick={() => setShowAllDistricts((prev) => !prev)}
-            className={`${btnPadding} rounded-xl border border-dashed border-slate-300 bg-slate-50/70 hover:bg-white text-slate-600 hover:text-[#0B8A93] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0`}
+            className={`${btnPadding} rounded-xl border border-dashed border-[#B2E5E8] bg-[#F4FAFB] hover:bg-white text-slate-600 hover:text-[#0B8A93] font-medium inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0`}
           >
             <span>{showAllDistricts ? 'Thu gọn quận' : 'Xem tất cả quận Sài Gòn'}</span>
             {showAllDistricts ? (
@@ -134,7 +134,7 @@ export function DistrictFilterBar({
       </div>
 
       {showAllDistricts && remainingDistricts.length > 0 && (
-        <div className="flex items-center gap-1.5 flex-wrap rounded-xl bg-white border border-[#E2E8F0] p-2.5">
+        <div className="flex items-center gap-1.5 flex-wrap rounded-xl bg-white border border-[#D9EFF1] p-2.5">
           <span className="text-[11px] font-semibold text-slate-400 mr-1 whitespace-nowrap">
             Các quận khác tại TP.HCM:
           </span>
@@ -148,7 +148,7 @@ export function DistrictFilterBar({
                 className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
                   active
                     ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white font-semibold'
-                    : 'bg-slate-50 border-[#E2E8F0] text-slate-600 hover:bg-white hover:border-[#0FA9B3]/60 hover:text-[#0B8A93]'
+                    : 'bg-[#F4FAFB] border-[#D9EFF1] text-slate-600 hover:bg-white hover:border-[#0FA9B3]/60 hover:text-[#0B8A93]'
                 }`}
               >
                 {district} (0)

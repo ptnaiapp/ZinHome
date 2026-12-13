@@ -97,7 +97,7 @@ export function AccountsPage() {
         <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
           <ShieldAlert className="w-6 h-6" />
         </div>
-        <h1 className="text-xl font-bold text-slate-900">
+        <h1 className="text-xl font-bold text-[#0F292E]">
           Chỉ Admin mới có quyền Quản lý tài khoản
         </h1>
         <p className="text-sm text-slate-600 leading-relaxed">
@@ -206,7 +206,7 @@ export function AccountsPage() {
       {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-slate-900">
+          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
             Quản lý tài khoản & Phân quyền
           </h1>
           <p className="text-sm text-slate-500 mt-1">
@@ -217,7 +217,7 @@ export function AccountsPage() {
         <button
           type="button"
           onClick={handleOpenCreate}
-          className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+          className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
         >
           <UserPlus className="w-4 h-4" />
           <span>Cấp tài khoản mới</span>
@@ -229,9 +229,9 @@ export function AccountsPage() {
         <div className="zin-card p-4">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-500">Tổng tài khoản</span>
-            <Users className="w-4 h-4 text-[#0D9488]" />
+            <Users className="w-4 h-4 text-[#0FA9B3]" />
           </div>
-          <p className="text-2xl font-bold text-slate-900 mt-2 tabular-nums">{stats.total}</p>
+          <p className="text-2xl font-bold text-[#0F292E] mt-2 tabular-nums">{stats.total}</p>
         </div>
 
         <div className="zin-card p-4">
@@ -253,9 +253,9 @@ export function AccountsPage() {
         <div className="zin-card p-4">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-500">Quản trị Admin</span>
-            <ShieldCheck className="w-4 h-4 text-[#0D9488]" />
+            <ShieldCheck className="w-4 h-4 text-[#0FA9B3]" />
           </div>
-          <p className="text-2xl font-bold text-slate-900 mt-2 tabular-nums">{stats.admins}</p>
+          <p className="text-2xl font-bold text-[#0F292E] mt-2 tabular-nums">{stats.admins}</p>
         </div>
       </div>
 
@@ -269,7 +269,7 @@ export function AccountsPage() {
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               placeholder="Tìm theo họ tên, tên đăng nhập, email, SĐT..."
-              className="w-full min-h-[42px] pl-10 pr-3.5 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0D9488]"
+              className="w-full min-h-[42px] pl-10 pr-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] placeholder:text-slate-400 focus:outline-none focus:border-[#0FA9B3]"
             />
           </div>
 
@@ -277,7 +277,7 @@ export function AccountsPage() {
             <select
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value as 'all' | AccountRole)}
-              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0D9488]"
+              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
             >
               <option value="all">Tất cả vai trò</option>
               {ROLE_OPTIONS.map((r) => (
@@ -292,7 +292,7 @@ export function AccountsPage() {
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | AccountStatus)}
-              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0D9488]"
+              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
             >
               <option value="all">Tất cả trạng thái</option>
               <option value="active">Đang hoạt động</option>
@@ -339,19 +339,19 @@ export function AccountsPage() {
                           acc.status === 'locked'
                             ? 'bg-rose-100 text-rose-700'
                             : acc.role === 'admin'
-                              ? 'bg-[#0D9488] text-white'
-                              : 'bg-teal-50 text-[#0F766E] border border-teal-200'
+                              ? 'bg-[#0FA9B3] text-white'
+                              : 'bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8]'
                         }`}
                       >
                         {acc.fullName.trim().slice(0, 1).toUpperCase() || 'U'}
                       </div>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-base font-bold text-slate-900 truncate">
+                          <h2 className="text-base font-bold text-[#0F292E] truncate">
                             {acc.fullName}
                           </h2>
                           {isCurrent && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-teal-50 text-[#0F766E] border border-teal-200 text-[11px] font-semibold">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8] text-[11px] font-semibold">
                               Đang đăng nhập
                             </span>
                           )}
@@ -382,7 +382,7 @@ export function AccountsPage() {
 
                   {/* Role & Building Scope */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                    <div className="rounded-xl bg-slate-50 border border-[#E2E8F0] px-3 py-2.5">
+                    <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] px-3 py-2.5">
                       <span className="text-slate-500 block">Vai trò phụ trách</span>
                       <span
                         className={`inline-flex items-center mt-1 px-2 py-0.5 rounded-md border font-semibold ${roleMeta.badgeClass}`}
@@ -390,12 +390,12 @@ export function AccountsPage() {
                         {roleMeta.label}
                       </span>
                     </div>
-                    <div className="rounded-xl bg-slate-50 border border-[#E2E8F0] px-3 py-2.5">
+                    <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] px-3 py-2.5">
                       <span className="text-slate-500 flex items-center gap-1">
                         <Building2 className="w-3.5 h-3.5 text-slate-400" />
                         Phạm vi tòa nhà
                       </span>
-                      <p className="text-slate-800 font-semibold mt-1 line-clamp-2">
+                      <p className="text-[#0F292E] font-semibold mt-1 line-clamp-2">
                         {getScopeSummary(acc)}
                       </p>
                     </div>
@@ -424,7 +424,7 @@ export function AccountsPage() {
                   </div>
 
                   {/* Permission Summary */}
-                  <div className="rounded-xl bg-slate-50/70 border border-[#E2E8F0] px-3 py-2.5 space-y-1">
+                  <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] px-3 py-2.5 space-y-1">
                     <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                       Quyền được cấp ({permSummary.length} mục)
                     </span>
@@ -441,12 +441,12 @@ export function AccountsPage() {
                 </div>
 
                 {/* Actions Footer */}
-                <div className="pt-3 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
+                <div className="pt-3 border-t border-[#D9EFF1] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => handleOpenEdit(acc)}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
                     >
                       <Pencil className="w-3.5 h-3.5" />
                       <span>Sửa & Phân quyền</span>
@@ -497,7 +497,7 @@ export function AccountsPage() {
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
-                            className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#E2E8F0] text-xs font-medium text-slate-600 hover:bg-slate-50"
+                            className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] text-xs font-medium text-slate-600 hover:bg-[#F4FAFB]"
                           >
                             Hủy
                           </button>
@@ -736,12 +736,12 @@ function AccountEditorModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full sm:max-w-3xl max-h-[92vh] sm:rounded-2xl rounded-t-2xl border border-[#E2E8F0] shadow-xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full sm:max-w-3xl max-h-[92vh] sm:rounded-2xl rounded-t-2xl border border-[#D9EFF1] shadow-xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3 shrink-0">
+        <div className="px-5 py-4 border-b border-[#D9EFF1] flex items-center justify-between gap-3 shrink-0">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">
+            <h2 className="text-lg font-bold text-[#0F292E]">
               {isNew ? 'Cấp tài khoản người dùng mới' : `Chỉnh sửa & Phân quyền: ${initialAccount.fullName}`}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
@@ -752,7 +752,7 @@ function AccountEditorModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="w-9 h-9 rounded-xl border border-[#E2E8F0] flex items-center justify-center text-slate-500 hover:bg-slate-50"
+            className="w-9 h-9 rounded-xl border border-[#D9EFF1] flex items-center justify-center text-slate-500 hover:bg-[#F4FAFB]"
           >
             <X className="w-4 h-4" />
           </button>
@@ -768,7 +768,7 @@ function AccountEditorModal({
 
           {/* Section 1: Basic Info */}
           <div className="space-y-4">
-            <h3 className="text-sm font-bold text-slate-900">1. Thông tin tài khoản</h3>
+            <h3 className="text-sm font-bold text-[#0F292E]">1. Thông tin tài khoản</h3>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
               <div>
@@ -781,7 +781,7 @@ function AccountEditorModal({
                   value={form.fullName}
                   onChange={(e) => setForm({ ...form, fullName: e.target.value })}
                   placeholder="VD: Nguyễn Minh Quân"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                 />
               </div>
 
@@ -794,7 +794,7 @@ function AccountEditorModal({
                   value={form.username}
                   onChange={(e) => setForm({ ...form, username: e.target.value.replace(/\s+/g, '') })}
                   placeholder="VD: quan.vanhanh"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                 />
               </div>
 
@@ -807,7 +807,7 @@ function AccountEditorModal({
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
                   placeholder="Không bắt buộc..."
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                 />
               </div>
 
@@ -820,7 +820,7 @@ function AccountEditorModal({
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
                   placeholder="VD: 0908 111 222"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                 />
               </div>
 
@@ -836,7 +836,7 @@ function AccountEditorModal({
                       setForm({ ...form, password: e.target.value, accessCode: e.target.value })
                     }
                     placeholder="Nhập mật khẩu..."
-                    className="w-full min-h-[42px] pl-3.5 pr-10 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] pl-3.5 pr-10 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                   />
                   <button
                     type="button"
@@ -858,7 +858,7 @@ function AccountEditorModal({
                   onChange={(e) =>
                     setForm({ ...form, status: e.target.value as AccountStatus })
                   }
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0D9488] disabled:bg-slate-50 disabled:text-slate-500"
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3] disabled:bg-slate-50 disabled:text-slate-500"
                 >
                   <option value="active">Đang hoạt động</option>
                   <option value="locked">Tạm khóa</option>
@@ -873,22 +873,22 @@ function AccountEditorModal({
                 value={form.note}
                 onChange={(e) => setForm({ ...form, note: e.target.value })}
                 placeholder="VD: Phụ trách chốt điện nước ngày 25 hàng tháng..."
-                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
               />
             </div>
           </div>
 
           {/* Section 2: Role Preset & Building Scope */}
-          <div className="space-y-4 pt-4 border-t border-[#E2E8F0]">
+          <div className="space-y-4 pt-4 border-t border-[#D9EFF1]">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <h3 className="text-sm font-bold text-slate-900">
+              <h3 className="text-sm font-bold text-[#0F292E]">
                 2. Vai trò mẫu & Phạm vi tòa nhà
               </h3>
               {form.role !== 'admin' && (
                 <button
                   type="button"
                   onClick={handleApplyPreset}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0D9488] hover:text-[#0F766E]"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0FA9B3] hover:text-[#0B8A93]"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span>Áp dụng lại quyền mẫu theo vai trò</span>
@@ -907,13 +907,13 @@ function AccountEditorModal({
                     onClick={() => handleRoleChange(roleKey)}
                     className={`text-left rounded-xl p-3 border transition-colors ${
                       selected
-                        ? 'border-[#0D9488] bg-teal-50/70'
-                        : 'border-[#E2E8F0] bg-white hover:bg-slate-50'
+                        ? 'border-[#0FA9B3] bg-[#E6F7F8]/70'
+                        : 'border-[#D9EFF1] bg-white hover:bg-[#F4FAFB]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-900">{meta.label}</span>
-                      {selected && <Check className="w-4 h-4 text-[#0D9488] shrink-0" />}
+                      <span className="text-xs font-bold text-[#0F292E]">{meta.label}</span>
+                      {selected && <Check className="w-4 h-4 text-[#0FA9B3] shrink-0" />}
                     </div>
                     <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
                       {meta.description}
@@ -924,13 +924,13 @@ function AccountEditorModal({
             </div>
 
             {/* Building Access Scope */}
-            <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/60 p-3.5 space-y-3">
+            <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] p-3.5 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <span className="text-xs font-bold text-slate-800">
+                <span className="text-xs font-bold text-[#0F292E]">
                   Phạm vi tòa nhà được phép truy cập
                 </span>
                 {form.role === 'admin' ? (
-                  <span className="text-xs font-semibold text-[#0F766E]">
+                  <span className="text-xs font-semibold text-[#0B8A93]">
                     Admin mặc định truy cập toàn bộ tòa nhà
                   </span>
                 ) : (
@@ -940,8 +940,8 @@ function AccountEditorModal({
                       onClick={() => setForm({ ...form, buildingScope: 'all' })}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                         form.buildingScope === 'all'
-                          ? 'bg-[#0D9488] text-white border-[#0D9488]'
-                          : 'bg-white text-slate-700 border-[#E2E8F0]'
+                          ? 'bg-[#0FA9B3] text-white border-[#0FA9B3]'
+                          : 'bg-white text-slate-700 border-[#D9EFF1]'
                       }`}
                     >
                       Tất cả tòa nhà
@@ -962,8 +962,8 @@ function AccountEditorModal({
                       }
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                         form.buildingScope === 'specific'
-                          ? 'bg-[#0D9488] text-white border-[#0D9488]'
-                          : 'bg-white text-slate-700 border-[#E2E8F0]'
+                          ? 'bg-[#0FA9B3] text-white border-[#0FA9B3]'
+                          : 'bg-white text-slate-700 border-[#D9EFF1]'
                       }`}
                     >
                       Chỉ định tòa nhà
@@ -981,18 +981,18 @@ function AccountEditorModal({
                         key={b.id}
                         className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                           checked
-                            ? 'bg-white border-[#0D9488]'
-                            : 'bg-white/70 border-[#E2E8F0] hover:bg-white'
+                            ? 'bg-white border-[#0FA9B3]'
+                            : 'bg-white/70 border-[#D9EFF1] hover:bg-white'
                         }`}
                       >
                         <input
                           type="checkbox"
                           checked={checked}
                           onChange={() => toggleBuildingId(b.id)}
-                          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0D9488] focus:ring-[#0D9488]"
+                          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3]"
                         />
                         <div className="min-w-0">
-                          <span className="block text-xs font-semibold text-slate-900 truncate">
+                          <span className="block text-xs font-semibold text-[#0F292E] truncate">
                             {b.name}
                           </span>
                           <span className="block text-[11px] text-slate-500 truncate">
@@ -1008,13 +1008,13 @@ function AccountEditorModal({
           </div>
 
           {/* Section 3: Granular Per-Menu & Action Permissions */}
-          <div className="space-y-3.5 pt-4 border-t border-[#E2E8F0]">
+          <div className="space-y-3.5 pt-4 border-t border-[#D9EFF1]">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-              <h3 className="text-sm font-bold text-slate-900">
+              <h3 className="text-sm font-bold text-[#0F292E]">
                 3. Phân quyền chi tiết theo từng Menu & Chức năng
               </h3>
               {form.role === 'admin' && (
-                <span className="text-xs font-semibold text-[#0F766E]">
+                <span className="text-xs font-semibold text-[#0B8A93]">
                   Vai trò Admin tự động có toàn quyền
                 </span>
               )}
@@ -1171,12 +1171,12 @@ function AccountEditorModal({
                   ]}
                 />
 
-                <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-3.5">
+                <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] p-3.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-900">Quản lý tài khoản</span>
+                    <span className="text-xs font-bold text-[#0F292E]">Quản lý tài khoản</span>
                     <span
                       className={`text-[11px] font-semibold ${
-                        form.role === 'admin' ? 'text-[#0F766E]' : 'text-slate-500'
+                        form.role === 'admin' ? 'text-[#0B8A93]' : 'text-slate-500'
                       }`}
                     >
                       {form.role === 'admin' ? 'Có toàn quyền' : 'Chỉ dành cho Admin'}
@@ -1187,7 +1187,7 @@ function AccountEditorModal({
                       type="checkbox"
                       checked={form.role === 'admin'}
                       disabled
-                      className="h-4 w-4 rounded border-slate-300 text-[#0D9488]"
+                      className="h-4 w-4 rounded border-slate-300 text-[#0FA9B3]"
                     />
                     <span>Cấp mới, sửa, khóa/mở và xóa tài khoản khác</span>
                   </label>
@@ -1197,18 +1197,18 @@ function AccountEditorModal({
           </div>
 
           {/* Sticky Footer inside Form */}
-          <div className="pt-4 border-t border-[#E2E8F0] flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">
+          <div className="pt-4 border-t border-[#D9EFF1] flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-semibold text-slate-700 hover:bg-[#F4FAFB]"
             >
               Hủy
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors disabled:opacity-60"
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold transition-colors disabled:opacity-60"
             >
               <Plus className="w-4 h-4" />
               <span>{saving ? 'Đang lưu...' : isNew ? 'Cấp tài khoản' : 'Lưu thay đổi'}</span>
@@ -1230,8 +1230,8 @@ function PermissionGroupCard({
   items: { label: string; checked: boolean; onChange: (val: boolean) => void }[];
 }) {
   return (
-    <div className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 space-y-2.5">
-      <div className="text-xs font-bold text-slate-900 border-b border-slate-100 pb-2">
+    <div className="rounded-xl border border-[#D9EFF1] bg-white p-3.5 space-y-2.5">
+      <div className="text-xs font-bold text-[#0F292E] border-b border-[#D9EFF1]/70 pb-2">
         {title}
       </div>
       <div className="space-y-2">
@@ -1247,7 +1247,7 @@ function PermissionGroupCard({
               checked={item.checked}
               disabled={disabled}
               onChange={(e) => item.onChange(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0D9488] focus:ring-[#0D9488] disabled:opacity-60"
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3] disabled:opacity-60"
             />
             <span className="leading-snug">{item.label}</span>
           </label>

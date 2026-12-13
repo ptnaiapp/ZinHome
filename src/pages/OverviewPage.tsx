@@ -603,7 +603,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
       {/* TẦNG 1: Thanh tiêu đề & Thao tác nhanh */}
       <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-slate-900">
+          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
             Tổng quan vận hành
           </h1>
           <p className="text-sm text-slate-500 mt-1">
@@ -616,7 +616,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
             <button
               type="button"
               onClick={() => openQuickBillingModal('meters')}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               <Zap className="w-4 h-4 shrink-0" />
               <span>+ Chốt điện nước</span>
@@ -627,7 +627,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
             <button
               type="button"
               onClick={() => openQuickBillingModal('invoice')}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-teal-50 hover:bg-teal-100/80 border border-teal-200 text-[#0F766E] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#E6F7F8] hover:bg-teal-100/80 border border-[#B2E5E8] text-[#0B8A93] text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               <MessageSquareText className="w-4 h-4 shrink-0" />
               <span>+ Tạo hóa đơn & Gửi Zalo</span>
@@ -638,9 +638,9 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
             <button
               type="button"
               onClick={openNewContractModal}
-              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[#E2E8F0] text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[#D9EFF1] text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
-              <UserPlus className="w-4 h-4 text-[#0D9488] shrink-0" />
+              <UserPlus className="w-4 h-4 text-[#0FA9B3] shrink-0" />
               <span>+ Thêm khách / Hợp đồng</span>
             </button>
           )}
@@ -652,7 +652,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 setExpBuildingId(buildings[0]?.id || '');
                 setShowExpenseModal(true);
               }}
-              className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[#E2E8F0] text-slate-600 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-[#D9EFF1] text-slate-600 text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               <Receipt className="w-4 h-4 text-slate-400 shrink-0" />
               <span>Quản lý chi phí tháng</span>
@@ -672,21 +672,21 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
         <button
           type="button"
           onClick={scrollToVacantRooms}
-          className="zin-card p-5 text-left flex flex-col justify-between gap-4 hover:border-[#0D9488]/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D9488]"
+          className="zin-card p-5 text-left flex flex-col justify-between gap-4 hover:border-[#0FA9B3]/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
         >
           <div className="flex items-center justify-between gap-3 w-full">
             <span className="text-sm font-medium text-slate-500">Tỷ lệ lấp phòng</span>
-            <div className="w-9 h-9 rounded-xl bg-teal-50 text-[#0D9488] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
               <Users className="w-4 h-4" />
             </div>
           </div>
           <div className="w-full">
-            <p className="text-2xl sm:text-[28px] font-bold text-slate-900 tabular-nums tracking-tight">
+            <p className="text-2xl sm:text-[28px] font-bold text-[#0F292E] tabular-nums tracking-tight">
               {stats.occupancyRate}%
             </p>
             <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
               {stats.occupiedCount}/{stats.totalRooms} phòng đang ở ·{' '}
-              <span className="font-semibold text-[#0D9488]">
+              <span className="font-semibold text-[#0FA9B3]">
                 Còn {stats.vacantCount} phòng trống
               </span>
             </p>
@@ -697,13 +697,13 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
         <div className="zin-card p-5 flex flex-col justify-between gap-3.5">
           <div className="flex items-center justify-between gap-3">
             <span className="text-sm font-medium text-slate-500">Thực thu tháng này</span>
-            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-[#0D9488] flex items-center justify-center shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center shrink-0">
               <Wallet className="w-4 h-4" />
             </div>
           </div>
           <div className="space-y-2">
             <div className="flex items-baseline gap-1.5 flex-wrap">
-              <p className="text-2xl sm:text-[26px] font-bold text-slate-900 tabular-nums tracking-tight">
+              <p className="text-2xl sm:text-[26px] font-bold text-[#0F292E] tabular-nums tracking-tight">
                 {formatVND(stats.actualCollected)}
               </p>
               <span className="text-xs text-slate-400 tabular-nums">
@@ -713,7 +713,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
             <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
               <div
-                className="h-full rounded-full bg-[#0D9488] transition-all duration-300"
+                className="h-full rounded-full bg-[#0FA9B3] transition-all duration-300"
                 style={{ width: `${stats.collectionProgress}%` }}
               />
             </div>
@@ -725,7 +725,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     Còn <span className="font-semibold text-amber-700">{stats.unpaidCount} phòng chưa đóng</span>
                   </>
                 ) : (
-                  <span className="font-semibold text-[#0D9488]">Đã thu đủ 100% tháng này</span>
+                  <span className="font-semibold text-[#0FA9B3]">Đã thu đủ 100% tháng này</span>
                 )}
               </span>
               <span className="font-semibold text-slate-700">{stats.collectionProgress}%</span>
@@ -741,7 +741,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
               setExpBuildingId(buildings[0]?.id || '');
               setShowExpenseModal(true);
             }}
-            className="zin-card p-5 text-left flex flex-col justify-between gap-4 hover:border-[#0D9488]/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D9488]"
+            className="zin-card p-5 text-left flex flex-col justify-between gap-4 hover:border-[#0FA9B3]/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
           >
             <div className="flex items-center justify-between gap-3 w-full">
               <span className="text-sm font-medium text-slate-500">Tổng chi phí tháng</span>
@@ -750,7 +750,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
               </div>
             </div>
             <div className="w-full">
-              <p className="text-2xl sm:text-[28px] font-bold text-slate-900 tabular-nums tracking-tight">
+              <p className="text-2xl sm:text-[28px] font-bold text-[#0F292E] tabular-nums tracking-tight">
                 {formatVND(stats.totalExpense)}
               </p>
               <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
@@ -768,7 +768,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
               <div
                 className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                   stats.netProfit >= 0
-                    ? 'bg-emerald-50 text-[#0D9488]'
+                    ? 'bg-emerald-50 text-[#0FA9B3]'
                     : 'bg-rose-50 text-rose-600'
                 }`}
               >
@@ -778,7 +778,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
             <div>
               <p
                 className={`text-2xl sm:text-[28px] font-bold tabular-nums tracking-tight ${
-                  stats.netProfit >= 0 ? 'text-[#0D9488]' : 'text-rose-600'
+                  stats.netProfit >= 0 ? 'text-[#0FA9B3]' : 'text-rose-600'
                 }`}
               >
                 {formatVND(stats.netProfit)}
@@ -796,7 +796,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
       {/* TẦNG 3: Khu vực "Việc cần xử lý ngay" (Action Center - 2 cột) */}
       <section aria-label="Việc cần xử lý ngay" className="space-y-3.5">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">Việc cần xử lý ngay</h2>
+          <h2 className="text-lg font-bold text-[#0F292E]">Việc cần xử lý ngay</h2>
           <p className="text-sm text-slate-500">
             Thu tiền phòng trễ hẹn và xử lý các hợp đồng, hồ sơ tạm trú cần gia hạn.
           </p>
@@ -811,7 +811,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                   <Wallet className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-slate-900 truncate">
+                  <h3 className="text-sm font-bold text-[#0F292E] truncate">
                     Phòng chưa đóng tiền ({stats.unpaidRooms.length})
                   </h3>
                   <p className="text-xs text-slate-500">
@@ -825,10 +825,10 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
             {stats.unpaidRooms.length === 0 ? (
               <div className="py-8 text-center space-y-2">
-                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#0D9488] flex items-center justify-center mx-auto">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center mx-auto">
                   <Check className="w-5 h-5" />
                 </div>
-                <p className="text-sm font-semibold text-slate-900">
+                <p className="text-sm font-semibold text-[#0F292E]">
                   Tất cả phòng đang ở đã đóng tiền tháng này
                 </p>
                 <p className="text-xs text-slate-500">
@@ -849,7 +849,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     >
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-bold text-slate-900">
+                          <span className="text-sm font-bold text-[#0F292E]">
                             {room.code}
                           </span>
                           <span className="text-xs text-slate-500 truncate">
@@ -863,7 +863,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                         </div>
                         <p className="text-xs text-slate-600 truncate">
                           {room.tenantName || 'Khách thuê'} ·{' '}
-                          <span className="font-bold text-slate-900 tabular-nums">
+                          <span className="font-bold text-[#0F292E] tabular-nums">
                             {formatVND(calc.total)}
                           </span>
                         </p>
@@ -873,11 +873,11 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                         <button
                           type="button"
                           onClick={() => handleCopyUnpaidReminder(room)}
-                          className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                          className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                         >
                           {isCopied ? (
                             <>
-                              <Check className="w-3.5 h-3.5 text-[#0D9488]" />
+                              <Check className="w-3.5 h-3.5 text-[#0FA9B3]" />
                               <span>Đã copy</span>
                             </>
                           ) : (
@@ -891,7 +891,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                           <button
                             type="button"
                             onClick={() => handleQuickMarkPaid(room)}
-                            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
                           >
                             <Check className="w-3.5 h-3.5" />
                             <span>Đã thu</span>
@@ -913,7 +913,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                   <AlertTriangle className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-slate-900 truncate">
+                  <h3 className="text-sm font-bold text-[#0F292E] truncate">
                     Cảnh báo hợp đồng & tạm trú (
                     {operationalAlerts.expiringContracts.length +
                       operationalAlerts.residenceIssues.length}
@@ -929,10 +929,10 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
             {operationalAlerts.expiringContracts.length === 0 &&
             operationalAlerts.residenceIssues.length === 0 ? (
               <div className="py-8 text-center space-y-2">
-                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#0D9488] flex items-center justify-center mx-auto">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center mx-auto">
                   <FileCheck2 className="w-5 h-5" />
                 </div>
-                <p className="text-sm font-semibold text-slate-900">
+                <p className="text-sm font-semibold text-[#0F292E]">
                   Hồ sơ & hợp đồng đều ổn định
                 </p>
                 <p className="text-xs text-slate-500">
@@ -950,7 +950,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                       className="py-3 first:pt-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                     >
                       <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
+                        <p className="text-sm font-semibold text-[#0F292E] truncate">
                           HĐ sắp hết hạn · {room.code}{' '}
                           <span className="font-normal text-slate-500">
                             ({bld?.name.replace('Zin Home — ', '') || 'Zin Home'})
@@ -974,7 +974,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                               setRenewRoom(room);
                               setRenewDate(addMonthsIso(room.contractEnd, 6));
                             }}
-                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#E6F7F8] hover:bg-teal-100 border border-[#B2E5E8] text-[#0B8A93] text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
                             <span>Gia hạn</span>
@@ -982,7 +982,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                           <button
                             type="button"
                             onClick={() => setConfirmVacantRoom(room)}
-                            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
                           >
                             Báo trống
                           </button>
@@ -1011,7 +1011,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                       className="py-3 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                     >
                       <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-semibold text-slate-900 truncate">
+                        <p className="text-sm font-semibold text-[#0F292E] truncate">
                           Hồ sơ tạm trú · {res.roomCode}{' '}
                           <span className="font-normal text-slate-500">
                             ({bld?.name.replace('Zin Home — ', '') || 'Zin Home'})
@@ -1026,9 +1026,9 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                         <button
                           type="button"
                           onClick={() => onOpenResidence(res.id)}
-                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap self-start sm:self-auto shrink-0"
+                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap self-start sm:self-auto shrink-0"
                         >
-                          <FileCheck2 className="w-3.5 h-3.5 text-[#0D9488]" />
+                          <FileCheck2 className="w-3.5 h-3.5 text-[#0FA9B3]" />
                           <span>Mở hồ sơ</span>
                         </button>
                       )}
@@ -1049,7 +1049,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
       >
         <div className="flex flex-col gap-3">
           <div>
-            <h2 className="text-lg font-bold text-slate-900">
+            <h2 className="text-lg font-bold text-[#0F292E]">
               Danh sách phòng & Phòng trống
             </h2>
             <p className="text-sm text-slate-500">
@@ -1089,8 +1089,8 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     onClick={() => setDirectoryTab(tab.id)}
                     className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
                       active
-                        ? 'bg-[#0D9488] border-[#0D9488] text-white'
-                        : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                        ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                        : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-slate-50'
                     }`}
                   >
                     {tab.label}
@@ -1101,14 +1101,14 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
             {/* Right Building Filter (auto-narrowed by selected district) */}
             {buildingsInSelectedDistrict.length > 0 && (buildings.length > 1 || selectedDistrictFilter !== 'all') && (
-              <div className="flex items-center gap-1 p-1 bg-white border border-[#E2E8F0] rounded-xl overflow-x-auto max-w-full self-start lg:self-auto">
+              <div className="flex items-center gap-1 p-1 bg-white border border-[#D9EFF1] rounded-xl overflow-x-auto max-w-full self-start lg:self-auto">
                 <button
                   type="button"
                   onClick={() => setSelectedBuildingFilter('all')}
                   className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     selectedBuildingFilter === 'all'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-[#0FA9B3] text-white font-semibold'
+                      : 'text-slate-600 hover:text-[#0F292E]'
                   }`}
                 >
                   {selectedDistrictFilter === 'all'
@@ -1122,8 +1122,8 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     onClick={() => setSelectedBuildingFilter(b.id)}
                     className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                       selectedBuildingFilter === b.id
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-[#0FA9B3] text-white font-semibold'
+                        : 'text-slate-600 hover:text-[#0F292E]'
                     }`}
                   >
                     {b.name.replace('Zin Home — ', '')}
@@ -1136,10 +1136,10 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
         {directoryRooms.length === 0 ? (
           <div className="zin-card p-8 text-center space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-teal-50 text-[#0D9488] flex items-center justify-center mx-auto">
+            <div className="w-12 h-12 rounded-2xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center mx-auto">
               <Home className="w-6 h-6" />
             </div>
-            <h3 className="text-base font-semibold text-slate-900">
+            <h3 className="text-base font-semibold text-[#0F292E]">
               Không có phòng trong mục đang chọn
             </h3>
             <p className="text-sm text-slate-500 max-w-md mx-auto">
@@ -1162,7 +1162,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 <button
                   type="button"
                   onClick={() => onNavigate('rooms')}
-                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold transition-colors"
                 >
                   Mở sơ đồ phòng
                 </button>
@@ -1193,8 +1193,8 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <div className="w-full h-full bg-gradient-to-br from-slate-100 to-teal-50 flex flex-col items-center justify-center gap-2 text-slate-400">
-                        <Building2 className="w-8 h-8 text-[#0D9488]/60" />
+                      <div className="w-full h-full bg-gradient-to-br from-[#E6F7F8] to-[#F4FAFB] flex flex-col items-center justify-center gap-2 text-slate-400">
+                        <Building2 className="w-8 h-8 text-[#0FA9B3]/60" />
                         <span className="text-xs font-medium text-slate-500">
                           {room.code}
                         </span>
@@ -1207,14 +1207,14 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     <div className="space-y-2.5">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <h3 className="text-base font-bold text-slate-900 truncate">
+                          <h3 className="text-base font-bold text-[#0F292E] truncate">
                             Phòng {room.code}
                           </h3>
                           <p className="text-xs text-slate-500 mt-0.5 truncate">
                             {bld?.name || 'Zin Home'}
                           </p>
                         </div>
-                        <span className="text-base font-bold text-[#0D9488] tabular-nums whitespace-nowrap shrink-0">
+                        <span className="text-base font-bold text-[#0FA9B3] tabular-nums whitespace-nowrap shrink-0">
                           {formatVND(room.rentPrice)}
                         </span>
                       </div>
@@ -1238,7 +1238,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                               ·{' '}
                               <span
                                 className={`font-semibold ${
-                                  room.isPaidThisMonth ? 'text-[#0D9488]' : 'text-amber-700'
+                                  room.isPaidThisMonth ? 'text-[#0FA9B3]' : 'text-amber-700'
                                 }`}
                               >
                                 {room.isPaidThisMonth
@@ -1263,7 +1263,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                           className={`w-full min-h-[44px] px-4 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors ${
                             isCopied
                               ? 'bg-emerald-600 text-white'
-                              : 'bg-[#0D9488] hover:bg-[#0F766E] text-white'
+                              : 'bg-[#0FA9B3] hover:bg-[#0B8A93] text-white'
                           }`}
                         >
                           {isCopied ? (
@@ -1284,9 +1284,9 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                             <button
                               type="button"
                               onClick={() => openQuickBillingModal('invoice', room)}
-                              className="min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                              className="min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
                             >
-                              <Calculator className="w-3.5 h-3.5 text-[#0D9488]" />
+                              <Calculator className="w-3.5 h-3.5 text-[#0FA9B3]" />
                               <span>Tính tiền / Hóa đơn</span>
                             </button>
                           )}
@@ -1296,7 +1296,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                             <button
                               type="button"
                               onClick={() => handleQuickMarkPaid(room)}
-                              className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                              className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
                             >
                               <Check className="w-3.5 h-3.5" />
                               <span>Đánh dấu đã thu</span>
@@ -1305,7 +1305,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                             <button
                               type="button"
                               onClick={() => onNavigate('rooms')}
-                              className="min-h-[42px] px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                              className="min-h-[42px] px-3 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
                             >
                               <span>Xem sơ đồ phòng</span>
                             </button>
@@ -1327,11 +1327,11 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
       {/* MODAL 1: Quick Utility Meter & Zalo Invoice Modal */}
       {billingModalOpen && selectedBillingRoom && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl max-h-[92vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+        <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl max-h-[92vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-[#D9EFF1] flex items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-slate-900">
+                <h2 className="text-base font-bold text-[#0F292E]">
                   {billingModalFocus === 'meters'
                     ? 'Chốt điện nước tháng'
                     : 'Tạo hóa đơn & Gửi Zalo'}
@@ -1361,7 +1361,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     const rm = rooms.find((r) => r.id === e.target.value);
                     if (rm) selectBillingRoom(rm);
                   }}
-                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm font-medium text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                  className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm font-medium text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                 >
                   {rooms.map((rm) => {
                     const bld = buildingMap.get(rm.buildingId);
@@ -1392,7 +1392,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                         min={0}
                         value={bElecOld}
                         onChange={(e) => setBElecOld(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div>
@@ -1402,13 +1402,13 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                         min={0}
                         value={bElecNew}
                         onChange={(e) => setBElecNew(e.target.value)}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                   </div>
                   <p className="text-xs text-slate-600 tabular-nums">
                     Tiêu thụ: {modalBillingCalc.elecUsed} kWh ={' '}
-                    <span className="font-semibold text-slate-900">
+                    <span className="font-semibold text-[#0F292E]">
                       {formatVND(modalBillingCalc.elecCost)}
                     </span>
                   </p>
@@ -1418,7 +1418,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                   <div className="space-y-2">
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-slate-700">Bao nước theo đầu người</span>
-                      <span className="text-[#0D9488] font-medium tabular-nums">
+                      <span className="text-[#0FA9B3] font-medium tabular-nums">
                         {formatVND(selectedBillingBuilding.waterPerPersonPrice)}/người/tháng
                       </span>
                     </div>
@@ -1427,9 +1427,9 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                         Số người đang ở thực tế
                       </label>
                       {selectedBillingRoom.members && selectedBillingRoom.members.length > 0 ? (
-                        <div className="min-h-[42px] px-3 py-2 rounded-xl border border-teal-200 bg-teal-50/70 text-sm font-semibold text-slate-900 flex items-center justify-between tabular-nums">
+                        <div className="min-h-[42px] px-3 py-2 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/70 text-sm font-semibold text-[#0F292E] flex items-center justify-between tabular-nums">
                           <span>{selectedBillingRoom.members.length} người</span>
-                          <span className="text-[11px] font-medium text-[#0D9488]">
+                          <span className="text-[11px] font-medium text-[#0FA9B3]">
                             Theo danh sách thành viên
                           </span>
                         </div>
@@ -1445,14 +1445,14 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                           max={20}
                           value={bOccupants}
                           onChange={(e) => setBOccupants(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                         />
                       )}
                     </div>
                     <p className="text-xs text-slate-600 tabular-nums">
                       Tiền nước: {modalBillingCalc.occupants} người ×{' '}
                       {formatVND(selectedBillingBuilding.waterPerPersonPrice)} ={' '}
-                      <span className="font-semibold text-slate-900">
+                      <span className="font-semibold text-[#0F292E]">
                         {formatVND(modalBillingCalc.waterCost)}
                       </span>
                     </p>
@@ -1473,7 +1473,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                           min={0}
                           value={bWaterOld}
                           onChange={(e) => setBWaterOld(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                         />
                       </div>
                       <div>
@@ -1483,14 +1483,14 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                           min={0}
                           value={bWaterNew}
                           onChange={(e) => setBWaterNew(e.target.value)}
-                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                         />
                       </div>
                     </div>
                     <p className="text-xs text-slate-600 tabular-nums">
                       Tiền nước: {modalBillingCalc.waterUsed} m³ ×{' '}
                       {formatVND(selectedBillingBuilding?.defaultWaterPrice || 22000)} ={' '}
-                      <span className="font-semibold text-slate-900">
+                      <span className="font-semibold text-[#0F292E]">
                         {formatVND(modalBillingCalc.waterCost)}
                       </span>
                     </p>
@@ -1507,7 +1507,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     step={10000}
                     value={bServiceFee}
                     onChange={(e) => setBServiceFee(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1520,7 +1520,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     step={10000}
                     value={bParkingFee}
                     onChange={(e) => setBParkingFee(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
               </div>
@@ -1529,7 +1529,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 <span className="text-sm font-semibold text-slate-700">
                   Tổng hóa đơn ({selectedBillingRoom.code})
                 </span>
-                <span className="text-xl font-bold text-[#0D9488] tabular-nums">
+                <span className="text-xl font-bold text-[#0FA9B3] tabular-nums">
                   {formatVND(modalBillingCalc.total)}
                 </span>
               </div>
@@ -1538,10 +1538,10 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 <button
                   type="button"
                   onClick={handleCopyModalInvoice}
-                  className="min-h-[46px] px-3.5 py-2.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                  className="min-h-[46px] px-3.5 py-2.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
                 >
                   {copiedModalInvoice ? (
-                    <Check className="w-4 h-4 text-[#0D9488]" />
+                    <Check className="w-4 h-4 text-[#0FA9B3]" />
                   ) : (
                     <Copy className="w-4 h-4" />
                   )}
@@ -1551,7 +1551,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                   <button
                     type="button"
                     onClick={() => handleSaveQuickBilling(selectedBillingRoom.isPaidThisMonth)}
-                    className="min-h-[46px] px-3.5 py-2.5 rounded-xl border border-[#E2E8F0] bg-slate-50 hover:bg-slate-100 text-slate-800 text-sm font-semibold transition-colors"
+                    className="min-h-[46px] px-3.5 py-2.5 rounded-xl border border-[#D9EFF1] bg-slate-50 hover:bg-slate-100 text-slate-800 text-sm font-semibold transition-colors"
                   >
                     Lưu chỉ số
                   </button>
@@ -1560,7 +1560,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                   <button
                     type="button"
                     onClick={() => handleSaveQuickBilling(true)}
-                    className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
+                    className="min-h-[46px] px-3.5 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold transition-colors"
                   >
                     Đã thu tiền
                   </button>
@@ -1573,11 +1573,11 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
       {/* MODAL 2: Add Tenant / New Contract Modal */}
       {contractModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl max-h-[92vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl max-h-[92vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-[#D9EFF1] flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-slate-900">
+                <h2 className="text-base font-bold text-[#0F292E]">
                   Thêm khách & Hợp đồng thuê mới
                 </h2>
                 <p className="text-xs text-slate-500">
@@ -1606,7 +1606,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     setCRoomId(e.target.value);
                     if (rm) setCRentPrice(String(rm.rentPrice));
                   }}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                 >
                   {rooms.map((rm) => {
                     const bld = buildingMap.get(rm.buildingId);
@@ -1630,7 +1630,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     value={cTenantName}
                     onChange={(e) => setCTenantName(e.target.value)}
                     placeholder="Nguyễn Minh Anh"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1643,7 +1643,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     value={cTenantPhone}
                     onChange={(e) => setCTenantPhone(e.target.value)}
                     placeholder="0909 xxx xxx"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1656,7 +1656,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     step={50000}
                     value={cRentPrice}
                     onChange={(e) => setCRentPrice(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1668,7 +1668,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     value={cCccd}
                     onChange={(e) => setCCccd(e.target.value)}
                     placeholder="07909xxxxxxx"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1679,7 +1679,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     type="date"
                     value={cContractEnd}
                     onChange={(e) => setCContractEnd(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1690,7 +1690,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     type="date"
                     value={cResidenceExpiry}
                     onChange={(e) => setCResidenceExpiry(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
               </div>
@@ -1699,13 +1699,13 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 <button
                   type="button"
                   onClick={() => setContractModalOpen(false)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-medium text-slate-700"
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold"
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
                 >
                   Lưu hợp đồng
                 </button>
@@ -1717,12 +1717,12 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
       {/* MODAL 3: Renew Contract Modal */}
       {renewRoom && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl p-5 space-y-4">
+        <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <CalendarClock className="w-5 h-5 text-[#0D9488]" />
-                <h2 className="text-base font-bold text-slate-900">
+                <CalendarClock className="w-5 h-5 text-[#0FA9B3]" />
+                <h2 className="text-base font-bold text-[#0F292E]">
                   Gia hạn hợp đồng — {renewRoom.code}
                 </h2>
               </div>
@@ -1746,20 +1746,20 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                   required
                   value={renewDate}
                   onChange={(e) => setRenewDate(e.target.value)}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                 />
                 <div className="flex items-center gap-2 mt-2">
                   <button
                     type="button"
                     onClick={() => setRenewDate(addMonthsIso(renewRoom.contractEnd, 6))}
-                    className="min-h-[36px] px-3 py-1 rounded-lg border border-[#E2E8F0] text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="min-h-[36px] px-3 py-1 rounded-lg border border-[#D9EFF1] text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
                     +6 tháng
                   </button>
                   <button
                     type="button"
                     onClick={() => setRenewDate(addMonthsIso(renewRoom.contractEnd, 12))}
-                    className="min-h-[36px] px-3 py-1 rounded-lg border border-[#E2E8F0] text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    className="min-h-[36px] px-3 py-1 rounded-lg border border-[#D9EFF1] text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
                     +12 tháng
                   </button>
@@ -1770,13 +1770,13 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 <button
                   type="button"
                   onClick={() => setRenewRoom(null)}
-                  className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-medium text-slate-700"
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold"
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
                 >
                   Xác nhận gia hạn
                 </button>
@@ -1788,14 +1788,14 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
       {/* MODAL 4: Mark Room Vacant Confirmation */}
       {confirmVacantRoom && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl p-5 space-y-4">
-            <h2 className="text-base font-bold text-slate-900">
+        <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl p-5 space-y-4">
+            <h2 className="text-base font-bold text-[#0F292E]">
               Báo trống phòng {confirmVacantRoom.code}?
             </h2>
             <p className="text-sm text-slate-600 leading-relaxed">
               Phòng {confirmVacantRoom.code} (khách{' '}
-              <span className="font-semibold text-slate-900">
+              <span className="font-semibold text-[#0F292E]">
                 {confirmVacantRoom.tenantName || 'hiện tại'}
               </span>
               ) sẽ chuyển sang trạng thái <strong>Phòng trống</strong> và hiển thị ở danh sách sẵn sàng cho thuê.
@@ -1804,14 +1804,14 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
               <button
                 type="button"
                 onClick={() => setConfirmVacantRoom(null)}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-medium text-slate-700"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
               >
                 Hủy
               </button>
               <button
                 type="button"
                 onClick={handleMarkRoomVacant}
-                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold"
+                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
               >
                 Xác nhận báo trống
               </button>
@@ -1822,11 +1822,11 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
       {/* MODAL 5: Monthly Expenses Modal */}
       {showExpenseModal && canViewFinance && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl max-h-[90vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+        <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl max-h-[90vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-[#D9EFF1] flex items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Chi phí vận hành tháng</h2>
+                <h2 className="text-base font-bold text-[#0F292E]">Chi phí vận hành tháng</h2>
                 <p className="text-xs text-slate-500">
                   Tổng chi hiện tại:{' '}
                   <span className="font-semibold text-slate-800 tabular-nums">
@@ -1847,7 +1847,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
             <div className="p-5 overflow-y-auto space-y-6">
               {/* Add Expense Form */}
               <form onSubmit={handleCreateExpense} className="space-y-3 pb-5 border-b border-slate-100">
-                <h3 className="text-sm font-semibold text-slate-900">Thêm khoản chi mới</h3>
+                <h3 className="text-sm font-semibold text-[#0F292E]">Thêm khoản chi mới</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -1856,7 +1856,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     <select
                       value={expBuildingId || buildings[0]?.id || ''}
                       onChange={(e) => setExpBuildingId(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                     >
                       {buildings.map((b) => (
                         <option key={b.id} value={b.id}>
@@ -1872,7 +1872,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                     <select
                       value={expCategory}
                       onChange={(e) => setExpCategory(e.target.value as ExpenseCategory)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                     >
                       {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, label]) => (
                         <option key={k} value={k}>
@@ -1891,7 +1891,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                       value={expTitle}
                       onChange={(e) => setExpTitle(e.target.value)}
                       placeholder="Ví dụ: Sửa máy bơm nước, tiền rác tháng 12..."
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                     />
                   </div>
                   <div>
@@ -1906,7 +1906,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                       value={expAmount}
                       onChange={(e) => setExpAmount(e.target.value)}
                       placeholder="500000"
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                   </div>
                   <div>
@@ -1917,14 +1917,14 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                       type="date"
                       value={expDate}
                       onChange={(e) => setExpDate(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                     />
                   </div>
                 </div>
                 <button
                   type="submit"
                   disabled={buildings.length === 0}
-                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
                 >
                   <Plus className="w-4 h-4" />
                   <span>Ghi nhận chi phí</span>
@@ -1933,7 +1933,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
               {/* Expense List */}
               <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-slate-900">Danh sách đã chi</h3>
+                <h3 className="text-sm font-semibold text-[#0F292E]">Danh sách đã chi</h3>
                 {expenses.length === 0 ? (
                   <p className="text-sm text-slate-500 py-4 text-center">
                     Chưa có khoản chi phí nào trong tháng.
@@ -1948,7 +1948,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                           className="py-3 flex items-center justify-between gap-3"
                         >
                           <div className="min-w-0">
-                            <p className="text-sm font-medium text-slate-900 truncate">
+                            <p className="text-sm font-medium text-[#0F292E] truncate">
                               {exp.title}
                             </p>
                             <p className="text-xs text-slate-500 mt-0.5">
@@ -1956,7 +1956,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                             </p>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-sm font-semibold text-slate-900 tabular-nums">
+                            <span className="text-sm font-semibold text-[#0F292E] tabular-nums">
                               {formatVND(exp.amount)}
                             </span>
                             <button

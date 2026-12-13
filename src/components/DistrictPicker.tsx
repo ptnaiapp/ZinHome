@@ -43,15 +43,15 @@ export function DistrictPicker({
   }, [searchTerm]);
 
   return (
-    <div className="rounded-2xl border border-[#E2E8F0] bg-slate-50/70 p-3.5 space-y-3">
+    <div className="rounded-2xl border border-[#D9EFF1] bg-[#F4FAFB] p-3.5 space-y-3">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <MapPin className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
-          <span className="text-xs font-semibold text-slate-800">
+          <span className="text-xs font-semibold text-[#0F292E]">
             Quận / Khu vực (TP.HCM)
           </span>
           {value && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0FA9B3]/12 text-[#0B8A93] text-[11px] font-bold whitespace-nowrap">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[11px] font-bold whitespace-nowrap">
               {value}
             </span>
           )}
@@ -62,7 +62,7 @@ export function DistrictPicker({
             <button
               type="button"
               onClick={() => onChange(inferredSuggestion)}
-              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 border border-[#0FA9B3]/30 text-[#0B8A93] text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-[#E6F7F8] hover:bg-[#D2F2F4] border border-[#B2E5E8] text-[#0B8A93] text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
             >
               <Sparkles className="w-3 h-3 shrink-0" />
               <span>Gợi ý: {inferredSuggestion}</span>
@@ -77,7 +77,7 @@ export function DistrictPicker({
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Tìm nhanh quận..."
-                className="w-full min-h-[32px] pl-8 pr-2.5 py-1 rounded-lg border border-[#E2E8F0] bg-white text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-[#0FA9B3]"
+                className="w-full min-h-[32px] pl-8 pr-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs text-[#0F292E] placeholder:text-slate-400 focus:outline-none focus:border-[#0FA9B3]"
               />
             </div>
           )}
@@ -102,7 +102,7 @@ export function DistrictPicker({
                 className={`min-h-[34px] px-2.5 py-1 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-60 ${
                   active
                     ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
-                    : 'bg-white border-[#E2E8F0] text-slate-700 hover:border-[#0FA9B3]/60 hover:text-[#0B8A93]'
+                    : 'bg-white border-[#D9EFF1] text-slate-700 hover:border-[#0FA9B3]/60 hover:text-[#0B8A93]'
                 }`}
               >
                 {active && <Check className="w-3 h-3 shrink-0" />}

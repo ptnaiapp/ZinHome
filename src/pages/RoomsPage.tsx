@@ -375,7 +375,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-slate-900">
+          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
             Sơ đồ phòng
           </h1>
           <p className="text-sm text-slate-500 mt-1">
@@ -394,9 +394,9 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                   onNavigate('buildings');
                 }
               }}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
-              <Settings2 className="w-4 h-4 text-[#0D9488]" />
+              <Settings2 className="w-4 h-4 text-[#0FA9B3]" />
               <span>Giá & Hồ sơ tòa nhà</span>
             </button>
           )}
@@ -404,7 +404,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
             <button
               type="button"
               onClick={handleOpenAddModal}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
               <span>Thêm phòng</span>
@@ -433,17 +433,17 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     key={bld.id}
                     type="button"
                     onClick={() => setSelectedBuildingId(bld.id)}
-                    className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                      className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
                       active
-                        ? 'bg-[#0D9488] border-[#0D9488] text-white'
-                        : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                        ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                        : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
                     }`}
                   >
                     <Building2 className="w-4 h-4 shrink-0" />
                     <span>{bld.name}</span>
                     <span
                       className={`text-xs font-medium tabular-nums ${
-                        active ? 'text-teal-100' : 'text-slate-400'
+                        active ? 'text-[#E6F7F8]' : 'text-slate-400'
                       }`}
                     >
                       ({roomCount})
@@ -460,7 +460,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
         buildings.length > 0 ? (
           <div className="zin-card p-8 text-center space-y-3">
             <MapPin className="w-9 h-9 text-[#0FA9B3] mx-auto" />
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 className="text-base font-bold text-[#0F292E]">
               Chưa có tòa nhà nào tại {selectedDistrict === '__unassigned__' ? 'nhóm khác' : selectedDistrict}
             </h2>
             <p className="text-sm text-slate-500">
@@ -476,8 +476,8 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
           </div>
         ) : (
           <div className="zin-card p-10 text-center space-y-3">
-            <Building2 className="w-10 h-10 text-[#0D9488] mx-auto" />
-            <h2 className="text-base font-bold text-slate-900">Chưa có tòa nhà nào</h2>
+            <Building2 className="w-10 h-10 text-[#0FA9B3] mx-auto" />
+            <h2 className="text-base font-bold text-[#0F292E]">Chưa có tòa nhà nào</h2>
             <p className="text-sm text-slate-500">
               Hãy thêm tòa nhà ở mục Tòa nhà trước khi tạo sơ đồ phòng và tính tiền hàng tháng.
             </p>
@@ -485,7 +485,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
               <button
                 type="button"
                 onClick={() => onNavigate('buildings')}
-                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0D9488] text-white text-sm font-semibold"
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
               >
                 Đi tới quản lý Tòa nhà
               </button>
@@ -497,10 +497,10 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
           {/* Active Building Info Strip + View Switcher */}
           <div className="zin-card px-4 py-3 sm:px-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
             <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 min-w-0">
-              <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 min-w-0">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-[#0F292E] min-w-0">
                 <MapPin className="w-4 h-4 text-[#0FA9B3] shrink-0" />
                 {getEffectiveBuildingDistrict(activeBuilding) && (
-                  <span className="px-2 py-0.5 rounded-md bg-teal-50 text-[#0B8A93] text-xs font-bold whitespace-nowrap shrink-0">
+                  <span className="px-2 py-0.5 rounded-md bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-xs font-bold whitespace-nowrap shrink-0">
                     {getEffectiveBuildingDistrict(activeBuilding)}
                   </span>
                 )}
@@ -530,7 +530,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
             <div
               role="group"
               aria-label="Chế độ hiển thị danh sách phòng"
-              className="inline-flex items-center p-1 rounded-xl bg-slate-50 border border-[#E2E8F0] self-start lg:self-auto shrink-0"
+              className="inline-flex items-center p-1 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] self-start lg:self-auto shrink-0"
             >
               <button
                 type="button"
@@ -538,8 +538,8 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                 aria-pressed={viewMode === 'cards'}
                 className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                   viewMode === 'cards'
-                    ? 'bg-[#0D9488] text-white'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#0FA9B3] text-white'
+                    : 'text-slate-600 hover:text-[#0F292E]'
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
@@ -551,8 +551,8 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                 aria-pressed={viewMode === 'rows'}
                 className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
                   viewMode === 'rows'
-                    ? 'bg-[#0D9488] text-white'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-[#0FA9B3] text-white'
+                    : 'text-slate-600 hover:text-[#0F292E]'
                 }`}
               >
                 <List className="w-3.5 h-3.5" />
@@ -583,8 +583,8 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                   onClick={() => setStatusFilter(f.id)}
                   className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                     active
-                      ? 'bg-slate-900 border-slate-900 text-white'
-                      : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                      ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                      : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
                   }`}
                 >
                   <span className={`w-2 h-2 rounded-full shrink-0 ${f.dot}`} />
@@ -630,10 +630,10 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
               <p className="text-sm text-slate-500">
                 Không có phòng nào phù hợp với bộ lọc hiện tại trong {activeBuilding.name}.
               </p>
-              <button
+                <button
                 type="button"
                 onClick={() => setStatusFilter('all')}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0D9488] text-white text-sm font-semibold"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
               >
                 Xem tất cả phòng
               </button>
@@ -675,21 +675,21 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                         setActiveRoomModal({ roomId: room.id, tab: 'edit' });
                       }
                     }}
-                    className={`rounded-[14px] p-4 transition-all flex flex-col justify-between gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0D9488] ${cardSurfaceClass}`}
+                    className={`rounded-[14px] p-4 transition-all flex flex-col justify-between gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3] ${cardSurfaceClass}`}
                   >
                     {/* Top Row: Code + Area + Status */}
                     <div className="space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex items-baseline gap-1.5 flex-wrap">
-                            <span className="text-lg font-bold text-slate-900 leading-tight">
+                            <span className="text-lg font-bold text-[#0F292E] leading-tight">
                               {room.code}
                             </span>
                             <span className="text-xs font-medium text-slate-600 tabular-nums">
                               · {room.area} m²
                             </span>
                           </div>
-                          <p className="text-sm font-bold text-[#0D9488] tabular-nums mt-0.5">
+                          <p className="text-sm font-bold text-[#0FA9B3] tabular-nums mt-0.5">
                             {formatVND(room.rentPrice)}/tháng
                           </p>
                         </div>
@@ -749,7 +749,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                       {/* Tenant & Phone */}
                       <div className="pt-1 space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
-                          <p className="text-sm font-semibold text-slate-900 truncate">
+                          <p className="text-sm font-semibold text-[#0F292E] truncate">
                             {room.tenantName || 'Chưa có khách thuê'}
                           </p>
                           <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
@@ -768,7 +768,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                                 onClick={(e) => e.stopPropagation()}
                                 title={`Gọi ${room.tenantPhone}`}
                                 aria-label={`Gọi ${room.tenantName || room.code}`}
-                                className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-white border border-slate-200 hover:border-[#0D9488] text-[#0D9488] inline-flex items-center justify-center transition-colors"
+                                className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-white border border-[#D9EFF1] hover:border-[#0FA9B3] text-[#0FA9B3] inline-flex items-center justify-center transition-colors"
                               >
                                 <Phone className="w-3.5 h-3.5" />
                               </a>
@@ -777,10 +777,10 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                                 onClick={(e) => handleCopyPhone(e, room)}
                                 title="Sao chép SĐT"
                                 aria-label={`Sao chép số điện thoại phòng ${room.code}`}
-                                className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-white border border-slate-200 hover:border-slate-300 text-slate-600 inline-flex items-center justify-center transition-colors"
+                                className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-white border border-[#D9EFF1] hover:border-[#B2E5E8] text-slate-600 inline-flex items-center justify-center transition-colors"
                               >
                                 {copiedPhoneRoomId === room.id ? (
-                                  <Check className="w-3.5 h-3.5 text-[#0D9488]" />
+                                  <Check className="w-3.5 h-3.5 text-[#0FA9B3]" />
                                 ) : (
                                   <Copy className="w-3.5 h-3.5" />
                                 )}
@@ -891,11 +891,11 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
 
       {/* Add Room Modal */}
       {showAddRoom && canCreateRoom && activeBuilding && (
-        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl max-h-[92vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-xl rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl max-h-[92vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-[#D9EFF1] flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Thêm phòng mới</h2>
+                <h2 className="text-base font-bold text-[#0F292E]">Thêm phòng mới</h2>
                 <p className="text-xs text-slate-500">{activeBuilding.name}</p>
               </div>
               <button
@@ -920,7 +920,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     value={rCode}
                     onChange={(e) => setRCode(e.target.value)}
                     placeholder="Ví dụ: P.402"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -930,7 +930,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                   <select
                     value={rStatus}
                     onChange={(e) => setRStatus(e.target.value as RoomStatus)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {(Object.keys(ROOM_STATUS_META) as RoomStatus[]).map((st) => (
                       <option key={st} value={st}>
@@ -946,7 +946,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     min={0}
                     value={rFloor}
                     onChange={(e) => setRFloor(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -958,7 +958,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     min={1}
                     value={rArea}
                     onChange={(e) => setRArea(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -971,7 +971,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     step={50000}
                     value={rPrice}
                     onChange={(e) => setRPrice(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -985,7 +985,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     value={rBillingDay}
                     onChange={(e) => setRBillingDay(e.target.value)}
                     placeholder="VD: 5, 10, 15"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -999,7 +999,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     value={rDepositAmount}
                     onChange={(e) => setRDepositAmount(e.target.value)}
                     placeholder="VD: 4500000"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1009,7 +1009,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                   <select
                     value={rPaymentStatus}
                     onChange={(e) => setRPaymentStatus(e.target.value as RoomPaymentStatus)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {(Object.keys(ROOM_PAYMENT_META) as RoomPaymentStatus[]).map((ps) => (
                       <option key={ps} value={ps}>
@@ -1028,7 +1028,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     max={20}
                     value={rOccupants}
                     onChange={(e) => setROccupants(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1041,7 +1041,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     max={20}
                     value={rVehicleCount}
                     onChange={(e) => setRVehicleCount(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1053,7 +1053,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     value={rTenantName}
                     onChange={(e) => setRTenantName(e.target.value)}
                     placeholder="Nguyễn Văn A"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1065,7 +1065,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     value={rTenantPhone}
                     onChange={(e) => setRTenantPhone(e.target.value)}
                     placeholder="09xx xxx xxx"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1076,7 +1076,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     type="date"
                     value={rContractStart}
                     onChange={(e) => setRContractStart(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1087,7 +1087,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     type="date"
                     value={rContractEnd}
                     onChange={(e) => setRContractEnd(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1099,7 +1099,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     value={rLicensePlate}
                     onChange={(e) => setRLicensePlate(e.target.value)}
                     placeholder="59B1-123.45"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm uppercase focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm uppercase focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1110,10 +1110,10 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     type="date"
                     value={rResidenceExpiry}
                     onChange={(e) => setRResidenceExpiry(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div className="col-span-2 p-3 rounded-xl bg-slate-50 border border-[#E2E8F0] space-y-2.5">
+                <div className="col-span-2 p-3 rounded-xl bg-slate-50 border border-[#D9EFF1] space-y-2.5">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Cấu hình tính nước của phòng
@@ -1121,7 +1121,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     <select
                       value={rWaterMode}
                       onChange={(e) => setRWaterMode(e.target.value as RoomWaterBillingMode)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                     >
                       <option value="building_default">
                         Theo cấu hình chung của Tòa nhà (
@@ -1150,7 +1150,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                             ? activeBuilding?.defaultWaterPrice || 0
                             : activeBuilding?.waterPerPersonPrice || 0
                         )})`}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                   )}
@@ -1162,7 +1162,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                   <select
                     value={rImageUrl}
                     onChange={(e) => setRImageUrl(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {ROOM_PRESET_IMAGES.map((img) => (
                       <option key={img.url} value={img.url}>
@@ -1180,7 +1180,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     value={rDescription}
                     onChange={(e) => setRDescription(e.target.value)}
                     placeholder="Ban công thoáng, đầy đủ nội thất..."
-                    className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
               </div>
@@ -1189,13 +1189,13 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                 <button
                   type="button"
                   onClick={() => setShowAddRoom(false)}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-medium text-slate-700"
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
                 >
                   Hủy
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold"
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
                 >
                   Thêm phòng
                 </button>
@@ -1207,10 +1207,10 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
 
       {/* Delete Room Confirmation Dialog */}
       {roomPendingDelete && canDeleteRoom && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-2xl border border-[#E2E8F0] shadow-xl p-5 space-y-4">
+        <div className="fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-2xl border border-[#D9EFF1] shadow-xl p-5 space-y-4">
             <div className="space-y-1.5">
-              <h2 className="text-base font-bold text-slate-900">
+              <h2 className="text-base font-bold text-[#0F292E]">
                 Xóa phòng {roomPendingDelete.code}?
               </h2>
               <p className="text-sm text-slate-600 leading-relaxed">
@@ -1221,7 +1221,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
               <button
                 type="button"
                 onClick={() => setRoomPendingDelete(null)}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-medium text-slate-700 hover:bg-slate-50"
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700 hover:bg-[#F4FAFB]"
               >
                 Hủy
               </button>

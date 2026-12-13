@@ -550,13 +550,13 @@ export function RoomActionModal({
       room.status === 'expiring');
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full sm:max-w-3xl rounded-t-2xl sm:rounded-2xl border border-[#E2E8F0] shadow-xl max-h-[92vh] flex flex-col">
+    <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full sm:max-w-3xl rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl max-h-[92vh] flex flex-col">
         {/* Header */}
-        <div className="px-4 sm:px-5 py-4 border-b border-[#E2E8F0] flex items-start justify-between gap-3">
+        <div className="px-4 sm:px-5 py-4 border-b border-[#D9EFF1] flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-lg font-bold text-slate-900">Phòng {room.code}</h2>
+              <h2 className="text-lg font-bold text-[#0F292E]">Phòng {room.code}</h2>
               <span className={`text-xs font-semibold ${statusMeta.textColor}`}>
                 · {statusMeta.label}
               </span>
@@ -621,22 +621,22 @@ export function RoomActionModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng chi tiết phòng"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 shrink-0"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-[#F4FAFB] shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* 3 Equal-Width Large Touch-Friendly Tabs */}
-        <div className="px-4 sm:px-5 py-3 border-b border-[#E2E8F0] bg-slate-50/70">
+        <div className="px-4 sm:px-5 py-3 border-b border-[#D9EFF1] bg-[#F4FAFB]">
           <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => setActiveTab('edit')}
               className={`min-h-[46px] px-2 sm:px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
                 activeTab === 'edit'
-                  ? 'bg-[#0D9488] border-[#0D9488] text-white shadow-xs'
-                  : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
+                  : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
               }`}
             >
               <Edit3 className="w-4 h-4 shrink-0 hidden sm:inline" />
@@ -648,8 +648,8 @@ export function RoomActionModal({
               onClick={() => setActiveTab('members')}
               className={`min-h-[46px] px-2 sm:px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
                 activeTab === 'members'
-                  ? 'bg-[#0D9488] border-[#0D9488] text-white shadow-xs'
-                  : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
+                  : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
               }`}
             >
               <Users className="w-4 h-4 shrink-0 hidden sm:inline" />
@@ -661,8 +661,8 @@ export function RoomActionModal({
               onClick={() => setActiveTab('history')}
               className={`min-h-[46px] px-2 sm:px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
                 activeTab === 'history'
-                  ? 'bg-[#0D9488] border-[#0D9488] text-white shadow-xs'
-                  : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
+                  : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
               }`}
             >
               <History className="w-4 h-4 shrink-0 hidden sm:inline" />
@@ -728,20 +728,20 @@ export function RoomActionModal({
               </div>
 
               {/* Quick Embedded Monthly Meter & Invoice Panel */}
-              <div className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 overflow-hidden">
+              <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] overflow-hidden">
                 <button
                   type="button"
                   onClick={() => setShowBillingPanel((v) => !v)}
-                  className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-100/70 transition-colors"
+                  className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left hover:bg-[#E6F7F8]/60 transition-colors"
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <Calculator className="w-4 h-4 text-[#0D9488] shrink-0" />
-                    <span className="text-xs sm:text-sm font-bold text-slate-900">
+                    <Calculator className="w-4 h-4 text-[#0FA9B3] shrink-0" />
+                    <span className="text-xs sm:text-sm font-bold text-[#0F292E]">
                       Chốt điện nước & Tính tiền tháng
                     </span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-xs sm:text-sm font-bold text-[#0D9488] tabular-nums">
+                    <span className="text-xs sm:text-sm font-bold text-[#0FA9B3] tabular-nums">
                       {formatVND(billingCalc.total)}
                     </span>
                     {showBillingPanel ? (
@@ -753,7 +753,7 @@ export function RoomActionModal({
                 </button>
 
                 {showBillingPanel && (
-                  <div className="p-3.5 pt-2 border-t border-[#E2E8F0] bg-white space-y-4">
+                  <div className="p-3.5 pt-2 border-t border-[#D9EFF1] bg-white space-y-4">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                       {/* Điện */}
                       <div className="space-y-1.5">
@@ -776,7 +776,7 @@ export function RoomActionModal({
                               disabled={!canCalcBilling}
                               value={elecOld}
                               onChange={(e) => setElecOld(e.target.value)}
-                              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                             />
                           </div>
                           <div>
@@ -789,13 +789,13 @@ export function RoomActionModal({
                               disabled={!canCalcBilling}
                               value={elecNew}
                               onChange={(e) => setElecNew(e.target.value)}
-                              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                             />
                           </div>
                         </div>
                         <p className="text-xs text-slate-600 tabular-nums">
                           {billingCalc.elecUsed} kWh ={' '}
-                          <span className="font-semibold text-slate-900">
+                          <span className="font-semibold text-[#0F292E]">
                             {formatVND(billingCalc.elecCost)}
                           </span>
                         </p>
@@ -808,17 +808,17 @@ export function RoomActionModal({
                             <span className="text-xs font-semibold text-slate-700">
                               Bao nước theo người
                             </span>
-                            <span className="text-[11px] text-[#0D9488] font-medium tabular-nums">
+                            <span className="text-[11px] text-[#0FA9B3] font-medium tabular-nums">
                               {formatVND(billingCalc.waterUnitPrice)}/người
                             </span>
                           </div>
                           {members.length > 0 ? (
-                            <div className="min-h-[38px] px-3 py-1.5 rounded-lg border border-teal-200 bg-teal-50/70 text-xs font-semibold text-slate-900 flex items-center justify-between tabular-nums">
+                            <div className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#B2E5E8] bg-[#E6F7F8]/70 text-xs font-semibold text-[#0F292E] flex items-center justify-between tabular-nums">
                               <span>{syncedCounts.occupants} người (theo Thành viên)</span>
                               <button
                                 type="button"
                                 onClick={() => setActiveTab('members')}
-                                className="text-[#0D9488] underline ml-2"
+                                className="text-[#0B8A93] underline ml-2"
                               >
                                 Sửa
                               </button>
@@ -831,12 +831,12 @@ export function RoomActionModal({
                               disabled={!canCalcBilling}
                               value={occupants}
                               onChange={(e) => setOccupants(e.target.value)}
-                              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                              className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                             />
                           )}
                           <p className="text-xs text-slate-600 tabular-nums">
                             {billingCalc.occupants} người ={' '}
-                            <span className="font-semibold text-slate-900">
+                            <span className="font-semibold text-[#0F292E]">
                               {formatVND(billingCalc.waterCost)}
                             </span>
                           </p>
@@ -862,7 +862,7 @@ export function RoomActionModal({
                                 disabled={!canCalcBilling}
                                 value={waterOld}
                                 onChange={(e) => setWaterOld(e.target.value)}
-                                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                               />
                             </div>
                             <div>
@@ -875,13 +875,13 @@ export function RoomActionModal({
                                 disabled={!canCalcBilling}
                                 value={waterNew}
                                 onChange={(e) => setWaterNew(e.target.value)}
-                                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                                className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                               />
                             </div>
                           </div>
                           <p className="text-xs text-slate-600 tabular-nums">
                             {billingCalc.waterUsed} m³ ={' '}
-                            <span className="font-semibold text-slate-900">
+                            <span className="font-semibold text-[#0F292E]">
                               {formatVND(billingCalc.waterCost)}
                             </span>
                           </p>
@@ -899,7 +899,7 @@ export function RoomActionModal({
                           disabled={!canCalcBilling}
                           value={serviceFee}
                           onChange={(e) => setServiceFee(e.target.value)}
-                          className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                         />
                       </div>
                       <div>
@@ -917,7 +917,7 @@ export function RoomActionModal({
                               onClick={() =>
                                 setParkingFee(String(policyParkingCalc.parkingFee))
                               }
-                              className="text-[11px] font-semibold text-[#0D9488] hover:underline"
+                              className="text-[11px] font-semibold text-[#0FA9B3] hover:underline"
                             >
                               Tính theo {syncedCounts.vehicles} xe
                             </button>
@@ -930,15 +930,15 @@ export function RoomActionModal({
                           disabled={!canCalcBilling}
                           value={parkingFee}
                           onChange={(e) => setParkingFee(e.target.value)}
-                          className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                         />
                       </div>
                     </div>
 
-                    <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                    <div className="pt-2.5 border-t border-[#D9EFF1] flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <span className="text-xs text-slate-500 block">Tổng cần thu tháng này</span>
-                        <span className="text-lg font-bold text-[#0D9488] tabular-nums">
+                        <span className="text-lg font-bold text-[#0FA9B3] tabular-nums">
                           {formatVND(billingCalc.total)}
                         </span>
                       </div>
@@ -946,10 +946,10 @@ export function RoomActionModal({
                         <button
                           type="button"
                           onClick={handleCopyBill}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-[#0F292E] text-xs font-semibold inline-flex items-center gap-1.5"
                         >
                           {copiedBill ? (
-                            <Check className="w-3.5 h-3.5 text-[#0D9488]" />
+                            <Check className="w-3.5 h-3.5 text-[#0FA9B3]" />
                           ) : (
                             <Copy className="w-3.5 h-3.5" />
                           )}
@@ -959,7 +959,7 @@ export function RoomActionModal({
                           <button
                             type="button"
                             onClick={() => handleSaveMeters(paymentStatus)}
-                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold"
                           >
                             Lưu chỉ số
                           </button>
@@ -991,7 +991,7 @@ export function RoomActionModal({
                     disabled={!canEditRoom}
                     value={code}
                     onChange={(e) => setCode(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1002,7 +1002,7 @@ export function RoomActionModal({
                     disabled={!canEditRoom}
                     value={status}
                     onChange={(e) => setStatus(e.target.value as RoomStatus)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {(Object.keys(ROOM_STATUS_META) as RoomStatus[]).map((st) => (
                       <option key={st} value={st}>
@@ -1019,7 +1019,7 @@ export function RoomActionModal({
                     disabled={!canEditRoom}
                     value={floor}
                     onChange={(e) => setFloor(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1032,7 +1032,7 @@ export function RoomActionModal({
                     disabled={!canEditRoom}
                     value={area}
                     onChange={(e) => setArea(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1046,7 +1046,7 @@ export function RoomActionModal({
                     disabled={!canEditRoom}
                     value={rentPrice}
                     onChange={(e) => setRentPrice(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1061,7 +1061,7 @@ export function RoomActionModal({
                     value={billingDay}
                     onChange={(e) => setBillingDay(e.target.value)}
                     placeholder="VD: 5, 10, 15"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1076,7 +1076,7 @@ export function RoomActionModal({
                     value={depositAmount}
                     onChange={(e) => setDepositAmount(e.target.value)}
                     placeholder="VD: 4500000"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1084,7 +1084,7 @@ export function RoomActionModal({
                     Số người ở & Số xe hiện tại
                   </label>
                   <div className="flex items-center gap-2">
-                    <div className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-slate-50 text-sm text-slate-800 flex items-center justify-between tabular-nums">
+                    <div className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-slate-50 text-sm text-slate-800 flex items-center justify-between tabular-nums">
                       <span>
                         {syncedCounts.occupants} người · {syncedCounts.vehicles} xe
                       </span>
@@ -1092,7 +1092,7 @@ export function RoomActionModal({
                     <button
                       type="button"
                       onClick={() => setActiveTab('members')}
-                      className="min-h-[42px] px-3 py-2 rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 text-[#0F766E] text-xs font-semibold whitespace-nowrap"
+                      className="min-h-[42px] px-3 py-2 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8] hover:bg-[#D1F2F4] text-[#0B8A93] text-xs font-semibold whitespace-nowrap"
                     >
                       {canEditMembers ? 'Sửa thành viên' : 'Xem thành viên'}
                     </button>
@@ -1107,7 +1107,7 @@ export function RoomActionModal({
                     disabled={!canEditRoom}
                     value={contractStart}
                     onChange={(e) => setContractStart(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1120,7 +1120,7 @@ export function RoomActionModal({
                         className={`text-[11px] font-bold tabular-nums ${
                           draftContractInfo.isWarning
                             ? 'text-orange-700'
-                            : 'text-[#0D9488]'
+                            : 'text-[#0FA9B3]'
                         }`}
                       >
                         {draftContractInfo.shortLabel}
@@ -1133,7 +1133,7 @@ export function RoomActionModal({
                       disabled={!canEditRoom}
                       value={contractEnd}
                       onChange={(e) => setContractEnd(e.target.value)}
-                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                     {canEditRoom && (
                       <>
@@ -1141,7 +1141,7 @@ export function RoomActionModal({
                           type="button"
                           onClick={() => handleExtendContractMonths(6)}
                           title="Gia hạn thêm 6 tháng"
-                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
                         >
                           +6T
                         </button>
@@ -1149,7 +1149,7 @@ export function RoomActionModal({
                           type="button"
                           onClick={() => handleExtendContractMonths(12)}
                           title="Gia hạn thêm 12 tháng"
-                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
                         >
                           +12T
                         </button>
@@ -1167,7 +1167,7 @@ export function RoomActionModal({
                     value={tenantName}
                     onChange={(e) => setTenantName(e.target.value)}
                     placeholder="Để trống nếu chưa có khách"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div>
@@ -1181,14 +1181,14 @@ export function RoomActionModal({
                       value={tenantPhone}
                       onChange={(e) => setTenantPhone(e.target.value)}
                       placeholder="09xx xxx xxx"
-                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                     {tenantPhone.trim() && (
                       <>
                         <a
                           href={`tel:${tenantPhone.replace(/\s+/g, '')}`}
                           aria-label="Gọi khách thuê"
-                          className="min-h-[42px] min-w-[42px] rounded-xl border border-[#E2E8F0] hover:border-[#0D9488] text-[#0D9488] flex items-center justify-center shrink-0"
+                          className="min-h-[42px] min-w-[42px] rounded-xl border border-[#D9EFF1] hover:border-[#0FA9B3] text-[#0FA9B3] flex items-center justify-center shrink-0"
                         >
                           <Phone className="w-4 h-4" />
                         </a>
@@ -1196,10 +1196,10 @@ export function RoomActionModal({
                           type="button"
                           onClick={handleCopyPhone}
                           aria-label="Sao chép SĐT"
-                          className="min-h-[42px] min-w-[42px] rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-600 flex items-center justify-center shrink-0"
+                          className="min-h-[42px] min-w-[42px] rounded-xl border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-600 flex items-center justify-center shrink-0"
                         >
                           {copiedPhone ? (
-                            <Check className="w-4 h-4 text-[#0D9488]" />
+                            <Check className="w-4 h-4 text-[#0FA9B3]" />
                           ) : (
                             <Copy className="w-4 h-4" />
                           )}
@@ -1229,21 +1229,21 @@ export function RoomActionModal({
                       disabled={!canEditResExpiry}
                       value={residenceExpiry}
                       onChange={(e) => setResidenceExpiry(e.target.value)}
-                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                     {canEditResExpiry && (
                       <>
                         <button
                           type="button"
                           onClick={() => handleExtendResMonths(6)}
-                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
                         >
                           +6T
                         </button>
                         <button
                           type="button"
                           onClick={() => updateRoomResidenceExpiry(room.id, residenceExpiry)}
-                          className="min-h-[42px] px-2.5 py-2 rounded-xl bg-teal-50 border border-teal-200 hover:bg-teal-100 text-[#0F766E] text-xs font-semibold shrink-0"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl bg-[#E6F7F8] border border-[#B2E5E8] hover:bg-[#D1F2F4] text-[#0B8A93] text-xs font-semibold shrink-0"
                         >
                           Lưu TT
                         </button>
@@ -1259,7 +1259,7 @@ export function RoomActionModal({
                     disabled={!canEditRoom}
                     value={imageUrl}
                     onChange={(e) => setImageUrl(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {ROOM_PRESET_IMAGES.map((img) => (
                       <option key={img.url} value={img.url}>
@@ -1268,7 +1268,7 @@ export function RoomActionModal({
                     ))}
                   </select>
                 </div>
-                <div className="sm:col-span-2 p-3.5 rounded-xl bg-slate-50 border border-[#E2E8F0] grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="sm:col-span-2 p-3.5 rounded-xl bg-slate-50 border border-[#D9EFF1] grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Cấu hình tính nước của phòng
@@ -1279,7 +1279,7 @@ export function RoomActionModal({
                       onChange={(e) =>
                         setWaterBillingMode(e.target.value as RoomWaterBillingMode)
                       }
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                     >
                       <option value="building_default">
                         Theo cấu hình chung của Tòa nhà (
@@ -1310,7 +1310,7 @@ export function RoomActionModal({
                             ? building.defaultWaterPrice
                             : building.waterPerPersonPrice
                         )})`}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                   ) : (
@@ -1328,7 +1328,7 @@ export function RoomActionModal({
                     disabled={!canEditRoom}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-[#E2E8F0] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0D9488]"
+                    className="w-full px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
               </div>
@@ -1337,7 +1337,7 @@ export function RoomActionModal({
               {canCheckout && showCheckoutPanel && (
                 <div className="p-4 rounded-xl border-2 border-amber-300 bg-amber-50/70 space-y-3">
                   <div className="flex items-center justify-between gap-2">
-                    <h4 className="text-sm font-bold text-slate-900 inline-flex items-center gap-1.5">
+                    <h4 className="text-sm font-bold text-[#0F292E] inline-flex items-center gap-1.5">
                       <LogOut className="w-4 h-4 text-amber-700" />
                       <span>Trả phòng & Lưu lịch sử khách thuê ({room.tenantName || room.code})</span>
                     </h4>
@@ -1358,7 +1358,7 @@ export function RoomActionModal({
                         type="date"
                         value={checkoutDate}
                         onChange={(e) => setCheckoutDate(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div>
@@ -1371,7 +1371,7 @@ export function RoomActionModal({
                         step={100000}
                         value={checkoutDeposit}
                         onChange={(e) => setCheckoutDeposit(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div className="sm:col-span-2">
@@ -1383,7 +1383,7 @@ export function RoomActionModal({
                         value={checkoutNote}
                         onChange={(e) => setCheckoutNote(e.target.value)}
                         placeholder="VD: Đã kiểm tra phòng sạch sẽ, trả đủ chìa khóa, hoàn cọc 100%..."
-                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                   </div>
@@ -1391,7 +1391,7 @@ export function RoomActionModal({
                     <button
                       type="button"
                       onClick={() => setShowCheckoutPanel(false)}
-                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-slate-700"
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs font-semibold text-slate-700"
                     >
                       Hủy
                     </button>
@@ -1447,7 +1447,7 @@ export function RoomActionModal({
                         <button
                           type="button"
                           onClick={() => setConfirmDelete(false)}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] text-xs font-medium text-slate-700"
+                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] text-xs font-medium text-slate-700"
                         >
                           Hủy
                         </button>
@@ -1459,14 +1459,14 @@ export function RoomActionModal({
                   <button
                     type="button"
                     onClick={onClose}
-                    className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-medium text-slate-700"
+                    className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
                   >
                     Đóng
                   </button>
                   {canEditRoom && (
                     <button
                       type="submit"
-                      className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold"
+                      className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
                     >
                       Lưu thay đổi
                     </button>
@@ -1480,26 +1480,26 @@ export function RoomActionModal({
           {activeTab === 'members' && (
             <div className="space-y-5">
               {/* Auto-calculated summary banner */}
-              <div className="p-3.5 rounded-xl bg-teal-50/80 border border-teal-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm font-semibold text-slate-800 tabular-nums">
+              <div className="p-3.5 rounded-xl bg-[#E6F7F8]/80 border border-[#B2E5E8] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums">
                   <span className="inline-flex items-center gap-1.5">
-                    <Users className="w-4 h-4 text-[#0D9488]" />
+                    <Users className="w-4 h-4 text-[#0FA9B3]" />
                     Tổng số người:{' '}
-                    <span className="text-[#0D9488]">{syncedCounts.occupants} người</span>
+                    <span className="text-[#0FA9B3]">{syncedCounts.occupants} người</span>
                   </span>
                   <span className="inline-flex items-center gap-1.5">
-                    <Bike className="w-4 h-4 text-[#0D9488]" />
+                    <Bike className="w-4 h-4 text-[#0FA9B3]" />
                     Tổng số xe:{' '}
-                    <span className="text-[#0D9488]">{syncedCounts.vehicles} xe</span>
+                    <span className="text-[#0FA9B3]">{syncedCounts.vehicles} xe</span>
                   </span>
                 </div>
                 <div className="text-xs text-slate-600 tabular-nums">
                   Gửi xe đồng bộ:{' '}
-                  <span className="font-bold text-slate-900">
+                  <span className="font-bold text-[#0F292E]">
                     {formatVND(policyParkingCalc.parkingFee)}
                   </span>
                   {policyParkingCalc.freeVehicles > 0 && (
-                    <span className="text-[#0F766E]">
+                    <span className="text-[#0B8A93]">
                       {' '}
                       (miễn {policyParkingCalc.freeVehicles} xe)
                     </span>
@@ -1507,7 +1507,7 @@ export function RoomActionModal({
                   {resolvedWaterConfig.mode === 'per_person' && (
                     <>
                       {' · '}Nước ({billingCalc.occupants} người):{' '}
-                      <span className="font-bold text-slate-900">
+                      <span className="font-bold text-[#0F292E]">
                         {formatVND(billingCalc.waterCost)}
                       </span>
                     </>
@@ -1530,7 +1530,7 @@ export function RoomActionModal({
                   {members.map((member, index) => (
                     <div
                       key={member.id}
-                      className="p-3.5 rounded-xl border border-[#E2E8F0] bg-slate-50/50 space-y-3"
+                      className="p-3.5 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/70 space-y-3"
                     >
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-2">
@@ -1538,7 +1538,7 @@ export function RoomActionModal({
                             Thành viên #{index + 1}
                           </span>
                           {member.isRepresentative ? (
-                            <span className="text-xs font-bold text-[#0D9488] inline-flex items-center gap-1">
+                            <span className="text-xs font-bold text-[#0FA9B3] inline-flex items-center gap-1">
                               <UserCheck className="w-3.5 h-3.5" />
                               Đại diện phòng
                             </span>
@@ -1546,7 +1546,7 @@ export function RoomActionModal({
                             <button
                               type="button"
                               onClick={() => handleSetRepresentative(member.id)}
-                              className="text-xs font-medium text-slate-500 hover:text-[#0D9488] underline"
+                              className="text-xs font-medium text-slate-500 hover:text-[#0FA9B3] underline"
                             >
                               Đặt làm đại diện
                             </button>
@@ -1557,7 +1557,7 @@ export function RoomActionModal({
                           {member.phone.trim() && (
                             <a
                               href={`tel:${member.phone.replace(/\s+/g, '')}`}
-                              className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-[#0D9488] text-[#0D9488] text-xs font-semibold inline-flex items-center gap-1"
+                              className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-[#D9EFF1] hover:border-[#0FA9B3] text-[#0FA9B3] text-xs font-semibold inline-flex items-center gap-1"
                             >
                               <Phone className="w-3 h-3" />
                               <span>Gọi</span>
@@ -1589,7 +1589,7 @@ export function RoomActionModal({
                               handleUpdateMember(member.id, { fullName: e.target.value })
                             }
                             placeholder="Nguyễn Văn A"
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white disabled:bg-slate-100 text-sm focus:outline-none focus:border-[#0D9488]"
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-100 text-sm focus:outline-none focus:border-[#0FA9B3]"
                           />
                         </div>
                         <div>
@@ -1604,7 +1604,7 @@ export function RoomActionModal({
                               handleUpdateMember(member.id, { phone: e.target.value })
                             }
                             placeholder="09xx xxx xxx"
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white disabled:bg-slate-100 text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-100 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                           />
                         </div>
                         <div>
@@ -1621,7 +1621,7 @@ export function RoomActionModal({
                                   e.target.value === 'Không có xe' ? '' : member.licensePlate,
                               })
                             }
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white disabled:bg-slate-100 text-sm focus:outline-none focus:border-[#0D9488]"
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-100 text-sm focus:outline-none focus:border-[#0FA9B3]"
                           >
                             {VEHICLE_TYPES.map((vt) => (
                               <option key={vt} value={vt}>
@@ -1648,7 +1648,7 @@ export function RoomActionModal({
                                 ? 'Không có xe'
                                 : '59B1-123.45'
                             }
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm font-mono uppercase disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:border-[#0D9488]"
+                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-sm font-mono uppercase disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:border-[#0FA9B3]"
                           />
                         </div>
                       </div>
@@ -1661,10 +1661,10 @@ export function RoomActionModal({
               {canEditMembers && (
                 <form
                   onSubmit={handleAddMember}
-                  className="p-4 rounded-xl border border-slate-200 bg-white space-y-3"
+                  className="p-4 rounded-xl border border-[#D9EFF1] bg-white space-y-3"
                 >
-                  <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                    <Plus className="w-4 h-4 text-[#0D9488]" />
+                  <p className="text-xs font-bold text-[#0F292E] flex items-center gap-1.5">
+                    <Plus className="w-4 h-4 text-[#0FA9B3]" />
                     <span>Thêm người ở mới vào phòng {room.code}</span>
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -1674,19 +1674,19 @@ export function RoomActionModal({
                       value={newMemberName}
                       onChange={(e) => setNewMemberName(e.target.value)}
                       placeholder="Họ và tên *"
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                     />
                     <input
                       type="tel"
                       value={newMemberPhone}
                       onChange={(e) => setNewMemberPhone(e.target.value)}
                       placeholder="Số điện thoại"
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                     <select
                       value={newMemberVehicleType}
                       onChange={(e) => setNewMemberVehicleType(e.target.value)}
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                     >
                       {VEHICLE_TYPES.map((vt) => (
                         <option key={vt} value={vt}>
@@ -1700,13 +1700,13 @@ export function RoomActionModal({
                       disabled={newMemberVehicleType === 'Không có xe'}
                       onChange={(e) => setNewMemberPlate(e.target.value.toUpperCase())}
                       placeholder="Biển số xe (VD: 59B1-482.19)"
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono uppercase disabled:bg-slate-100 focus:outline-none focus:border-[#0D9488]"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono uppercase disabled:bg-slate-100 focus:outline-none focus:border-[#0FA9B3]"
                     />
                   </div>
                   <div className="flex justify-end">
                     <button
                       type="submit"
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#E6F7F8] hover:bg-[#D1F2F4] border border-[#B2E5E8] text-[#0B8A93] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>Thêm thành viên</span>
@@ -1720,7 +1720,7 @@ export function RoomActionModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-medium text-slate-700"
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
                 >
                   Đóng
                 </button>
@@ -1728,7 +1728,7 @@ export function RoomActionModal({
                   <button
                     type="button"
                     onClick={() => persistRoomAndMembers(true)}
-                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold"
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
                   >
                     Lưu thành viên & Đồng bộ phí
                   </button>
@@ -1747,7 +1747,7 @@ export function RoomActionModal({
                     aria-label="Lọc theo năm"
                     value={historyYearFilter}
                     onChange={(e) => setHistoryYearFilter(e.target.value)}
-                    className="min-h-[36px] px-2.5 py-1 rounded-full border border-[#E2E8F0] bg-white text-xs font-semibold text-slate-700 shrink-0 focus:outline-none focus:border-[#0D9488]"
+                    className="min-h-[36px] px-2.5 py-1 rounded-full border border-[#D9EFF1] bg-white text-xs font-semibold text-slate-700 shrink-0 focus:outline-none focus:border-[#0FA9B3]"
                   >
                     <option value="all">Tất cả năm</option>
                     {availableHistoryYears.map((yr) => (
@@ -1773,8 +1773,8 @@ export function RoomActionModal({
                         onClick={() => setHistoryTypeFilter(item.id)}
                         className={`min-h-[36px] px-3 py-1 rounded-full border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
                           active
-                            ? 'bg-[#0D9488] border-[#0D9488] text-white'
-                            : 'bg-white border-[#E2E8F0] text-slate-700 hover:bg-slate-50'
+                            ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                            : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
                         }`}
                       >
                         {item.label}
@@ -1787,7 +1787,7 @@ export function RoomActionModal({
                   <button
                     type="button"
                     onClick={() => setShowAddMaintenance((v) => !v)}
-                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-[#0F766E] text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors"
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#E6F7F8] hover:bg-[#D1F2F4] border border-[#B2E5E8] text-[#0B8A93] text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>Ghi nhận bảo trì / sự cố</span>
@@ -1799,10 +1799,10 @@ export function RoomActionModal({
               {showAddMaintenance && canEditRoom && (
                 <form
                   onSubmit={handleAddMaintenanceSubmit}
-                  className="p-4 rounded-xl border border-teal-200 bg-teal-50/40 space-y-3"
+                  className="p-4 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/40 space-y-3"
                 >
-                  <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
-                    <Wrench className="w-4 h-4 text-[#0D9488]" />
+                  <p className="text-xs font-bold text-[#0F292E] flex items-center gap-1.5">
+                    <Wrench className="w-4 h-4 text-[#0FA9B3]" />
                     <span>Thêm nhật ký bảo trì / thay thế thiết bị phòng {room.code}</span>
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -1814,7 +1814,7 @@ export function RoomActionModal({
                         type="date"
                         value={maintDate}
                         onChange={(e) => setMaintDate(e.target.value)}
-                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div>
@@ -1828,7 +1828,7 @@ export function RoomActionModal({
                         value={maintCost}
                         onChange={(e) => setMaintCost(e.target.value)}
                         placeholder="VD: 350000"
-                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div>
@@ -1840,7 +1840,7 @@ export function RoomActionModal({
                         value={maintHandler}
                         onChange={(e) => setMaintHandler(e.target.value)}
                         placeholder="VD: Anh Tuấn (Kỹ thuật)"
-                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div className="sm:col-span-3">
@@ -1853,7 +1853,7 @@ export function RoomActionModal({
                         value={maintContent}
                         onChange={(e) => setMaintContent(e.target.value)}
                         placeholder="VD: Thay vòi sen inox, vệ sinh máy lạnh..."
-                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                        className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                   </div>
@@ -1861,13 +1861,13 @@ export function RoomActionModal({
                     <button
                       type="button"
                       onClick={() => setShowAddMaintenance(false)}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#E2E8F0] bg-white text-xs font-semibold text-slate-700"
+                      className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs font-semibold text-slate-700"
                     >
                       Hủy
                     </button>
                     <button
                       type="submit"
-                      className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-xs font-bold"
+                      className="min-h-[36px] px-4 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-bold"
                     >
                       Lưu lịch sử bảo trì
                     </button>
@@ -1896,7 +1896,7 @@ export function RoomActionModal({
                       return (
                         <div
                           key={entry.id}
-                          className="p-3.5 rounded-xl border border-[#E2E8F0] bg-white space-y-2"
+                          className="p-3.5 rounded-xl border border-[#D9EFF1] bg-white space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <div className="flex items-center gap-2">
@@ -1904,7 +1904,7 @@ export function RoomActionModal({
                                 <Receipt className="w-3.5 h-3.5" />
                               </span>
                               <div>
-                                <p className="text-xs sm:text-sm font-bold text-slate-900">
+                                <p className="text-xs sm:text-sm font-bold text-[#0F292E]">
                                   Hóa đơn kỳ {entry.monthKey || entry.occurredAt.slice(0, 7)}
                                 </p>
                                 <p className="text-[11px] text-slate-500 tabular-nums">
@@ -1915,7 +1915,7 @@ export function RoomActionModal({
                             </div>
 
                             <div className="flex items-center gap-2">
-                              <span className="text-sm font-bold text-[#0D9488] tabular-nums">
+                              <span className="text-sm font-bold text-[#0FA9B3] tabular-nums">
                                 {formatVND(entry.totalAmount || 0)}
                               </span>
                               <span
@@ -1951,7 +1951,7 @@ export function RoomActionModal({
                       return (
                         <div
                           key={entry.id}
-                          className="p-3.5 rounded-xl border border-[#E2E8F0] bg-white space-y-2"
+                          className="p-3.5 rounded-xl border border-[#D9EFF1] bg-white space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2 flex-wrap">
                             <div className="flex items-center gap-2">
@@ -1959,7 +1959,7 @@ export function RoomActionModal({
                                 <Users className="w-3.5 h-3.5" />
                               </span>
                               <div>
-                                <p className="text-xs sm:text-sm font-bold text-slate-900">
+                                <p className="text-xs sm:text-sm font-bold text-[#0F292E]">
                                   Khách thuê trước: {entry.tenantName || 'Khách thuê'}
                                 </p>
                                 <p className="text-[11px] text-slate-500 tabular-nums">
@@ -1996,7 +1996,7 @@ export function RoomActionModal({
                     return (
                       <div
                         key={entry.id}
-                        className="p-3.5 rounded-xl border border-[#E2E8F0] bg-white space-y-2"
+                        className="p-3.5 rounded-xl border border-[#D9EFF1] bg-white space-y-2"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
@@ -2004,7 +2004,7 @@ export function RoomActionModal({
                               <Wrench className="w-3.5 h-3.5" />
                             </span>
                             <div className="min-w-0">
-                              <p className="text-xs sm:text-sm font-bold text-slate-900">
+                              <p className="text-xs sm:text-sm font-bold text-[#0F292E]">
                                 Bảo trì / Sửa chữa
                               </p>
                               <p className="text-[11px] text-slate-500 tabular-nums">
@@ -2044,7 +2044,7 @@ export function RoomActionModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-sm font-medium text-slate-700"
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
                 >
                   Đóng
                 </button>
