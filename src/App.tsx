@@ -1,8 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Lock, LogOut, ShieldAlert, UserCog } from 'lucide-react';
+import { Lock, LogOut, ShieldAlert } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
-import { AccountSwitchModal } from './components/AccountSwitchModal';
 import { BrandSplashScreen, LoginScreen } from './components/LoginScreen';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { OverviewPage } from './pages/OverviewPage';
@@ -16,7 +15,6 @@ import { ACCOUNT_ROLE_META, NavTab } from './types';
 function MainAppContent() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [targetResidenceId, setTargetResidenceId] = useState<string | null>(null);
-  const [showLockedSwitchModal, setShowLockedSwitchModal] = useState(false);
 
   const {
     authLoading,
@@ -79,29 +77,15 @@ function MainAppContent() {
               <p className="text-xs text-slate-500 pt-1">Ghi chú: {activeAccount.note}</p>
             )}
           </div>
-          <div className="space-y-2.5">
-            <button
-              type="button"
-              onClick={() => setShowLockedSwitchModal(true)}
-              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
-            >
-              <UserCog className="w-4 h-4" />
-              <span>Đăng nhập tài khoản khác</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-sm font-semibold transition-colors"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>Đăng xuất</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => void logout()}
+            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Đăng xuất</span>
+          </button>
         </div>
-
-        {showLockedSwitchModal && (
-          <AccountSwitchModal onClose={() => setShowLockedSwitchModal(false)} />
-        )}
       </div>
     );
   }

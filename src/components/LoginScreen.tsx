@@ -226,7 +226,12 @@ export function BrandSplashScreen() {
 }
 
 export function LoginScreen() {
-  const { loginWithCredentials, cloudStatus } = useStore();
+  const {
+    loginWithCredentials,
+    cloudStatus,
+    forcedLogoutNotice,
+    clearForcedLogoutNotice,
+  } = useStore();
   const initialRemember = getRememberedLogin();
 
   const [locale, setLocale] = useState<LoginLocale>('vi');
@@ -238,6 +243,7 @@ export function LoginScreen() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const t = COPY[locale];
+  const activeAlert = errorMsg || forcedLogoutNotice;
 
   const connectionLabel =
     cloudStatus === 'connected' || cloudStatus === 'empty'
@@ -250,6 +256,7 @@ export function LoginScreen() {
     e.preventDefault();
     if (submitting) return;
     setErrorMsg(null);
+    clearForcedLogoutNotice();
     setSubmitting(true);
     try {
       const res = await loginWithCredentials(identifier, password, rememberAccount);
@@ -319,13 +326,13 @@ export function LoginScreen() {
           </h2>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {errorMsg && (
+            {activeAlert && (
               <div
                 role="alert"
                 className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 leading-relaxed"
               >
                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                <span>{errorMsg}</span>
+                <span>{activeAlert}</span>
               </div>
             )}
 
@@ -347,6 +354,7 @@ export function LoginScreen() {
                   onChange={(e) => {
                     setIdentifier(e.target.value);
                     if (errorMsg) setErrorMsg(null);
+                    if (forcedLogoutNotice) clearForcedLogoutNotice();
                   }}
                   placeholder={t.accountPlaceholder}
                   className="w-full min-h-[46px] bg-transparent pl-2.5 pr-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
@@ -372,6 +380,7 @@ export function LoginScreen() {
                   onChange={(e) => {
                     setPassword(e.target.value);
                     if (errorMsg) setErrorMsg(null);
+                    if (forcedLogoutNotice) clearForcedLogoutNotice();
                   }}
                   placeholder={t.passwordPlaceholder}
                   className="w-full min-h-[46px] bg-transparent pl-2.5 pr-10 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"

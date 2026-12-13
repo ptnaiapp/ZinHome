@@ -70,6 +70,9 @@ export interface StaffAccount {
   permissions: AccountPermissions;
   note: string;
   createdAt: string;
+  activeSessionId?: string;
+  lastLoginAt?: string;
+  lastDeviceInfo?: string;
 }
 
 export interface RoomMember {

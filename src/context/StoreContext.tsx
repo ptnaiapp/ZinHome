@@ -74,7 +74,39 @@ const DEFAULT_OWNER_ID = 'zinhome_shared';
 interface StoredAuthSession {
   accountId: string;
   username: string;
+  activeSessionId: string;
   signedInAt: string;
+}
+
+function generateSessionId(): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `sess_${Date.now()}_${rand}`;
+}
+
+function getDeviceInfoLabel(): string {
+  if (typeof navigator === 'undefined') return 'Web Browser';
+  const ua = navigator.userAgent || '';
+  const os = /iPhone|iPad|iPod/i.test(ua)
+    ? 'iOS'
+    : /Android/i.test(ua)
+      ? 'Android'
+      : /Mac OS X/i.test(ua)
+        ? 'macOS'
+        : /Windows/i.test(ua)
+          ? 'Windows'
+          : /Linux/i.test(ua)
+            ? 'Linux'
+            : 'Thiết bị khác';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /Chrome\//i.test(ua)
+      ? 'Chrome'
+      : /Safari\//i.test(ua) && !/Chrome\//i.test(ua)
+        ? 'Safari'
+        : /Firefox\//i.test(ua)
+          ? 'Firefox'
+          : 'Trình duyệt';
+  return `${browser} · ${os}`;
 }
 
 export function getRememberedLogin(): { remember: boolean; identifier: string } {
@@ -98,10 +130,11 @@ function readStoredAuthSession(): StoredAuthSession | null {
     const raw = rawLocal || rawSession;
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredAuthSession>;
-    if (!parsed || !parsed.accountId) return null;
+    if (!parsed || !parsed.accountId || !parsed.activeSessionId) return null;
     return {
       accountId: parsed.accountId,
       username: parsed.username || SUPER_ADMIN_USERNAME,
+      activeSessionId: parsed.activeSessionId,
       signedInAt: parsed.signedInAt || new Date().toISOString(),
     };
   } catch {
@@ -153,6 +186,8 @@ interface StoreContextValue extends WorkspaceData {
   activePermissions: AccountPermissions;
   authLoading: boolean;
   isAuthenticated: boolean;
+  forcedLogoutNotice: string | null;
+  clearForcedLogoutNotice: () => void;
   loadingData: boolean;
   syncing: boolean;
   cloudStatus: CloudSyncStatus;
@@ -165,15 +200,10 @@ interface StoreContextValue extends WorkspaceData {
   retryCloudConnection: () => void;
   resetTrialData: () => void;
 
-  switchActiveAccount: (accountId: string) => void;
   loginWithCredentials: (
     identifier: string,
     password: string,
     rememberAccount?: boolean
-  ) => Promise<{ ok: boolean; error?: string }>;
-  loginStaffAccount: (
-    identifier: string,
-    accessCode: string
   ) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
   saveAccount: (account: StaffAccount, isNew: boolean) => Promise<void>;
@@ -497,6 +527,9 @@ function normalizeAccountRecord(
     permissions: normalizeAccountPermissions(role, a.permissions || fallback?.permissions),
     note: a.note ?? fallback?.note ?? '',
     createdAt: coerceDateString(a.createdAt, fallback?.createdAt || '2026-12-12'),
+    activeSessionId: typeof a.activeSessionId === 'string' ? a.activeSessionId : fallback?.activeSessionId,
+    lastLoginAt: typeof a.lastLoginAt === 'string' ? a.lastLoginAt : fallback?.lastLoginAt,
+    lastDeviceInfo: typeof a.lastDeviceInfo === 'string' ? a.lastDeviceInfo : fallback?.lastDeviceInfo,
   };
 }
 
@@ -626,6 +659,8 @@ type CloudColKey = keyof typeof FIRESTORE_COLLECTIONS;
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [authLoading, setAuthLoading] = useState(true);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [localSessionId, setLocalSessionId] = useState<string | null>(null);
+  const [forcedLogoutNotice, setForcedLogoutNotice] = useState<string | null>(null);
   const [loadingData, setLoadingData] = useState(true);
   const [pendingWrites, setPendingWrites] = useState(0);
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('connecting');
@@ -639,6 +674,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [activeAccountId, setActiveAccountId] = useState<string>(() =>
     loadStoredActiveAccountId()
   );
+
+  const localSessionIdRef = useRef<string | null>(localSessionId);
+  localSessionIdRef.current = localSessionId;
+
+  const sessionStartedAtRef = useRef<number>(0);
+
+  const clearForcedLogoutNotice = useCallback(() => {
+    setForcedLogoutNotice(null);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -705,9 +749,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
     const storedSession = readStoredAuthSession();
     if (storedSession) {
+      localSessionIdRef.current = storedSession.activeSessionId;
+      sessionStartedAtRef.current = Date.now();
+      setLocalSessionId(storedSession.activeSessionId);
       setActiveAccountId(storedSession.accountId);
       setIsAuthenticated(true);
     } else {
+      localSessionIdRef.current = null;
+      setLocalSessionId(null);
       setIsAuthenticated(false);
     }
     setAuthLoading(false);
@@ -788,6 +837,56 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       active = false;
     };
   }, []);
+
+  // Real-time 1-account-1-device enforcement via onSnapshot on active user document
+  useEffect(() => {
+    if (!isAuthenticated || !activeAccountId || !localSessionId) return;
+
+    const userDocRef = doc(db, FIRESTORE_COLLECTIONS.users, activeAccountId);
+    const unsubscribe = onSnapshot(
+      userDocRef,
+      (docSnap) => {
+        if (!docSnap.exists()) return;
+        const remote = docSnap.data() as Partial<StaffAccount>;
+        const currentLocalId = localSessionIdRef.current;
+        if (!currentLocalId) return;
+
+        if (remote.active === false || remote.status === 'locked') {
+          clearStoredAuthSession();
+          localSessionIdRef.current = null;
+          setLocalSessionId(null);
+          setIsAuthenticated(false);
+          setForcedLogoutNotice(
+            'Tài khoản của bạn đã bị Quản trị viên tạm khóa nên phiên làm việc đã tự động đăng xuất.'
+          );
+          return;
+        }
+
+        const remoteSessionId =
+          typeof remote.activeSessionId === 'string' ? remote.activeSessionId : '';
+
+        if (remoteSessionId && remoteSessionId !== currentLocalId) {
+          if (docSnap.metadata.fromCache && Date.now() - sessionStartedAtRef.current < 4000) {
+            return;
+          }
+          clearStoredAuthSession();
+          localSessionIdRef.current = null;
+          setLocalSessionId(null);
+          setIsAuthenticated(false);
+          setForcedLogoutNotice(
+            'Tài khoản của bạn đã được đăng nhập trên một thiết bị khác nên phiên làm việc này đã tự động đăng xuất.'
+          );
+        }
+      },
+      () => {
+        // Keep current session alive on transient offline/network interruptions
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [isAuthenticated, activeAccountId, localSessionId]);
 
   // Real-time Firestore listeners on all top-level collections
   useEffect(() => {
@@ -1044,25 +1143,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [data, activeAccount]);
 
-  const switchActiveAccount = useCallback(
-    (accountId: string) => {
-      const target = data.accounts.find((a) => a.id === accountId);
-      if (!target) return;
-      setActiveAccountId(target.id);
-      try {
-        localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, target.id);
-      } catch {
-        // Ignore storage error
-      }
-      if (target.status === 'locked') {
-        showToast(`Tài khoản ${target.fullName} đang bị tạm khóa`);
-      } else {
-        showToast(`Đã chuyển sang tài khoản ${target.fullName}`);
-      }
-    },
-    [data.accounts, showToast]
-  );
-
   const ensureAdminAccountSeeded = useCallback(async () => {
     const defaultAdmin = getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0];
     const existingAdmin = dataRef.current.accounts.find(
@@ -1203,40 +1283,84 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
-      if (match.username.toLowerCase() === SUPER_ADMIN_USERNAME) {
-        match = await ensureAdminAccountSeeded();
-      }
+      const newSessionId = generateSessionId();
+      const loginTimestamp = new Date().toISOString();
+      const deviceInfo = getDeviceInfoLabel();
 
-      setActiveAccountId(match.id);
-      setIsAuthenticated(true);
+      const updatedMatch: StaffAccount =
+        match.username.toLowerCase() === SUPER_ADMIN_USERNAME
+          ? {
+              ...match,
+              role: 'admin',
+              roleLabel: 'Super Admin',
+              status: 'active',
+              active: true,
+              buildingScope: 'all',
+              allowedBuildingIds: [],
+              permissions: getDefaultPermissionsForRole('admin'),
+              activeSessionId: newSessionId,
+              lastLoginAt: loginTimestamp,
+              lastDeviceInfo: deviceInfo,
+            }
+          : {
+              ...match,
+              activeSessionId: newSessionId,
+              lastLoginAt: loginTimestamp,
+              lastDeviceInfo: deviceInfo,
+            };
+
+      localSessionIdRef.current = newSessionId;
+      sessionStartedAtRef.current = Date.now();
+      setLocalSessionId(newSessionId);
+
+      setData((prev) => {
+        const exists = prev.accounts.some((a) => a.id === updatedMatch.id);
+        return {
+          ...prev,
+          accounts: exists
+            ? prev.accounts.map((a) => (a.id === updatedMatch.id ? updatedMatch : a))
+            : [updatedMatch, ...prev.accounts],
+        };
+      });
+
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.users, updatedMatch.id),
+          stripUndefined({
+            ...updatedMatch,
+            _updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+      } catch {
+        // Allow login if network is momentarily degraded; live listener will reconcile once online
+      }
 
       writeStoredAuthSession(
         {
-          accountId: match.id,
-          username: match.username,
-          signedInAt: new Date().toISOString(),
+          accountId: updatedMatch.id,
+          username: updatedMatch.username,
+          activeSessionId: newSessionId,
+          signedInAt: loginTimestamp,
         },
         rememberAccount
       );
 
-      showToast(`Đăng nhập thành công: ${match.fullName}`);
+      setForcedLogoutNotice(null);
+      setActiveAccountId(updatedMatch.id);
+      setIsAuthenticated(true);
+
+      showToast(`Đăng nhập thành công: ${updatedMatch.fullName}`);
       return { ok: true };
     },
     [ensureAdminAccountSeeded, showToast]
   );
 
-  const loginStaffAccount = useCallback(
-    async (
-      identifier: string,
-      accessCode: string
-    ): Promise<{ ok: boolean; error?: string }> => {
-      return loginWithCredentials(identifier, accessCode, true);
-    },
-    [loginWithCredentials]
-  );
-
   const logout = useCallback(async () => {
     clearStoredAuthSession();
+    localSessionIdRef.current = null;
+    setLocalSessionId(null);
+    setForcedLogoutNotice(null);
     setIsAuthenticated(false);
     showToast('Đã đăng xuất khỏi hệ thống Zin Home');
   }, [showToast]);
@@ -2842,6 +2966,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         activePermissions,
         authLoading,
         isAuthenticated,
+        forcedLogoutNotice,
+        clearForcedLogoutNotice,
         loadingData,
         syncing,
         cloudStatus,
@@ -2853,9 +2979,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         syncLocalDataToFirebase,
         retryCloudConnection,
         resetTrialData,
-        switchActiveAccount,
         loginWithCredentials,
-        loginStaffAccount,
         logout,
         saveAccount,
         toggleAccountStatus,

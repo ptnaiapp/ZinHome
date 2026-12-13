@@ -14,11 +14,9 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
-  UserCog,
 } from 'lucide-react';
 import { ACCOUNT_ROLE_META, NavTab } from '../types';
 import { useStore } from '../context/StoreContext';
-import { AccountSwitchModal } from './AccountSwitchModal';
 
 interface LayoutProps {
   activeTab: NavTab;
@@ -55,7 +53,7 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
     toastMessage,
   } = useStore();
 
-  const [showSwitchModal, setShowSwitchModal] = useState(false);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
 
   const visibleNavItems = useMemo(() => {
     return NAV_ITEMS.filter((item) => {
@@ -179,8 +177,8 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
         </nav>
 
         <div className="p-4 border-t border-[#E2E8F0] space-y-3">
-          {/* Active Staff Account & Switcher */}
-          <div className="rounded-xl bg-slate-50 border border-[#E2E8F0] p-3 space-y-2">
+          {/* Active Staff Account & Single Logout Button */}
+          <div className="rounded-xl bg-slate-50 border border-[#E2E8F0] p-3 space-y-2.5">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-xs font-bold text-slate-900 truncate">
@@ -196,25 +194,14 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
                 {roleMeta.shortLabel}
               </span>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowSwitchModal(true)}
-                className="flex-1 min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F0] hover:border-[#0D9488] text-xs font-semibold text-slate-700 hover:text-[#0D9488] transition-colors whitespace-nowrap"
-              >
-                <UserCog className="w-3.5 h-3.5 shrink-0" />
-                <span>Đổi tài khoản</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void logout()}
-                title="Đăng xuất khỏi hệ thống"
-                className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-600 transition-colors whitespace-nowrap"
-              >
-                <LogOut className="w-3.5 h-3.5 shrink-0" />
-                <span>Đăng xuất</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowLogoutConfirm(true)}
+              className="w-full min-h-[38px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-600 transition-colors whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              <span>Đăng xuất</span>
+            </button>
           </div>
 
           {/* Firebase Cloud Sync Status & Initial Migration */}
@@ -252,31 +239,28 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
           <div className="w-8 h-8 rounded-lg bg-[#0D9488] flex items-center justify-center text-white font-bold text-sm shrink-0">
             Z
           </div>
-          <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap truncate">
-            Zin Home
-          </span>
+          <div className="min-w-0">
+            <span className="block text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap truncate">
+              Zin Home
+            </span>
+            <span className="block text-[10px] text-slate-500 truncate">
+              {activeAccount.fullName}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => setShowSwitchModal(true)}
-            className="min-h-[36px] max-w-[116px] px-2.5 py-1 rounded-xl border border-[#E2E8F0] bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 truncate"
-          >
-            <UserCog className="w-3.5 h-3.5 text-[#0D9488] shrink-0" />
-            <span className="truncate">{roleMeta.shortLabel}</span>
-          </button>
-
           {renderCloudBadge(true)}
 
           <button
             type="button"
-            onClick={() => void logout()}
+            onClick={() => setShowLogoutConfirm(true)}
             aria-label="Đăng xuất"
             title="Đăng xuất"
-            className="min-h-[36px] w-9 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 flex items-center justify-center shrink-0"
+            className="min-h-[36px] px-2.5 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 inline-flex items-center gap-1 text-[11px] font-semibold shrink-0"
           >
-            <LogOut className="w-4 h-4" />
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Thoát</span>
           </button>
         </div>
       </header>
@@ -391,8 +375,52 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
         </div>
       )}
 
-      {showSwitchModal && (
-        <AccountSwitchModal onClose={() => setShowSwitchModal(false)} />
+      {/* Logout Confirmation Dialog */}
+      {showLogoutConfirm && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="logout-confirm-title"
+            className="bg-white w-full max-w-sm rounded-2xl border border-[#E2E8F0] shadow-xl p-5 space-y-4"
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                <LogOut className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h2 id="logout-confirm-title" className="text-base font-bold text-slate-900">
+                  Xác nhận đăng xuất
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                  Bạn có chắc muốn đăng xuất tài khoản{' '}
+                  <span className="font-semibold text-slate-900">{activeAccount.fullName}</span>{' '}
+                  khỏi thiết bị này không?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowLogoutConfirm(false)}
+                className="min-h-[40px] px-4 py-2 rounded-xl border border-[#E2E8F0] text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLogoutConfirm(false);
+                  void logout();
+                }}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Đăng xuất</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

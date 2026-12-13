@@ -45,13 +45,11 @@ export function AccountsPage() {
     saveAccount,
     toggleAccountStatus,
     deleteAccount,
-    switchActiveAccount,
   } = useStore();
 
   const [searchText, setSearchText] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | AccountRole>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>('all');
-  const [revealedCodes, setRevealedCodes] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [editingAccount, setEditingAccount] = useState<StaffAccount | null>(null);
@@ -120,7 +118,8 @@ export function AccountsPage() {
       username: '',
       email: '',
       phone: '',
-      accessCode: '123456',
+      password: '',
+      accessCode: '',
       role: 'staff',
       status: 'active',
       buildingScope: 'all',
@@ -322,7 +321,6 @@ export function AccountsPage() {
               acc.role === 'admin' && acc.status === 'active' && activeAdminCount <= 1;
             const canLockToggle = !(isCurrent && acc.status === 'active') && !isLastActiveAdmin;
             const canDelete = !isCurrent && !isLastActiveAdmin;
-            const codeRevealed = Boolean(revealedCodes[acc.id]);
             const permSummary = getPermSummaryList(acc);
 
             return (
@@ -417,26 +415,12 @@ export function AccountsPage() {
                         <span>{acc.phone}</span>
                       </span>
                     )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setRevealedCodes((prev) => ({ ...prev, [acc.id]: !prev[acc.id] }))
-                      }
-                      className="inline-flex items-center gap-1.5 text-slate-700 hover:text-[#0D9488] font-medium"
-                    >
+                    <span className="inline-flex items-center gap-1.5 text-slate-700 font-medium">
                       <KeyRound className="w-3.5 h-3.5 text-slate-400" />
                       <span>
-                        Mã truy cập:{' '}
-                        <strong className="tabular-nums">
-                          {codeRevealed ? acc.accessCode || '(Chưa đặt)' : '••••••'}
-                        </strong>
+                        Mật khẩu: <strong className="tracking-widest">••••••••</strong>
                       </span>
-                      {codeRevealed ? (
-                        <EyeOff className="w-3.5 h-3.5 text-slate-400" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5 text-slate-400" />
-                      )}
-                    </button>
+                    </span>
                   </div>
 
                   {/* Permission Summary */}
@@ -459,16 +443,6 @@ export function AccountsPage() {
                 {/* Actions Footer */}
                 <div className="pt-3 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    {!isCurrent && (
-                      <button
-                        type="button"
-                        onClick={() => switchActiveAccount(acc.id)}
-                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#0F766E] border border-teal-200 text-xs font-semibold transition-colors whitespace-nowrap"
-                      >
-                        Dùng thử quyền này
-                      </button>
-                    )}
-
                     <button
                       type="button"
                       onClick={() => handleOpenEdit(acc)}
