@@ -7,6 +7,7 @@ export type AssetCondition = 'good' | 'maintenance' | 'broken';
 
 export type NavTab = 'overview' | 'buildings' | 'rooms' | 'residence' | 'assets' | 'accounts';
 export type WaterMode = 'meter' | 'per_person';
+export type RoomWaterBillingMode = 'building_default' | 'meter' | 'per_person';
 export type CloudSyncStatus = 'connecting' | 'connected' | 'empty' | 'syncing' | 'error';
 
 export type AccountRole = 'admin' | 'manager' | 'accountant' | 'staff' | 'viewer';
@@ -58,9 +59,12 @@ export interface StaffAccount {
   username: string;
   email: string;
   phone: string;
+  password?: string;
   accessCode: string;
   role: AccountRole;
+  roleLabel?: string;
   status: AccountStatus;
+  active?: boolean;
   buildingScope: BuildingScopeMode;
   allowedBuildingIds: string[];
   permissions: AccountPermissions;
@@ -109,6 +113,8 @@ export interface Building {
   waterPerPersonPrice: number;
   defaultServiceFee: number;
   defaultParkingFee: number;
+  freeVehiclesPerRoom?: number;
+  vehicleFee?: number;
   images: string[];
   coverImageIndex: number;
   floorPlanImage: string;
@@ -146,8 +152,14 @@ export interface Room {
   description: string;
   elecOld: number;
   elecNew: number;
+  elecCostOverride?: number;
   waterOld: number;
   waterNew: number;
+  waterBillingMode?: RoomWaterBillingMode;
+  customWaterPrice?: number;
+  waterQuota?: number;
+  waterUnitPriceOverride?: number;
+  waterCostOverride?: number;
   serviceFee: number;
   parkingFee: number;
   isPaidThisMonth: boolean;
@@ -170,10 +182,21 @@ export interface RoomHistoryRecord {
   elecOld?: number;
   elecNew?: number;
   elecUsed?: number;
+  elecCost?: number;
+  elecCostOverride?: number;
   waterMode?: WaterMode;
+  waterBillingMode?: RoomWaterBillingMode;
+  customWaterPrice?: number;
   waterOld?: number;
   waterNew?: number;
   waterUsed?: number;
+  waterQuota?: number;
+  waterUnitPriceOverride?: number;
+  waterCost?: number;
+  waterCostOverride?: number;
+  rentPrice?: number;
+  serviceFee?: number;
+  parkingFee?: number;
   occupants?: number;
   totalAmount?: number;
   paymentStatus?: RoomPaymentStatus;
@@ -216,10 +239,16 @@ export interface RoomInvoice {
   elecNew: number;
   elecUsed: number;
   elecCost: number;
+  elecCostOverride?: number;
   waterMode: WaterMode;
+  waterBillingMode?: RoomWaterBillingMode;
+  customWaterPrice?: number;
   waterOld: number;
   waterNew: number;
   waterUsed: number;
+  waterQuota?: number;
+  waterUnitPriceOverride?: number;
+  waterCostOverride?: number;
   occupants: number;
   waterCost: number;
   serviceFee: number;
@@ -383,26 +412,114 @@ export function formatVND(value: number): string {
   return new Intl.NumberFormat('vi-VN').format(Math.round(value || 0)) + ' đ';
 }
 
+export function resolveRoomWaterConfig(
+  room: Room,
+  building?: Building
+): {
+  mode: WaterMode;
+  roomBillingMode: RoomWaterBillingMode;
+  unitPrice: number;
+  isCustomMode: boolean;
+  isCustomPrice: boolean;
+} {
+  const buildingMode: WaterMode = building?.waterMode ?? 'meter';
+  const roomBillingMode: RoomWaterBillingMode =
+    room.waterBillingMode === 'meter' || room.waterBillingMode === 'per_person'
+      ? room.waterBillingMode
+      : 'building_default';
+  const mode: WaterMode =
+    roomBillingMode === 'building_default' ? buildingMode : roomBillingMode;
+
+  const buildingUnitPrice =
+    mode === 'per_person'
+      ? (building?.waterPerPersonPrice ?? 100000)
+      : (building?.defaultWaterPrice ?? 22000);
+
+  const hasCustomPrice =
+    roomBillingMode !== 'building_default' &&
+    room.customWaterPrice !== undefined &&
+    room.customWaterPrice !== null &&
+    room.customWaterPrice >= 0;
+
+  const hasLegacyOverride =
+    room.waterUnitPriceOverride !== undefined &&
+    room.waterUnitPriceOverride !== null &&
+    room.waterUnitPriceOverride >= 0;
+
+  const unitPrice = hasCustomPrice
+    ? Math.max(0, Number(room.customWaterPrice) || 0)
+    : hasLegacyOverride && mode === 'per_person'
+      ? Math.max(0, Number(room.waterUnitPriceOverride) || 0)
+      : buildingUnitPrice;
+
+  return {
+    mode,
+    roomBillingMode,
+    unitPrice,
+    isCustomMode: roomBillingMode !== 'building_default',
+    isCustomPrice: hasCustomPrice,
+  };
+}
+
+export function calculateRoomParkingFee(
+  room: Room,
+  building?: Building
+): {
+  vehicleCount: number;
+  freeVehicles: number;
+  chargeableVehicles: number;
+  unitFee: number;
+  parkingFee: number;
+} {
+  const vehicleCount = getEffectiveVehicleCount(room);
+  const freeVehicles = Math.max(
+    0,
+    Math.round(Number(building?.freeVehiclesPerRoom ?? 0) || 0)
+  );
+  const unitFee = Math.max(
+    0,
+    Number(building?.vehicleFee ?? building?.defaultParkingFee ?? 0) || 0
+  );
+  const chargeableVehicles = Math.max(0, vehicleCount - freeVehicles);
+  const parkingFee = chargeableVehicles * unitFee;
+  return { vehicleCount, freeVehicles, chargeableVehicles, unitFee, parkingFee };
+}
+
 export function calculateRoomMonthlyTotal(room: Room, building?: Building): {
   elecUsed: number;
   elecCost: number;
   waterUsed: number;
   waterCost: number;
   waterMode: WaterMode;
+  waterUnitPrice: number;
   occupants: number;
   total: number;
 } {
   const elecPrice = building?.defaultElecPrice ?? 3800;
-  const waterMode: WaterMode = building?.waterMode ?? 'meter';
-  const waterPrice = building?.defaultWaterPrice ?? 22000;
-  const waterPerPersonPrice = building?.waterPerPersonPrice ?? 100000;
+  const waterConfig = resolveRoomWaterConfig(room, building);
+  const waterMode = waterConfig.mode;
+  const waterUnitPrice = waterConfig.unitPrice;
   const occupants = getEffectiveOccupants(room);
+  const billingOccupants =
+    room.waterQuota !== undefined && room.waterQuota >= 0
+      ? room.waterQuota
+      : occupants;
 
   const elecUsed = Math.max(0, (room.elecNew || 0) - (room.elecOld || 0));
   const waterUsed = Math.max(0, (room.waterNew || 0) - (room.waterOld || 0));
-  const elecCost = elecUsed * elecPrice;
+  const autoElecCost = elecUsed * elecPrice;
+  const elecCost =
+    room.elecCostOverride !== undefined && room.elecCostOverride >= 0
+      ? room.elecCostOverride
+      : autoElecCost;
+  const autoWaterCost =
+    waterMode === 'per_person'
+      ? billingOccupants * waterUnitPrice
+      : waterUsed * waterUnitPrice;
   const waterCost =
-    waterMode === 'per_person' ? occupants * waterPerPersonPrice : waterUsed * waterPrice;
+    room.waterCostOverride !== undefined && room.waterCostOverride >= 0
+      ? room.waterCostOverride
+      : autoWaterCost;
   const total =
     (room.rentPrice || 0) +
     elecCost +
@@ -410,7 +527,16 @@ export function calculateRoomMonthlyTotal(room: Room, building?: Building): {
     (room.serviceFee || 0) +
     (room.parkingFee || 0);
 
-  return { elecUsed, elecCost, waterUsed, waterCost, waterMode, occupants, total };
+  return {
+    elecUsed,
+    elecCost,
+    waterUsed,
+    waterCost,
+    waterMode,
+    waterUnitPrice,
+    occupants: billingOccupants,
+    total,
+  };
 }
 
 export function createSafeId(prefix: string): string {
@@ -747,8 +873,8 @@ export const ACCOUNT_ROLE_META: Record<
   }
 > = {
   admin: {
-    label: 'Admin (Quản trị viên)',
-    shortLabel: 'Admin',
+    label: 'Super Admin (Quản trị viên)',
+    shortLabel: 'Super Admin',
     description: 'Toàn quyền hệ thống, xem tài chính, hợp đồng gốc và quản lý tài khoản.',
     badgeClass: 'bg-teal-50 text-[#0F766E] border-teal-200',
   },

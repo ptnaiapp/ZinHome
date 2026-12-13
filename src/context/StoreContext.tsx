@@ -11,13 +11,17 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
+  ACCOUNT_ROLE_META,
   AccountPermissions,
   AccountRole,
   AccountStatus,
@@ -32,20 +36,27 @@ import {
   RoomInvoice,
   RoomMember,
   RoomPaymentStatus,
+  RoomWaterBillingMode,
   StaffAccount,
   calculateRoomMonthlyTotal,
+  calculateRoomParkingFee,
   countRoomVehicles,
   createSafeId,
+  getDefaultPermissionsForRole,
   normalizeAccountPermissions,
   normalizeBillingDay,
 } from '../types';
 import {
   FIRESTORE_COLLECTIONS,
   MAX_FIRESTORE_DOC_BYTES,
+  SUPER_ADMIN_DEFAULT_PASS,
+  SUPER_ADMIN_FULLNAME,
+  SUPER_ADMIN_USERNAME,
   db,
   estimateFirestoreDocBytes,
   formatFirestoreErrorMessage,
   stripUndefined,
+  testFirestoreConnection,
 } from '../lib/firebase';
 import {
   BUILDING_EXTERIOR_SAMPLE,
@@ -56,7 +67,74 @@ import {
 
 const TRIAL_STORAGE_KEY = 'zinhome_trial_data_v1';
 const ACTIVE_ACCOUNT_STORAGE_KEY = 'zinhome_active_account_v1';
+const AUTH_SESSION_STORAGE_KEY = 'zinhome_auth_session_v1';
+const REMEMBERED_LOGIN_STORAGE_KEY = 'zinhome_remembered_account_v1';
 const DEFAULT_OWNER_ID = 'zinhome_shared';
+
+interface StoredAuthSession {
+  accountId: string;
+  username: string;
+  signedInAt: string;
+}
+
+export function getRememberedLogin(): { remember: boolean; identifier: string } {
+  try {
+    const raw = localStorage.getItem(REMEMBERED_LOGIN_STORAGE_KEY);
+    if (!raw) return { remember: true, identifier: '' };
+    const parsed = JSON.parse(raw) as { remember?: boolean; identifier?: string };
+    return {
+      remember: parsed.remember !== false,
+      identifier: typeof parsed.identifier === 'string' ? parsed.identifier : '',
+    };
+  } catch {
+    return { remember: true, identifier: '' };
+  }
+}
+
+function readStoredAuthSession(): StoredAuthSession | null {
+  try {
+    const rawLocal = localStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+    const rawSession = sessionStorage.getItem(AUTH_SESSION_STORAGE_KEY);
+    const raw = rawLocal || rawSession;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredAuthSession>;
+    if (!parsed || !parsed.accountId) return null;
+    return {
+      accountId: parsed.accountId,
+      username: parsed.username || SUPER_ADMIN_USERNAME,
+      signedInAt: parsed.signedInAt || new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredAuthSession(session: StoredAuthSession, persistent: boolean) {
+  const serialized = JSON.stringify(session);
+  try {
+    if (persistent) {
+      localStorage.setItem(AUTH_SESSION_STORAGE_KEY, serialized);
+      localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, session.accountId);
+      sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(AUTH_SESSION_STORAGE_KEY, serialized);
+      localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+      localStorage.removeItem(ACTIVE_ACCOUNT_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearStoredAuthSession() {
+  try {
+    localStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+    localStorage.removeItem(ACTIVE_ACCOUNT_STORAGE_KEY);
+    sessionStorage.removeItem(AUTH_SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface WorkspaceData {
   buildings: Building[];
@@ -73,6 +151,8 @@ interface StoreContextValue extends WorkspaceData {
   allBuildings: Building[];
   activeAccount: StaffAccount;
   activePermissions: AccountPermissions;
+  authLoading: boolean;
+  isAuthenticated: boolean;
   loadingData: boolean;
   syncing: boolean;
   cloudStatus: CloudSyncStatus;
@@ -86,10 +166,16 @@ interface StoreContextValue extends WorkspaceData {
   resetTrialData: () => void;
 
   switchActiveAccount: (accountId: string) => void;
+  loginWithCredentials: (
+    identifier: string,
+    password: string,
+    rememberAccount?: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
   loginStaffAccount: (
     identifier: string,
     accessCode: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  logout: () => Promise<void>;
   saveAccount: (account: StaffAccount, isNew: boolean) => Promise<void>;
   toggleAccountStatus: (accountId: string, status: AccountStatus) => Promise<void>;
   deleteAccount: (accountId: string) => Promise<void>;
@@ -161,8 +247,18 @@ interface StoreContextValue extends WorkspaceData {
 
 export interface BatchRoomBillingUpdate {
   roomId: string;
+  elecOld?: number;
   elecNew: number;
+  elecCostOverride?: number | null;
+  waterOld?: number;
   waterNew?: number;
+  waterBillingMode?: RoomWaterBillingMode;
+  customWaterPrice?: number;
+  waterQuota?: number;
+  waterUnitPriceOverride?: number;
+  waterCostOverride?: number | null;
+  rentPrice?: number;
+  serviceTotal?: number;
   paymentStatus?: RoomPaymentStatus;
 }
 
@@ -212,9 +308,21 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
         ? Number(b.defaultServiceFee) || 0
         : fallback?.defaultServiceFee ?? 150000,
     defaultParkingFee:
-      b.defaultParkingFee !== undefined
-        ? Number(b.defaultParkingFee) || 0
-        : fallback?.defaultParkingFee ?? 120000,
+      b.vehicleFee !== undefined
+        ? Number(b.vehicleFee) || 0
+        : b.defaultParkingFee !== undefined
+          ? Number(b.defaultParkingFee) || 0
+          : fallback?.vehicleFee ?? fallback?.defaultParkingFee ?? 120000,
+    freeVehiclesPerRoom:
+      b.freeVehiclesPerRoom !== undefined
+        ? Math.max(0, Math.round(Number(b.freeVehiclesPerRoom) || 0))
+        : fallback?.freeVehiclesPerRoom ?? 0,
+    vehicleFee:
+      b.vehicleFee !== undefined
+        ? Math.max(0, Number(b.vehicleFee) || 0)
+        : b.defaultParkingFee !== undefined
+          ? Math.max(0, Number(b.defaultParkingFee) || 0)
+          : fallback?.vehicleFee ?? fallback?.defaultParkingFee ?? 120000,
     images,
     coverImageIndex: Math.min(
       Math.max(0, Number(b.coverImageIndex) || 0),
@@ -302,6 +410,20 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
       r.depositAmount !== undefined
         ? Math.max(0, Number(r.depositAmount) || 0)
         : fallback?.depositAmount ?? 0,
+    waterBillingMode:
+      r.waterBillingMode === 'meter' ||
+      r.waterBillingMode === 'per_person' ||
+      r.waterBillingMode === 'building_default'
+        ? r.waterBillingMode
+        : fallback?.waterBillingMode ?? 'building_default',
+    customWaterPrice:
+      r.customWaterPrice !== undefined && r.customWaterPrice !== null
+        ? Math.max(0, Number(r.customWaterPrice) || 0)
+        : fallback?.customWaterPrice,
+    elecCostOverride:
+      r.elecCostOverride !== undefined && r.elecCostOverride !== null
+        ? Math.max(0, Number(r.elecCostOverride) || 0)
+        : fallback?.elecCostOverride,
     members,
     isPaidThisMonth: paymentStatus === 'paid',
   };
@@ -311,18 +433,24 @@ function normalizeAccountRecord(
   a: Partial<StaffAccount> & { id: string },
   fallback?: StaffAccount
 ): StaffAccount {
+  const rawRole = String(a.role || '').trim().toLowerCase();
   const role: AccountRole =
-    a.role === 'admin' ||
-    a.role === 'manager' ||
-    a.role === 'accountant' ||
-    a.role === 'staff' ||
-    a.role === 'viewer'
-      ? a.role
-      : fallback?.role || 'viewer';
-  const status: AccountStatus =
-    a.status === 'locked' || a.status === 'active'
-      ? a.status
+    rawRole === 'admin' || rawRole === 'super admin' || rawRole === 'super_admin'
+      ? 'admin'
+      : rawRole === 'manager' ||
+          rawRole === 'accountant' ||
+          rawRole === 'staff' ||
+          rawRole === 'viewer'
+        ? (rawRole as AccountRole)
+        : fallback?.role || 'viewer';
+
+  const isLocked = a.active === false || a.status === 'locked';
+  const status: AccountStatus = isLocked
+    ? 'locked'
+    : a.active === true || a.status === 'active'
+      ? 'active'
       : fallback?.status || 'active';
+
   const buildingScope =
     a.buildingScope === 'specific' || a.buildingScope === 'all'
       ? a.buildingScope
@@ -331,16 +459,39 @@ function normalizeAccountRecord(
     ? a.allowedBuildingIds.filter((id): id is string => typeof id === 'string')
     : fallback?.allowedBuildingIds || [];
 
+  const rawPass =
+    typeof a.password === 'string' && a.password
+      ? a.password
+      : typeof a.accessCode === 'string' && a.accessCode
+        ? a.accessCode
+        : fallback?.password || fallback?.accessCode || '';
+
+  const resolvedPass =
+    (a.id === 'acc_admin' || a.username === SUPER_ADMIN_USERNAME) &&
+    !a.password &&
+    rawPass === '123456'
+      ? SUPER_ADMIN_DEFAULT_PASS
+      : rawPass;
+
+  const resolvedFullName =
+    (a.id === 'acc_admin' || a.username === SUPER_ADMIN_USERNAME) &&
+    (!a.fullName || a.fullName === 'Phạm Thanh Nam' || a.fullName === 'Super Admin')
+      ? SUPER_ADMIN_FULLNAME
+      : a.fullName || fallback?.fullName || 'Người dùng Zin Home';
+
   return {
     id: a.id || fallback?.id || '',
     ownerId: a.ownerId || fallback?.ownerId || DEFAULT_OWNER_ID,
-    fullName: a.fullName || fallback?.fullName || 'Người dùng Zin Home',
+    fullName: resolvedFullName,
     username: a.username || fallback?.username || 'user',
     email: a.email ?? fallback?.email ?? '',
     phone: a.phone ?? fallback?.phone ?? '',
-    accessCode: a.accessCode ?? fallback?.accessCode ?? '',
+    password: resolvedPass,
+    accessCode: resolvedPass,
     role,
+    roleLabel: a.roleLabel || ACCOUNT_ROLE_META[role].shortLabel,
     status,
+    active: status === 'active',
     buildingScope,
     allowedBuildingIds,
     permissions: normalizeAccountPermissions(role, a.permissions || fallback?.permissions),
@@ -379,10 +530,16 @@ function buildInvoiceForRoom(
     elecNew: Math.max(0, Number(room.elecNew) || 0),
     elecUsed: calc.elecUsed,
     elecCost: calc.elecCost,
+    elecCostOverride: room.elecCostOverride,
     waterMode: calc.waterMode,
+    waterBillingMode: room.waterBillingMode,
+    customWaterPrice: room.customWaterPrice,
     waterOld: Math.max(0, Number(room.waterOld) || 0),
     waterNew: Math.max(0, Number(room.waterNew) || 0),
     waterUsed: calc.waterUsed,
+    waterQuota: room.waterQuota,
+    waterUnitPriceOverride: room.waterUnitPriceOverride,
+    waterCostOverride: room.waterCostOverride,
     occupants: calc.occupants,
     waterCost: calc.waterCost,
     serviceFee: Math.max(0, Number(room.serviceFee) || 0),
@@ -467,6 +624,8 @@ function clampStr(val: string, max: number): string {
 type CloudColKey = keyof typeof FIRESTORE_COLLECTIONS;
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
+  const [authLoading, setAuthLoading] = useState(true);
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
   const [pendingWrites, setPendingWrites] = useState(0);
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('connecting');
@@ -540,7 +699,97 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  // Real-time Firestore listeners on all 7 top-level collections
+  // Restore durable session from localStorage & auto-seed Super Admin in Firestore `users`
+  useEffect(() => {
+    let active = true;
+
+    const storedSession = readStoredAuthSession();
+    if (storedSession) {
+      setActiveAccountId(storedSession.accountId);
+      setIsAuthenticated(true);
+    } else {
+      setIsAuthenticated(false);
+    }
+    setAuthLoading(false);
+
+    const bootstrapFirestoreAdmin = async () => {
+      await testFirestoreConnection();
+      try {
+        const usersCol = collection(db, FIRESTORE_COLLECTIONS.users);
+        const adminSnap = await getDocs(
+          query(usersCol, where('username', '==', SUPER_ADMIN_USERNAME))
+        );
+
+        if (!active) return;
+
+        const defaultAdmin: StaffAccount = {
+          ...getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0],
+          id: 'acc_admin',
+          fullName: SUPER_ADMIN_FULLNAME,
+          username: SUPER_ADMIN_USERNAME,
+          password: SUPER_ADMIN_DEFAULT_PASS,
+          accessCode: SUPER_ADMIN_DEFAULT_PASS,
+          role: 'admin',
+          roleLabel: 'Super Admin',
+          status: 'active',
+          active: true,
+        };
+
+        if (adminSnap.empty) {
+          await setDoc(
+            doc(db, FIRESTORE_COLLECTIONS.users, defaultAdmin.id),
+            stripUndefined({ ...defaultAdmin, _updatedAt: serverTimestamp() }),
+            { merge: true }
+          );
+        } else {
+          const firstDoc = adminSnap.docs[0];
+          const raw = firstDoc.data() as Partial<StaffAccount>;
+          const needsBootstrapUpdate =
+            !raw.password ||
+            raw.accessCode === '123456' ||
+            raw.active === undefined;
+          if (needsBootstrapUpdate) {
+            const migratedPass =
+              raw.password ||
+              (raw.accessCode && raw.accessCode !== '123456'
+                ? raw.accessCode
+                : SUPER_ADMIN_DEFAULT_PASS);
+            await setDoc(
+              doc(db, FIRESTORE_COLLECTIONS.users, firstDoc.id),
+              stripUndefined({
+                ...raw,
+                id: firstDoc.id,
+                fullName:
+                  !raw.fullName || raw.fullName === 'Phạm Thanh Nam' || raw.fullName === 'Super Admin'
+                    ? SUPER_ADMIN_FULLNAME
+                    : raw.fullName,
+                username: SUPER_ADMIN_USERNAME,
+                password: migratedPass,
+                accessCode: migratedPass,
+                role: 'admin',
+                roleLabel: 'Super Admin',
+                status: raw.status === 'locked' ? 'locked' : 'active',
+                active: raw.active !== false && raw.status !== 'locked',
+                permissions: getDefaultPermissionsForRole('admin'),
+                _updatedAt: serverTimestamp(),
+              }),
+              { merge: true }
+            );
+          }
+        }
+      } catch {
+        // Non-fatal if Firestore is temporarily unreachable at startup
+      }
+    };
+
+    void bootstrapFirestoreAdmin();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Real-time Firestore listeners on all top-level collections
   useEffect(() => {
     let active = true;
     setLoadingData(true);
@@ -814,45 +1063,183 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [data.accounts, showToast]
   );
 
+  const ensureAdminAccountSeeded = useCallback(async () => {
+    const defaultAdmin = getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0];
+    const existingAdmin = dataRef.current.accounts.find(
+      (a) => a.id === 'acc_admin' || a.username.toLowerCase() === SUPER_ADMIN_USERNAME
+    );
+    const existingPass = existingAdmin?.password || existingAdmin?.accessCode || '';
+    const effectivePass =
+      existingPass && existingPass !== '123456' ? existingPass : SUPER_ADMIN_DEFAULT_PASS;
+
+    const adminRecord: StaffAccount = {
+      ...(existingAdmin || defaultAdmin),
+      id: existingAdmin?.id || 'acc_admin',
+      ownerId: existingAdmin?.ownerId || DEFAULT_OWNER_ID,
+      fullName: existingAdmin?.fullName || SUPER_ADMIN_FULLNAME,
+      username: SUPER_ADMIN_USERNAME,
+      email: existingAdmin?.email ?? '',
+      password: effectivePass,
+      accessCode: effectivePass,
+      role: 'admin',
+      roleLabel: 'Super Admin',
+      status: 'active',
+      active: true,
+      buildingScope: 'all',
+      allowedBuildingIds: [],
+      permissions: getDefaultPermissionsForRole('admin'),
+    };
+
+    setData((prev) => {
+      const hasAdmin = prev.accounts.some((a) => a.id === adminRecord.id);
+      return {
+        ...prev,
+        accounts: hasAdmin
+          ? prev.accounts.map((a) => (a.id === adminRecord.id ? adminRecord : a))
+          : [adminRecord, ...prev.accounts],
+      };
+    });
+
+    try {
+      await setDoc(
+        doc(db, FIRESTORE_COLLECTIONS.users, adminRecord.id),
+        stripUndefined({ ...adminRecord, _updatedAt: serverTimestamp() }),
+        { merge: true }
+      );
+    } catch {
+      // Non-fatal if offline
+    }
+
+    return adminRecord;
+  }, []);
+
+  const loginWithCredentials = useCallback(
+    async (
+      identifier: string,
+      password: string,
+      rememberAccount = true
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const rawIdentifier = identifier.trim();
+      const needle = rawIdentifier.toLowerCase();
+      const pass = password;
+
+      if (!needle) {
+        return { ok: false, error: 'Vui lòng nhập tên đăng nhập hoặc số điện thoại.' };
+      }
+      if (!pass.trim()) {
+        return { ok: false, error: 'Vui lòng nhập mật khẩu.' };
+      }
+
+      try {
+        localStorage.setItem(
+          REMEMBERED_LOGIN_STORAGE_KEY,
+          JSON.stringify({
+            remember: rememberAccount,
+            identifier: rememberAccount ? rawIdentifier : '',
+          })
+        );
+      } catch {
+        // Ignore storage error
+      }
+
+      const findMatchInPool = (pool: StaffAccount[]) =>
+        pool.find(
+          (acc) =>
+            acc.username.toLowerCase() === needle ||
+            (acc.email && acc.email.toLowerCase() === needle) ||
+            (acc.phone && acc.phone.replace(/\s+/g, '') === needle.replace(/\s+/g, ''))
+        );
+
+      let match: StaffAccount | undefined;
+
+      // Query Cloud Firestore `users` directly by username & full collection fallback
+      try {
+        const usersCol = collection(db, FIRESTORE_COLLECTIONS.users);
+        const byUsernameSnap = await getDocs(query(usersCol, where('username', '==', needle)));
+        if (!byUsernameSnap.empty) {
+          const docSnap = byUsernameSnap.docs[0];
+          match = normalizeAccountRecord({
+            ...(docSnap.data() as Partial<StaffAccount>),
+            id: String((docSnap.data().id as string) || docSnap.id),
+          });
+        } else {
+          const allUsersSnap = await getDocs(usersCol);
+          if (!allUsersSnap.empty) {
+            const remoteAccounts = allUsersSnap.docs.map((d) =>
+              normalizeAccountRecord({
+                ...(d.data() as Partial<StaffAccount>),
+                id: String((d.data().id as string) || d.id),
+              })
+            );
+            match = findMatchInPool(remoteAccounts);
+          }
+        }
+      } catch {
+        // Fallback to locally synced accounts if offline
+      }
+
+      if (!match) {
+        match = findMatchInPool(dataRef.current.accounts);
+      }
+
+      // Auto-create default Super Admin on Firestore if `admin` doesn't exist yet
+      if (!match && needle === SUPER_ADMIN_USERNAME && pass === SUPER_ADMIN_DEFAULT_PASS) {
+        match = await ensureAdminAccountSeeded();
+      }
+
+      if (!match) {
+        return { ok: false, error: 'Tên đăng nhập hoặc mật khẩu không chính xác.' };
+      }
+
+      const expectedPass = match.password ?? match.accessCode ?? '';
+      if (expectedPass !== pass) {
+        return { ok: false, error: 'Mật khẩu không chính xác. Vui lòng kiểm tra lại.' };
+      }
+
+      if (match.active === false || match.status === 'locked') {
+        return {
+          ok: false,
+          error: 'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ Quản trị viên để mở khóa.',
+        };
+      }
+
+      if (match.username.toLowerCase() === SUPER_ADMIN_USERNAME) {
+        match = await ensureAdminAccountSeeded();
+      }
+
+      setActiveAccountId(match.id);
+      setIsAuthenticated(true);
+
+      writeStoredAuthSession(
+        {
+          accountId: match.id,
+          username: match.username,
+          signedInAt: new Date().toISOString(),
+        },
+        rememberAccount
+      );
+
+      showToast(`Đăng nhập thành công: ${match.fullName}`);
+      return { ok: true };
+    },
+    [ensureAdminAccountSeeded, showToast]
+  );
+
   const loginStaffAccount = useCallback(
     async (
       identifier: string,
       accessCode: string
     ): Promise<{ ok: boolean; error?: string }> => {
-      const needle = identifier.trim().toLowerCase();
-      const pass = accessCode.trim();
-      if (!needle) {
-        return { ok: false, error: 'Vui lòng nhập tên đăng nhập, email hoặc số điện thoại.' };
-      }
-      const match = data.accounts.find(
-        (acc) =>
-          acc.username.toLowerCase() === needle ||
-          acc.email.toLowerCase() === needle ||
-          acc.phone.replace(/\s+/g, '') === needle.replace(/\s+/g, '')
-      );
-      if (!match) {
-        return { ok: false, error: 'Không tìm thấy tài khoản phù hợp.' };
-      }
-      if (match.accessCode && match.accessCode !== pass) {
-        return { ok: false, error: 'Mã truy cập / mật khẩu chưa chính xác.' };
-      }
-      if (match.status === 'locked') {
-        return {
-          ok: false,
-          error: 'Tài khoản này đang bị tạm khóa. Vui lòng liên hệ Admin để mở khóa.',
-        };
-      }
-      setActiveAccountId(match.id);
-      try {
-        localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, match.id);
-      } catch {
-        // Ignore storage error
-      }
-      showToast(`Đăng nhập thành công: ${match.fullName}`);
-      return { ok: true };
+      return loginWithCredentials(identifier, accessCode, true);
     },
-    [data.accounts, showToast]
+    [loginWithCredentials]
   );
+
+  const logout = useCallback(async () => {
+    clearStoredAuthSession();
+    setIsAuthenticated(false);
+    showToast('Đã đăng xuất khỏi hệ thống Zin Home');
+  }, [showToast]);
 
   const saveAccount = useCallback(
     async (account: StaffAccount, isNew: boolean) => {
@@ -862,6 +1249,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         account.buildingScope === 'specific'
           ? Array.from(new Set(account.allowedBuildingIds)).slice(0, 50)
           : [];
+      const cleanPass = clampStr((account.password || account.accessCode || '').trim(), 64);
+      const isAccountActive = account.status !== 'locked' && account.active !== false;
 
       const clean: StaffAccount = stripUndefined({
         id: account.id,
@@ -870,9 +1259,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         username: clampStr(account.username.trim().toLowerCase(), 80),
         email: clampStr(account.email.trim(), 160),
         phone: clampStr(account.phone.trim(), LIMITS.PHONE_MAX),
-        accessCode: clampStr(account.accessCode.trim(), 64),
+        password: cleanPass,
+        accessCode: cleanPass,
         role,
-        status: account.status === 'locked' ? 'locked' : 'active',
+        roleLabel: ACCOUNT_ROLE_META[role].shortLabel,
+        status: isAccountActive ? 'active' : 'locked',
+        active: isAccountActive,
         buildingScope: account.buildingScope === 'specific' ? 'specific' : 'all',
         allowedBuildingIds: cleanBuildingIds,
         permissions: cleanPermissions,
@@ -913,10 +1305,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const toggleAccountStatus = useCallback(
     async (accountId: string, status: AccountStatus) => {
       const target = data.accounts.find((a) => a.id === accountId);
+      const nextActive = status === 'active';
       setData((prev) => ({
         ...prev,
         accounts: prev.accounts.map((a) =>
-          a.id === accountId ? { ...a, status } : a
+          a.id === accountId ? { ...a, status, active: nextActive } : a
         ),
       }));
 
@@ -925,12 +1318,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (target) {
           await setDoc(
             doc(db, FIRESTORE_COLLECTIONS.users, accountId),
-            stripUndefined({ ...target, status, _updatedAt: serverTimestamp() }),
+            stripUndefined({
+              ...target,
+              status,
+              active: nextActive,
+              _updatedAt: serverTimestamp(),
+            }),
             { merge: true }
           );
         } else {
           await updateDoc(doc(db, FIRESTORE_COLLECTIONS.users, accountId), {
             status,
+            active: nextActive,
             _updatedAt: serverTimestamp(),
           });
         }
@@ -1006,7 +1405,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         defaultWaterPrice: Math.max(0, Number(building.defaultWaterPrice) || 0),
         waterPerPersonPrice: Math.max(0, Number(building.waterPerPersonPrice) || 0),
         defaultServiceFee: Math.max(0, Number(building.defaultServiceFee) || 0),
-        defaultParkingFee: Math.max(0, Number(building.defaultParkingFee) || 0),
+        defaultParkingFee: Math.max(
+          0,
+          Number(building.vehicleFee ?? building.defaultParkingFee) || 0
+        ),
+        freeVehiclesPerRoom: Math.max(
+          0,
+          Math.round(Number(building.freeVehiclesPerRoom ?? 0) || 0)
+        ),
+        vehicleFee: Math.max(
+          0,
+          Number(building.vehicleFee ?? building.defaultParkingFee) || 0
+        ),
         images: cleanImages,
         coverImageIndex: cleanCoverIdx,
         floorPlanImage: clampStr((building.floorPlanImage || '').trim(), LIMITS.URL_MAX),
@@ -1188,7 +1598,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         : 0;
 
       const previousRoom = !isNew ? data.rooms.find((r) => r.id === room.id) : undefined;
-      const clean: Room = stripUndefined({
+      const cleanWaterBillingMode: RoomWaterBillingMode =
+        room.waterBillingMode === 'meter' || room.waterBillingMode === 'per_person'
+          ? room.waterBillingMode
+          : 'building_default';
+      const cleanCustomWaterPrice =
+        cleanWaterBillingMode !== 'building_default' &&
+        room.customWaterPrice !== undefined &&
+        room.customWaterPrice !== null &&
+        !Number.isNaN(Number(room.customWaterPrice))
+          ? Math.max(0, Number(room.customWaterPrice) || 0)
+          : undefined;
+      const cleanElecCostOverride =
+        room.elecCostOverride !== undefined &&
+        room.elecCostOverride !== null &&
+        !Number.isNaN(Number(room.elecCostOverride))
+          ? Math.max(0, Number(room.elecCostOverride) || 0)
+          : undefined;
+
+      const cleanDraft: Room = {
         ...room,
         ownerId: room.ownerId || DEFAULT_OWNER_ID,
         code: clampStr(room.code.trim(), LIMITS.CODE_MAX),
@@ -1213,13 +1641,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         description: clampStr((room.description || '').trim(), LIMITS.DESC_MAX),
         elecOld: Math.max(0, Number(room.elecOld) || 0),
         elecNew: Math.max(0, Number(room.elecNew) || 0),
+        elecCostOverride: cleanElecCostOverride,
         waterOld: Math.max(0, Number(room.waterOld) || 0),
         waterNew: Math.max(0, Number(room.waterNew) || 0),
+        waterBillingMode: cleanWaterBillingMode,
+        customWaterPrice: cleanCustomWaterPrice,
         serviceFee: Math.max(0, Number(room.serviceFee) || 0),
         parkingFee: Math.max(0, Number(room.parkingFee) || 0),
         isPaidThisMonth: isPaid,
         paidAmount: cleanPaidAmount,
-      });
+      };
+      if (cleanCustomWaterPrice === undefined) {
+        delete cleanDraft.customWaterPrice;
+      }
+      if (cleanElecCostOverride === undefined) {
+        delete cleanDraft.elecCostOverride;
+      }
+      const clean: Room = stripUndefined(cleanDraft);
 
       if (!checkPayloadSize(clean)) {
         return;
@@ -1278,8 +1716,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           {
             ...clean,
             _updatedAt: serverTimestamp(),
-          },
-          { merge: true }
+          }
         );
         if (tenantHistoryEntry) {
           batch.set(
@@ -1906,6 +2343,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const buildingsMap = new Map(data.buildings.map((b) => [b.id, b]));
       const roomsMap = new Map(data.rooms.map((r) => [r.id, r]));
+      const existingHistoryByRoomMonth = new Map<string, RoomHistoryRecord>();
+      data.roomHistories.forEach((h) => {
+        if (h.type === 'invoice' && h.monthKey === targetMonthKey) {
+          if (!existingHistoryByRoomMonth.has(h.roomId)) {
+            existingHistoryByRoomMonth.set(h.roomId, h);
+          }
+        }
+      });
 
       const updatedRoomsMap = new Map<string, Room>();
       const newInvoices: RoomInvoice[] = [];
@@ -1915,11 +2360,69 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const existingRoom = roomsMap.get(upd.roomId);
         if (!existingRoom) return;
         const targetBuilding = buildingsMap.get(existingRoom.buildingId);
+        const nextElecOld =
+          upd.elecOld !== undefined
+            ? Math.max(0, Number(upd.elecOld) || 0)
+            : existingRoom.elecOld;
         const nextElecNew = Math.max(0, Number(upd.elecNew) || 0);
+        const nextElecCostOverride =
+          upd.elecCostOverride === null
+            ? undefined
+            : upd.elecCostOverride !== undefined
+              ? Math.max(0, Number(upd.elecCostOverride) || 0)
+              : existingRoom.elecCostOverride;
+        const nextWaterOld =
+          upd.waterOld !== undefined
+            ? Math.max(0, Number(upd.waterOld) || 0)
+            : existingRoom.waterOld;
         const nextWaterNew =
           upd.waterNew !== undefined
             ? Math.max(0, Number(upd.waterNew) || 0)
             : existingRoom.waterNew;
+        const nextRentPrice =
+          upd.rentPrice !== undefined
+            ? Math.max(0, Number(upd.rentPrice) || 0)
+            : existingRoom.rentPrice;
+
+        let nextServiceFee = existingRoom.serviceFee;
+        let nextParkingFee = existingRoom.parkingFee;
+        if (upd.serviceTotal !== undefined) {
+          const targetTotal = Math.max(0, Number(upd.serviceTotal) || 0);
+          const policyParking = calculateRoomParkingFee(existingRoom, targetBuilding).parkingFee;
+          nextParkingFee = targetTotal >= policyParking ? policyParking : Math.max(0, targetTotal);
+          nextServiceFee = Math.max(0, targetTotal - nextParkingFee);
+        }
+
+        const nextWaterBillingMode: RoomWaterBillingMode =
+          upd.waterBillingMode !== undefined
+            ? upd.waterBillingMode
+            : existingRoom.waterBillingMode ?? 'building_default';
+        const nextCustomWaterPrice =
+          nextWaterBillingMode === 'building_default'
+            ? undefined
+            : upd.customWaterPrice !== undefined
+              ? Math.max(0, Number(upd.customWaterPrice) || 0)
+              : existingRoom.customWaterPrice;
+
+        const nextWaterQuota =
+          upd.waterQuota !== undefined
+            ? Math.max(0, Number(upd.waterQuota) || 0)
+            : existingRoom.waterQuota;
+        const nextWaterUnitPriceOverride =
+          upd.waterUnitPriceOverride !== undefined
+            ? Math.max(0, Number(upd.waterUnitPriceOverride) || 0)
+            : existingRoom.waterUnitPriceOverride;
+        const nextWaterCostOverride =
+          upd.waterCostOverride === null
+            ? undefined
+            : upd.waterCostOverride !== undefined
+              ? Math.max(0, Number(upd.waterCostOverride) || 0)
+              : existingRoom.waterCostOverride;
+
+        const nextOccupants =
+          existingRoom.members.length === 0 && upd.waterQuota !== undefined
+            ? Math.max(0, Number(upd.waterQuota) || 0)
+            : existingRoom.occupants;
 
         const nextPaymentStatus: RoomPaymentStatus =
           upd.paymentStatus || existingRoom.paymentStatus || 'upcoming';
@@ -1927,11 +2430,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
         const provisionalRoom: Room = {
           ...existingRoom,
+          elecOld: nextElecOld,
           elecNew: nextElecNew,
+          elecCostOverride: nextElecCostOverride,
+          waterOld: nextWaterOld,
           waterNew: nextWaterNew,
+          waterBillingMode: nextWaterBillingMode,
+          customWaterPrice: nextCustomWaterPrice,
+          waterQuota: nextWaterQuota,
+          waterUnitPriceOverride: nextWaterUnitPriceOverride,
+          waterCostOverride: nextWaterCostOverride,
+          rentPrice: nextRentPrice,
+          serviceFee: nextServiceFee,
+          parkingFee: nextParkingFee,
+          occupants: nextOccupants,
           paymentStatus: nextPaymentStatus,
           isPaidThisMonth: isPaid,
         };
+        if (nextElecCostOverride === undefined) {
+          delete provisionalRoom.elecCostOverride;
+        }
+        if (nextCustomWaterPrice === undefined) {
+          delete provisionalRoom.customWaterPrice;
+        }
+        if (nextWaterCostOverride === undefined) {
+          delete provisionalRoom.waterCostOverride;
+        }
         const calc = calculateRoomMonthlyTotal(provisionalRoom, targetBuilding);
         const mergedRoom: Room = stripUndefined({
           ...provisionalRoom,
@@ -1939,23 +2463,39 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
 
         const invoice = buildInvoiceForRoom(mergedRoom, targetBuilding, targetMonthKey);
+        const existingHist = existingHistoryByRoomMonth.get(existingRoom.id);
+        const historyId =
+          existingHist?.id ||
+          `hist_${existingRoom.id}_inv_${targetMonthKey.replace('-', '')}`;
+
         const historyEntry: RoomHistoryRecord = stripUndefined({
-          id: createSafeId('hist'),
+          id: historyId,
           ownerId: invoice.ownerId,
           buildingId: invoice.buildingId,
           roomId: invoice.roomId,
           roomCode: invoice.roomCode,
           type: 'invoice' as const,
           occurredAt: todayStr,
-          createdAt: nowIso,
+          createdAt: existingHist?.createdAt || nowIso,
           monthKey: targetMonthKey,
+          rentPrice: invoice.rentPrice,
           elecOld: invoice.elecOld,
           elecNew: invoice.elecNew,
           elecUsed: invoice.elecUsed,
+          elecCost: invoice.elecCost,
+          elecCostOverride: invoice.elecCostOverride,
           waterMode: invoice.waterMode,
+          waterBillingMode: invoice.waterBillingMode,
+          customWaterPrice: invoice.customWaterPrice,
           waterOld: invoice.waterOld,
           waterNew: invoice.waterNew,
           waterUsed: invoice.waterUsed,
+          waterQuota: invoice.waterQuota,
+          waterUnitPriceOverride: invoice.waterUnitPriceOverride,
+          waterCost: invoice.waterCost,
+          waterCostOverride: invoice.waterCostOverride,
+          serviceFee: invoice.serviceFee,
+          parkingFee: invoice.parkingFee,
           occupants: invoice.occupants,
           totalAmount: invoice.totalAmount,
           paymentStatus: invoice.paymentStatus,
@@ -1970,6 +2510,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (updatedRoomsMap.size === 0) return;
 
       const invoicesById = new Map(newInvoices.map((inv) => [inv.id, inv]));
+      const historiesById = new Map(newHistories.map((h) => [h.id, h]));
 
       setData((prev) => {
         const mergedInvoices = prev.invoices.map(
@@ -1978,11 +2519,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const existingInvIds = new Set(prev.invoices.map((i) => i.id));
         const addedInvoices = newInvoices.filter((inv) => !existingInvIds.has(inv.id));
 
+        const mergedHistories = prev.roomHistories.map(
+          (h) => historiesById.get(h.id) || h
+        );
+        const existingHistIds = new Set(prev.roomHistories.map((h) => h.id));
+        const addedHistories = newHistories.filter((h) => !existingHistIds.has(h.id));
+
         return {
           ...prev,
           rooms: prev.rooms.map((r) => updatedRoomsMap.get(r.id) || r),
           invoices: [...addedInvoices, ...mergedInvoices],
-          roomHistories: [...newHistories, ...prev.roomHistories],
+          roomHistories: [...addedHistories, ...mergedHistories],
         };
       });
 
@@ -2016,14 +2563,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const chunk = ops.slice(i, i + CHUNK_SIZE);
           const batch = writeBatch(db);
           chunk.forEach((op) => {
-            batch.set(
-              doc(db, op.col, op.id),
-              {
-                ...op.payload,
-                _updatedAt: serverTimestamp(),
-              },
-              { merge: true }
-            );
+            batch.set(doc(db, op.col, op.id), {
+              ...op.payload,
+              _updatedAt: serverTimestamp(),
+            });
           });
           await batch.commit();
         }
@@ -2036,7 +2579,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [data.buildings, data.rooms, beginWrite, endWrite, showToast]
+    [data.buildings, data.rooms, data.roomHistories, beginWrite, endWrite, showToast]
   );
 
   const addExpense = useCallback(
@@ -2297,6 +2840,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         allBuildings: data.buildings,
         activeAccount,
         activePermissions,
+        authLoading,
+        isAuthenticated,
         loadingData,
         syncing,
         cloudStatus,
@@ -2309,7 +2854,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         retryCloudConnection,
         resetTrialData,
         switchActiveAccount,
+        loginWithCredentials,
         loginStaffAccount,
+        logout,
         saveAccount,
         toggleAccountStatus,
         deleteAccount,

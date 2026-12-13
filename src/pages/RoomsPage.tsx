@@ -25,6 +25,7 @@ import {
   Room,
   RoomPaymentStatus,
   RoomStatus,
+  RoomWaterBillingMode,
   createSafeId,
   formatVND,
   getContractExpiryInfo,
@@ -38,6 +39,7 @@ import {
 import { ROOM_PRESET_IMAGES } from '../data/sampleData';
 import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
 import { RoomsExcelTable } from '../components/RoomsExcelTable';
+import { BuildingDetailModal } from '../components/BuildingDetailModal';
 
 type RoomFilterOption =
   | 'all'
@@ -88,6 +90,7 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
   } | null>(null);
   const [roomPendingDelete, setRoomPendingDelete] = useState<Room | null>(null);
   const [copiedPhoneRoomId, setCopiedPhoneRoomId] = useState<string | null>(null);
+  const [showBuildingConfig, setShowBuildingConfig] = useState(false);
 
   // Keep selected building valid if buildings list changes
   useEffect(() => {
@@ -123,6 +126,8 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
   const [rContractStart, setRContractStart] = useState('');
   const [rContractEnd, setRContractEnd] = useState('');
   const [rResidenceExpiry, setRResidenceExpiry] = useState('');
+  const [rWaterMode, setRWaterMode] = useState<RoomWaterBillingMode>('building_default');
+  const [rCustomWaterPrice, setRCustomWaterPrice] = useState('');
   const [rImageUrl, setRImageUrl] = useState(ROOM_PRESET_IMAGES[0].url);
   const [rDescription, setRDescription] = useState('');
 
@@ -208,6 +213,8 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
     setRContractStart('');
     setRContractEnd('');
     setRResidenceExpiry('');
+    setRWaterMode('building_default');
+    setRCustomWaterPrice('');
     setRDescription('');
     setShowAddRoom(true);
   };
@@ -256,6 +263,20 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
       ? rPaymentStatus
       : 'upcoming';
 
+    const freeVehicles = Math.max(
+      0,
+      Math.round(Number(activeBuilding.freeVehiclesPerRoom ?? 0) || 0)
+    );
+    const vehicleUnitFee = Math.max(
+      0,
+      Number(activeBuilding.vehicleFee ?? activeBuilding.defaultParkingFee ?? 0) || 0
+    );
+    const chargeableVehicles = Math.max(0, vehiclesCount - freeVehicles);
+    const parsedCustomWaterPrice =
+      rWaterMode !== 'building_default' && rCustomWaterPrice.trim() !== ''
+        ? Math.max(0, Number(rCustomWaterPrice) || 0)
+        : undefined;
+
     await saveRoom(
       {
         id: createSafeId('rm'),
@@ -283,11 +304,10 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
         elecNew: 0,
         waterOld: 0,
         waterNew: 0,
+        waterBillingMode: rWaterMode,
+        customWaterPrice: parsedCustomWaterPrice,
         serviceFee: activeBuilding.defaultServiceFee,
-        parkingFee:
-          vehiclesCount > 0
-            ? vehiclesCount * activeBuilding.defaultParkingFee
-            : 0,
+        parkingFee: chargeableVehicles * vehicleUnitFee,
         isPaidThisMonth: finalPaymentStatus === 'paid',
         paidAmount: 0,
       },
@@ -346,10 +366,16 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {onNavigate && canViewBuildings && (
+          {canViewBuildings && (activeBuilding || onNavigate) && (
             <button
               type="button"
-              onClick={() => onNavigate('buildings')}
+              onClick={() => {
+                if (activeBuilding) {
+                  setShowBuildingConfig(true);
+                } else if (onNavigate) {
+                  onNavigate('buildings');
+                }
+              }}
               className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
             >
               <Settings2 className="w-4 h-4 text-[#0D9488]" />
@@ -438,7 +464,12 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                 <span aria-hidden="true">·</span>
                 <span>Sinh hoạt {formatVND(activeBuilding.defaultServiceFee)}</span>
                 <span aria-hidden="true">·</span>
-                <span>Xe {formatVND(activeBuilding.defaultParkingFee)}/chiếc</span>
+                <span>
+                  Xe {formatVND(activeBuilding.vehicleFee ?? activeBuilding.defaultParkingFee)}/chiếc
+                  {(activeBuilding.freeVehiclesPerRoom ?? 0) > 0
+                    ? ` (miễn ${activeBuilding.freeVehiclesPerRoom} xe/phòng)`
+                    : ''}
+                </span>
               </div>
             </div>
 
@@ -1029,6 +1060,48 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
+                <div className="col-span-2 p-3 rounded-xl bg-slate-50 border border-[#E2E8F0] space-y-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Cấu hình tính nước của phòng
+                    </label>
+                    <select
+                      value={rWaterMode}
+                      onChange={(e) => setRWaterMode(e.target.value as RoomWaterBillingMode)}
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm focus:outline-none focus:border-[#0D9488]"
+                    >
+                      <option value="building_default">
+                        Theo cấu hình chung của Tòa nhà (
+                        {activeBuilding?.waterMode === 'per_person'
+                          ? `${formatVND(activeBuilding.waterPerPersonPrice)}/người`
+                          : `${formatVND(activeBuilding?.defaultWaterPrice || 0)}/m³`}
+                        )
+                      </option>
+                      <option value="meter">Theo đồng hồ (đ/m³)</option>
+                      <option value="per_person">Khoán theo người (đ/người/tháng)</option>
+                    </select>
+                  </div>
+                  {rWaterMode !== 'building_default' && (
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Đơn giá nước riêng ({rWaterMode === 'meter' ? 'đ/m³' : 'đ/người/tháng'})
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={rWaterMode === 'meter' ? 1000 : 10000}
+                        value={rCustomWaterPrice}
+                        onChange={(e) => setRCustomWaterPrice(e.target.value)}
+                        placeholder={`Bỏ trống để dùng giá chung của tòa nhà (${formatVND(
+                          rWaterMode === 'meter'
+                            ? activeBuilding?.defaultWaterPrice || 0
+                            : activeBuilding?.waterPerPersonPrice || 0
+                        )})`}
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                  )}
+                </div>
                 <div className="col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Ảnh đại diện phòng
@@ -1118,6 +1191,17 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
           building={activeBuilding}
           initialTab={activeRoomModal?.tab || 'edit'}
           onClose={() => setActiveRoomModal(null)}
+        />
+      )}
+
+      {/* Building Pricing & Profile Modal */}
+      {showBuildingConfig && activeBuilding && (
+        <BuildingDetailModal
+          building={activeBuilding}
+          roomCount={buildingRooms.length}
+          vacantCount={statusCounts.vacant}
+          initialTab="info"
+          onClose={() => setShowBuildingConfig(false)}
         />
       )}
     </div>

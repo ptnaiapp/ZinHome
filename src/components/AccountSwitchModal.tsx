@@ -5,6 +5,7 @@ import {
   KeyRound,
   Lock,
   LogIn,
+  LogOut,
   ShieldCheck,
   Unlock,
   UserCog,
@@ -18,10 +19,17 @@ interface AccountSwitchModalProps {
 }
 
 export function AccountSwitchModal({ onClose }: AccountSwitchModalProps) {
-  const { accounts, allBuildings, activeAccount, switchActiveAccount, loginStaffAccount } =
-    useStore();
+  const {
+    accounts,
+    allBuildings,
+    activeAccount,
+    switchActiveAccount,
+    loginWithCredentials,
+    logout,
+  } = useStore();
 
-  const [mode, setMode] = useState<'quick' | 'login'>('quick');
+  const canQuickSwitch = activeAccount.role === 'admin' && activeAccount.status === 'active';
+  const [mode, setMode] = useState<'quick' | 'login'>(canQuickSwitch ? 'quick' : 'login');
   const [identifier, setIdentifier] = useState('');
   const [accessCode, setAccessCode] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -34,7 +42,7 @@ export function AccountSwitchModal({ onClose }: AccountSwitchModalProps) {
     setLoginError(null);
     setSubmitting(true);
     try {
-      const res = await loginStaffAccount(identifier, accessCode);
+      const res = await loginWithCredentials(identifier, accessCode, true);
       if (!res.ok) {
         setLoginError(res.error || 'Không thể đăng nhập.');
         return;
@@ -43,6 +51,11 @@ export function AccountSwitchModal({ onClose }: AccountSwitchModalProps) {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleLogout = async () => {
+    await logout();
+    onClose();
   };
 
   return (
@@ -73,46 +86,48 @@ export function AccountSwitchModal({ onClose }: AccountSwitchModalProps) {
           </button>
         </div>
 
-        {/* Mode Switch */}
-        <div className="px-5 pt-4">
-          <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100">
-            <button
-              type="button"
-              onClick={() => {
-                setMode('quick');
-                setLoginError(null);
-              }}
-              className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
-                mode === 'quick'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Chuyển nhanh vai trò
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode('login');
-                setLoginError(null);
-              }}
-              className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
-                mode === 'login'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Đăng nhập bằng mã
-            </button>
+        {/* Mode Switch (Admin only has Quick Switch tab) */}
+        {canQuickSwitch && (
+          <div className="px-5 pt-4">
+            <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('quick');
+                  setLoginError(null);
+                }}
+                className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                  mode === 'quick'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Chuyển nhanh vai trò
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setLoginError(null);
+                }}
+                className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors ${
+                  mode === 'login'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Đăng nhập tài khoản khác
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5">
-          {mode === 'quick' ? (
+          {canQuickSwitch && mode === 'quick' ? (
             <div className="space-y-2.5">
               <p className="text-xs text-slate-500 mb-3">
-                Chọn tài khoản bên dưới để kiểm tra nhanh giao diện, phạm vi tòa nhà và các quyền đã phân công.
+                Chọn tài khoản bên dưới để xem nhanh giao diện, phạm vi tòa nhà và các quyền đã phân công.
               </p>
               {accounts.map((acc) => {
                 const isSelected = acc.id === activeAccount.id;
@@ -165,9 +180,7 @@ export function AccountSwitchModal({ onClose }: AccountSwitchModalProps) {
                         <Building2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         <span className="truncate">{scopeLabel}</span>
                       </p>
-                      <p className="text-[11px] text-slate-500">
-                        @{acc.username} • Mã: <span className="font-semibold tabular-nums">{acc.accessCode || '—'}</span>
-                      </p>
+                      <p className="text-[11px] text-slate-500">@{acc.username}</p>
                     </div>
 
                     <div className="shrink-0 mt-1">
@@ -186,7 +199,7 @@ export function AccountSwitchModal({ onClose }: AccountSwitchModalProps) {
           ) : (
             <form onSubmit={handleLoginSubmit} className="space-y-4">
               <p className="text-xs text-slate-500 leading-relaxed">
-                Nhập tên đăng nhập, email hoặc số điện thoại cùng mã truy cập được Admin cấp. Tài khoản đang tạm khóa sẽ bị từ chối đăng nhập.
+                Nhập tên đăng nhập, email hoặc số điện thoại cùng mật khẩu được Quản trị viên cấp. Tài khoản đang tạm khóa sẽ bị từ chối đăng nhập.
               </p>
 
               {loginError && (
@@ -211,15 +224,16 @@ export function AccountSwitchModal({ onClose }: AccountSwitchModalProps) {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Mã truy cập / Mật khẩu
+                  Mật khẩu
                 </label>
                 <div className="relative">
                   <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="password"
+                    required
                     value={accessCode}
                     onChange={(e) => setAccessCode(e.target.value)}
-                    placeholder="Nhập mã truy cập..."
+                    placeholder="Nhập mật khẩu..."
                     className="w-full min-h-[44px] pl-10 pr-3.5 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
@@ -237,11 +251,24 @@ export function AccountSwitchModal({ onClose }: AccountSwitchModalProps) {
               <div className="rounded-xl bg-slate-50 border border-[#E2E8F0] p-3 text-[11px] text-slate-600 flex items-start gap-2">
                 <ShieldCheck className="w-4 h-4 text-[#0D9488] shrink-0 mt-0.5" />
                 <span>
-                  Mặc định tài khoản Admin mẫu: <strong>admin</strong> / mã <strong>123456</strong>.
+                  Hệ thống nội bộ Zin Home — Liên hệ Super Admin để được cấp hoặc đặt lại mật khẩu.
                 </span>
               </div>
             </form>
           )}
+        </div>
+
+        {/* Footer with Explicit Logout */}
+        <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-slate-50/70 flex items-center justify-between gap-3">
+          <span className="text-xs text-slate-500">Phiên đăng nhập tự động lưu lâu dài</span>
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-xs font-semibold text-rose-600 transition-colors"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Đăng xuất</span>
+          </button>
         </div>
       </div>
     </div>

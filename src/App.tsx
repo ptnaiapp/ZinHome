@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Lock, ShieldAlert, UserCog } from 'lucide-react';
+import { Lock, LogOut, ShieldAlert, UserCog } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { AccountSwitchModal } from './components/AccountSwitchModal';
+import { BrandSplashScreen, LoginScreen } from './components/LoginScreen';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { OverviewPage } from './pages/OverviewPage';
 import { BuildingsPage } from './pages/BuildingsPage';
@@ -17,7 +18,14 @@ function MainAppContent() {
   const [targetResidenceId, setTargetResidenceId] = useState<string | null>(null);
   const [showLockedSwitchModal, setShowLockedSwitchModal] = useState(false);
 
-  const { loadingData, activeAccount, activePermissions } = useStore();
+  const {
+    authLoading,
+    isAuthenticated,
+    loadingData,
+    activeAccount,
+    activePermissions,
+    logout,
+  } = useStore();
 
   const permittedTabs = useMemo<NavTab[]>(() => {
     const tabs: NavTab[] = [];
@@ -37,6 +45,14 @@ function MainAppContent() {
       setActiveTab(permittedTabs[0]);
     }
   }, [permittedTabs, activeTab]);
+
+  if (authLoading) {
+    return <BrandSplashScreen />;
+  }
+
+  if (!isAuthenticated) {
+    return <LoginScreen />;
+  }
 
   const handleOpenResidence = (residenceId: string) => {
     if (!activePermissions.residence.view) return;
@@ -63,14 +79,24 @@ function MainAppContent() {
               <p className="text-xs text-slate-500 pt-1">Ghi chú: {activeAccount.note}</p>
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => setShowLockedSwitchModal(true)}
-            className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
-          >
-            <UserCog className="w-4 h-4" />
-            <span>Đăng nhập / Chuyển tài khoản khác</span>
-          </button>
+          <div className="space-y-2.5">
+            <button
+              type="button"
+              onClick={() => setShowLockedSwitchModal(true)}
+              className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0D9488] hover:bg-[#0F766E] text-white text-sm font-semibold transition-colors"
+            >
+              <UserCog className="w-4 h-4" />
+              <span>Đăng nhập tài khoản khác</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-[#E2E8F0] hover:bg-slate-50 text-slate-700 text-sm font-semibold transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Đăng xuất</span>
+            </button>
+          </div>
         </div>
 
         {showLockedSwitchModal && (

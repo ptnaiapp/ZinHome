@@ -42,14 +42,17 @@ import {
 import { estimateFirestoreDocBytes, MAX_FIRESTORE_DOC_BYTES } from '../lib/firebase';
 import { DEFAULT_HOUSE_RULES } from '../data/sampleData';
 
+export type BuildingDetailTab = 'media' | 'info' | 'landlord' | 'pccc' | 'rules';
+
 interface BuildingDetailModalProps {
   building: Building;
   roomCount: number;
   vacantCount: number;
+  initialTab?: BuildingDetailTab;
   onClose: () => void;
 }
 
-type DetailTab = 'media' | 'info' | 'landlord' | 'pccc' | 'rules';
+type DetailTab = BuildingDetailTab;
 
 function useResolvedSrc(refOrUrl: string): string {
   const [src, setSrc] = useState<string>(() =>
@@ -117,6 +120,7 @@ export function BuildingDetailModal({
   building,
   roomCount,
   vacantCount,
+  initialTab = 'media',
   onClose,
 }: BuildingDetailModalProps) {
   const { saveBuilding, deleteBuilding, showToast, activePermissions } = useStore();
@@ -126,8 +130,12 @@ export function BuildingDetailModal({
   const canAddPccc = activePermissions.buildings.edit || activePermissions.assets.create;
   const canEditPccc = activePermissions.buildings.edit || activePermissions.assets.edit;
   const canDeletePccc = activePermissions.buildings.edit || activePermissions.assets.delete;
-  const [activeTab, setActiveTab] = useState<DetailTab>('media');
-  const [draft, setDraft] = useState<Building>(() => ({ ...building }));
+  const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
+  const [draft, setDraft] = useState<Building>(() => ({
+    ...building,
+    freeVehiclesPerRoom: building.freeVehiclesPerRoom ?? 0,
+    vehicleFee: building.vehicleFee ?? building.defaultParkingFee ?? 0,
+  }));
   const [slideIdx, setSlideIdx] = useState<number>(building.coverImageIndex || 0);
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [floorPlanUrlInput, setFloorPlanUrlInput] = useState('');
@@ -1035,18 +1043,69 @@ export function BuildingDetailModal({
                   </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Phí gửi xe mặc định (đ/xe/tháng)
+                      Đơn giá gửi xe (đ/xe/tháng)
                     </label>
                     <input
                       type="number"
                       min={0}
                       step={10000}
-                      value={draft.defaultParkingFee}
-                      onChange={(e) =>
-                        setDraft({ ...draft, defaultParkingFee: Math.max(0, Number(e.target.value) || 0) })
-                      }
+                      value={draft.vehicleFee ?? draft.defaultParkingFee}
+                      onChange={(e) => {
+                        const val = Math.max(0, Number(e.target.value) || 0);
+                        setDraft({ ...draft, vehicleFee: val, defaultParkingFee: val });
+                      }}
                       className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
                     />
+                  </div>
+                  <div className="sm:col-span-2 p-3.5 rounded-xl bg-teal-50/50 border border-teal-200/80 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-800 mb-1">
+                        Số xe miễn phí / phòng (xe)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={10}
+                        step={1}
+                        value={draft.freeVehiclesPerRoom ?? 0}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            freeVehiclesPerRoom: Math.max(
+                              0,
+                              Math.round(Number(e.target.value) || 0)
+                            ),
+                          })
+                        }
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] bg-white text-sm font-mono tabular-nums focus:outline-none focus:border-[#0D9488]"
+                      />
+                    </div>
+                    <div className="text-xs text-slate-600 leading-relaxed tabular-nums">
+                      <span className="font-semibold text-slate-900 block mb-0.5">
+                        Chính sách tính phí xe tự động:
+                      </span>
+                      {(draft.freeVehiclesPerRoom ?? 0) > 0 ? (
+                        <span>
+                          Miễn phí{' '}
+                          <strong className="text-[#0F766E]">
+                            {draft.freeVehiclesPerRoom} xe/phòng
+                          </strong>
+                          . Từ xe thứ {(draft.freeVehiclesPerRoom ?? 0) + 1} trở đi tính{' '}
+                          <strong className="text-slate-900">
+                            {formatVND(draft.vehicleFee ?? draft.defaultParkingFee)}
+                          </strong>
+                          /xe/tháng.
+                        </span>
+                      ) : (
+                        <span>
+                          Chưa miễn phí xe (0 xe). Mỗi xe tính{' '}
+                          <strong className="text-slate-900">
+                            {formatVND(draft.vehicleFee ?? draft.defaultParkingFee)}
+                          </strong>
+                          /xe/tháng.
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>

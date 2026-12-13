@@ -707,14 +707,14 @@ function AccountEditorModal({
       setErrorMsg('Vui lòng nhập họ tên người dùng.');
       return;
     }
-    if (!username && !email && !phone) {
-      setErrorMsg('Vui lòng nhập ít nhất Tên đăng nhập, Email hoặc Số điện thoại.');
+    if (!username && !phone && !email) {
+      setErrorMsg('Vui lòng nhập Tên đăng nhập.');
       return;
     }
     const resolvedUsername =
       username ||
-      email.split('@')[0]?.toLowerCase() ||
       phone.replace(/\s+/g, '') ||
+      email.split('@')[0]?.toLowerCase() ||
       `user_${Date.now()}`;
 
     const duplicate = existingAccounts.find(
@@ -725,6 +725,11 @@ function AccountEditorModal({
     );
     if (duplicate) {
       setErrorMsg('Tên đăng nhập hoặc email đã tồn tại trong hệ thống.');
+      return;
+    }
+    const cleanCode = (form.password ?? form.accessCode ?? '').trim();
+    if (isNew && !cleanCode) {
+      setErrorMsg('Vui lòng nhập mật khẩu đăng nhập cho tài khoản mới.');
       return;
     }
     if (
@@ -745,6 +750,8 @@ function AccountEditorModal({
         username: resolvedUsername,
         email,
         phone,
+        password: cleanCode,
+        accessCode: cleanCode,
         buildingScope: form.role === 'admin' ? 'all' : form.buildingScope,
         allowedBuildingIds:
           form.role === 'admin' || form.buildingScope === 'all' ? [] : form.allowedBuildingIds,
@@ -818,12 +825,14 @@ function AccountEditorModal({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">Email</label>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Email <span className="font-normal text-slate-400">(không bắt buộc)</span>
+                </label>
                 <input
                   type="email"
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
-                  placeholder="VD: quan@zinhome.vn"
+                  placeholder="Không bắt buộc..."
                   className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
                 />
               </div>
@@ -843,14 +852,16 @@ function AccountEditorModal({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Mã truy cập / Mật khẩu
+                  Mật khẩu đăng nhập <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
                   <input
                     type={showCode ? 'text' : 'password'}
-                    value={form.accessCode}
-                    onChange={(e) => setForm({ ...form, accessCode: e.target.value })}
-                    placeholder="VD: 123456"
+                    value={form.password ?? form.accessCode}
+                    onChange={(e) =>
+                      setForm({ ...form, password: e.target.value, accessCode: e.target.value })
+                    }
+                    placeholder="Nhập mật khẩu..."
                     className="w-full min-h-[42px] pl-3.5 pr-10 py-2 rounded-xl border border-[#E2E8F0] text-sm text-slate-900 focus:outline-none focus:border-[#0D9488]"
                   />
                   <button

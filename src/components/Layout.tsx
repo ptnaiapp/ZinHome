@@ -9,6 +9,7 @@ import {
   FileCheck2,
   Home,
   LayoutGrid,
+  LogOut,
   Package,
   RefreshCw,
   RotateCcw,
@@ -50,6 +51,7 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
     syncLocalDataToFirebase,
     retryCloudConnection,
     resetTrialData,
+    logout,
     toastMessage,
   } = useStore();
 
@@ -194,14 +196,25 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
                 {roleMeta.shortLabel}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowSwitchModal(true)}
-              className="w-full min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F0] hover:border-[#0D9488] text-xs font-semibold text-slate-700 hover:text-[#0D9488] transition-colors whitespace-nowrap"
-            >
-              <UserCog className="w-3.5 h-3.5 shrink-0" />
-              <span>Đổi tài khoản / Đăng nhập</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowSwitchModal(true)}
+                className="flex-1 min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-[#E2E8F0] hover:border-[#0D9488] text-xs font-semibold text-slate-700 hover:text-[#0D9488] transition-colors whitespace-nowrap"
+              >
+                <UserCog className="w-3.5 h-3.5 shrink-0" />
+                <span>Đổi tài khoản</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void logout()}
+                title="Đăng xuất khỏi hệ thống"
+                className="min-h-[36px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-600 transition-colors whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>Đăng xuất</span>
+              </button>
+            </div>
           </div>
 
           {/* Firebase Cloud Sync Status & Initial Migration */}
@@ -255,6 +268,16 @@ export function Layout({ activeTab, onChangeTab, children }: LayoutProps) {
           </button>
 
           {renderCloudBadge(true)}
+
+          <button
+            type="button"
+            onClick={() => void logout()}
+            aria-label="Đăng xuất"
+            title="Đăng xuất"
+            className="min-h-[36px] w-9 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 flex items-center justify-center shrink-0"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
         </div>
       </header>
 

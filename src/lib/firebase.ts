@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 
 const firebaseConfig = {
   apiKey: 'AIzaSyAZlQ1iAYPifiIUbSCdsKGKBQ0VyU-urmDU',
@@ -13,6 +13,23 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
+
+export const SUPER_ADMIN_USERNAME = 'admin';
+export const SUPER_ADMIN_DEFAULT_PASS = 'Zunzin246@@';
+export const SUPER_ADMIN_FULLNAME = 'Quản trị viên';
+
+export async function testFirestoreConnection(): Promise<boolean> {
+  try {
+    await getDocFromServer(doc(db, FIRESTORE_COLLECTIONS.buildings, '__connection_probe__'));
+    return true;
+  } catch (error) {
+    const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (message.includes('offline') || message.includes('unavailable') || message.includes('network')) {
+      return false;
+    }
+    return true;
+  }
+}
 
 export const FIRESTORE_COLLECTIONS = {
   buildings: 'buildings',

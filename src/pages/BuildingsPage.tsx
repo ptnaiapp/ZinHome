@@ -88,6 +88,7 @@ export function BuildingsPage() {
   const [bWaterPerPerson, setBWaterPerPerson] = useState('100000');
   const [bService, setBService] = useState('150000');
   const [bParking, setBParking] = useState('120000');
+  const [bFreeVehicles, setBFreeVehicles] = useState('0');
   const [bLandlordName, setBLandlordName] = useState('');
   const [bLandlordPhone, setBLandlordPhone] = useState('');
   const [bLeaseEnd, setBLeaseEnd] = useState('');
@@ -120,6 +121,7 @@ export function BuildingsPage() {
     setBWaterPerPerson('100000');
     setBService('150000');
     setBParking('120000');
+    setBFreeVehicles('0');
     setBLandlordName('');
     setBLandlordPhone('');
     setBLeaseEnd('');
@@ -142,6 +144,8 @@ export function BuildingsPage() {
       waterPerPersonPrice: Math.max(0, Number(bWaterPerPerson) || 0),
       defaultServiceFee: Math.max(0, Number(bService) || 0),
       defaultParkingFee: Math.max(0, Number(bParking) || 0),
+      freeVehiclesPerRoom: Math.max(0, Math.round(Number(bFreeVehicles) || 0)),
+      vehicleFee: Math.max(0, Number(bParking) || 0),
       images: [BUILDING_EXTERIOR_SAMPLE, ROOM_PRESET_IMAGES[0].url],
       coverImageIndex: 0,
       floorPlanImage: BUILDING_FLOORPLAN_SAMPLE,
@@ -464,13 +468,27 @@ export function BuildingsPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Phí gửi xe mặc định
+                    Đơn giá gửi xe (đ/xe/tháng)
                   </label>
                   <input
                     type="number"
                     min={0}
                     value={bParking}
                     onChange={(e) => setBParking(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Số xe miễn phí / phòng
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10}
+                    step={1}
+                    value={bFreeVehicles}
+                    onChange={(e) => setBFreeVehicles(e.target.value)}
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#E2E8F0] text-sm tabular-nums focus:outline-none focus:border-[#0D9488]"
                   />
                 </div>
