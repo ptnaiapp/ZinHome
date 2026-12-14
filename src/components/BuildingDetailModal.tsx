@@ -942,21 +942,31 @@ export function BuildingDetailModal({
 
                 {/* Water Calculation Mode Switcher */}
                 <div className="space-y-2">
-                  <span className="block text-xs font-semibold text-slate-700">
-                    Cách tính tiền nước áp dụng cho tòa nhà
-                  </span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="block text-xs font-semibold text-slate-700">
+                      Cách tính nước mặc định của tòa nhà
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Từng phòng vẫn có thể chọn cách tính riêng
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     {(
                       [
                         {
                           id: 'meter' as WaterMode,
-                          title: 'Theo chỉ số đồng hồ (đ/m³)',
-                          desc: 'Tính tiền theo số khối thực tế: (Số mới - Số cũ) × Đơn giá m³.',
+                          title: 'Theo khối (m³)',
+                          desc: '(Số mới - Số cũ) × Đơn giá m³.',
                         },
                         {
                           id: 'per_person' as WaterMode,
-                          title: 'Khoán theo đầu người (đ/người/tháng)',
-                          desc: 'Tính cố định hàng tháng dựa trên số người ở thực tế trong mỗi phòng.',
+                          title: 'Khoán theo người',
+                          desc: 'Số người ở × Đơn giá người/tháng.',
+                        },
+                        {
+                          id: 'per_room' as WaterMode,
+                          title: 'Khoán theo phòng',
+                          desc: 'Cố định hàng tháng theo phòng.',
                         },
                       ] as const
                     ).map((opt) => {
@@ -966,13 +976,13 @@ export function BuildingDetailModal({
                           key={opt.id}
                           type="button"
                           onClick={() => setDraft({ ...draft, waterMode: opt.id })}
-                          className={`p-3.5 rounded-xl border text-left transition-all flex items-start justify-between gap-3 ${
+                          className={`p-3 rounded-xl border text-left transition-all flex items-start justify-between gap-2.5 ${
                             active
                               ? 'border-[#0FA9B3] bg-[#E6F7F8]/70 ring-2 ring-[#0FA9B3]/20'
                               : 'border-[#D9EFF1] bg-white hover:bg-slate-50'
                           }`}
                         >
-                          <div className="space-y-1">
+                          <div className="space-y-0.5">
                             <p className="text-sm font-semibold text-[#0F292E]">{opt.title}</p>
                             <p className="text-xs text-slate-600 leading-relaxed">{opt.desc}</p>
                           </div>
@@ -986,6 +996,86 @@ export function BuildingDetailModal({
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+
+                {/* Parallel Water Rates (All available simultaneously for mixed rooms) */}
+                <div className="p-3.5 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-xs font-bold text-[#0F292E]">
+                      Bảng đơn giá nước song song của tòa nhà
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Dùng cho cả phòng theo khối và phòng khoán
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Nước theo khối (đ/m³)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={draft.defaultWaterPrice}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            defaultWaterPrice: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3] ${
+                          draft.waterMode === 'meter'
+                            ? 'border-[#0FA9B3] bg-white'
+                            : 'border-[#D9EFF1] bg-white'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Khoán theo người (đ/ng/tháng)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10000}
+                        value={draft.waterPerPersonPrice}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            waterPerPersonPrice: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3] ${
+                          draft.waterMode === 'per_person'
+                            ? 'border-[#0FA9B3] bg-white'
+                            : 'border-[#D9EFF1] bg-white'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Khoán theo phòng (đ/phòng/tháng)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10000}
+                        value={draft.waterPerRoomPrice ?? 150000}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            waterPerRoomPrice: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3] ${
+                          draft.waterMode === 'per_room'
+                            ? 'border-[#0FA9B3] bg-white'
+                            : 'border-[#D9EFF1] bg-white'
+                        }`}
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1005,47 +1095,6 @@ export function BuildingDetailModal({
                       className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                   </div>
-
-                  {draft.waterMode === 'meter' ? (
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Đơn giá nước theo khối (đ/m³)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={1000}
-                        value={draft.defaultWaterPrice}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            defaultWaterPrice: Math.max(0, Number(e.target.value) || 0),
-                          })
-                        }
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                      />
-                    </div>
-                  ) : (
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Đơn giá nước trọn gói (đ/người/tháng)
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={10000}
-                        value={draft.waterPerPersonPrice}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            waterPerPersonPrice: Math.max(0, Number(e.target.value) || 0),
-                          })
-                        }
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#0FA9B3] bg-[#E6F7F8]/40 text-sm font-mono tabular-nums focus:outline-none"
-                      />
-                    </div>
-                  )}
-
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Phí dịch vụ / sinh hoạt mặc định (đ/tháng)

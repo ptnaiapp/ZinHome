@@ -10,13 +10,18 @@ export type NavTab =
   | 'buildings'
   | 'tenants'
   | 'rooms'
+  | 'utility_closing'
   | 'room_history'
   | 'residence'
   | 'assets'
   | 'documents'
   | 'accounts';
-export type WaterMode = 'meter' | 'per_person';
-export type RoomWaterBillingMode = 'building_default' | 'meter' | 'per_person';
+export type WaterMode = 'meter' | 'per_person' | 'per_room';
+export type RoomWaterBillingMode =
+  | 'building_default'
+  | 'meter'
+  | 'per_person'
+  | 'fixed_monthly';
 export type CloudSyncStatus = 'connecting' | 'connected' | 'empty' | 'syncing' | 'error';
 
 export type AccountRole = 'admin' | 'manager' | 'accountant' | 'staff' | 'viewer';
@@ -129,6 +134,7 @@ export interface Building {
   waterMode: WaterMode;
   defaultWaterPrice: number;
   waterPerPersonPrice: number;
+  waterPerRoomPrice?: number;
   defaultServiceFee: number;
   defaultParkingFee: number;
   freeVehiclesPerRoom?: number;
@@ -174,6 +180,7 @@ export interface Room {
   waterOld: number;
   waterNew: number;
   waterBillingMode?: RoomWaterBillingMode;
+  waterBillingType?: RoomWaterBillingMode;
   customWaterPrice?: number;
   waterQuota?: number;
   waterUnitPriceOverride?: number;
@@ -204,6 +211,7 @@ export interface RoomHistoryRecord {
   elecCostOverride?: number;
   waterMode?: WaterMode;
   waterBillingMode?: RoomWaterBillingMode;
+  waterBillingType?: RoomWaterBillingMode;
   customWaterPrice?: number;
   waterOld?: number;
   waterNew?: number;
@@ -260,6 +268,7 @@ export interface RoomInvoice {
   elecCostOverride?: number;
   waterMode: WaterMode;
   waterBillingMode?: RoomWaterBillingMode;
+  waterBillingType?: RoomWaterBillingMode;
   customWaterPrice?: number;
   waterOld: number;
   waterNew: number;
@@ -570,6 +579,35 @@ export function formatVND(value: number): string {
   return new Intl.NumberFormat('vi-VN').format(Math.round(value || 0)) + ' đ';
 }
 
+export function normalizeBuildingWaterMode(raw?: unknown): WaterMode {
+  if (raw === 'per_person') return 'per_person';
+  if (raw === 'per_room' || raw === 'fixed_monthly') return 'per_room';
+  return 'meter';
+}
+
+export function normalizeRoomWaterBillingMode(raw?: unknown): RoomWaterBillingMode {
+  if (raw === 'meter') return 'meter';
+  if (raw === 'per_person') return 'per_person';
+  if (raw === 'fixed_monthly' || raw === 'per_room') return 'fixed_monthly';
+  return 'building_default';
+}
+
+export function formatBuildingWaterDefaultLabel(
+  building?: Pick<
+    Building,
+    'waterMode' | 'defaultWaterPrice' | 'waterPerPersonPrice' | 'waterPerRoomPrice'
+  > | null
+): string {
+  const mode = normalizeBuildingWaterMode(building?.waterMode);
+  if (mode === 'per_person') {
+    return `${formatVND(building?.waterPerPersonPrice ?? 100000)}/người`;
+  }
+  if (mode === 'per_room') {
+    return `${formatVND(building?.waterPerRoomPrice ?? 150000)}/phòng`;
+  }
+  return `${formatVND(building?.defaultWaterPrice ?? 22000)}/m³`;
+}
+
 export function resolveRoomWaterConfig(
   room: Room,
   building?: Building
@@ -580,18 +618,23 @@ export function resolveRoomWaterConfig(
   isCustomMode: boolean;
   isCustomPrice: boolean;
 } {
-  const buildingMode: WaterMode = building?.waterMode ?? 'meter';
-  const roomBillingMode: RoomWaterBillingMode =
-    room.waterBillingMode === 'meter' || room.waterBillingMode === 'per_person'
-      ? room.waterBillingMode
-      : 'building_default';
+  const buildingMode: WaterMode = normalizeBuildingWaterMode(building?.waterMode);
+  const roomBillingMode: RoomWaterBillingMode = normalizeRoomWaterBillingMode(
+    room.waterBillingType ?? room.waterBillingMode
+  );
   const mode: WaterMode =
-    roomBillingMode === 'building_default' ? buildingMode : roomBillingMode;
+    roomBillingMode === 'building_default'
+      ? buildingMode
+      : roomBillingMode === 'fixed_monthly'
+        ? 'per_room'
+        : roomBillingMode;
 
   const buildingUnitPrice =
     mode === 'per_person'
       ? (building?.waterPerPersonPrice ?? 100000)
-      : (building?.defaultWaterPrice ?? 22000);
+      : mode === 'per_room'
+        ? (building?.waterPerRoomPrice ?? 150000)
+        : (building?.defaultWaterPrice ?? 22000);
 
   const hasCustomPrice =
     roomBillingMode !== 'building_default' &&
@@ -673,7 +716,9 @@ export function calculateRoomMonthlyTotal(room: Room, building?: Building): {
   const autoWaterCost =
     waterMode === 'per_person'
       ? billingOccupants * waterUnitPrice
-      : waterUsed * waterUnitPrice;
+      : waterMode === 'per_room'
+        ? waterUnitPrice
+        : waterUsed * waterUnitPrice;
   const waterCost =
     room.waterCostOverride !== undefined && room.waterCostOverride >= 0
       ? room.waterCostOverride

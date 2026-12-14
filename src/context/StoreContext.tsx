@@ -48,7 +48,9 @@ import {
   inferHcmcDistrict,
   normalizeAccountPermissions,
   normalizeBillingDay,
+  normalizeBuildingWaterMode,
   normalizeHcmcDistrict,
+  normalizeRoomWaterBillingMode,
 } from '../types';
 import {
   FIRESTORE_COLLECTIONS,
@@ -304,7 +306,8 @@ export interface BatchRoomBillingUpdate {
   waterOld?: number;
   waterNew?: number;
   waterBillingMode?: RoomWaterBillingMode;
-  customWaterPrice?: number;
+  waterBillingType?: RoomWaterBillingMode;
+  customWaterPrice?: number | null;
   waterQuota?: number;
   waterUnitPriceOverride?: number;
   waterCostOverride?: number | null;
@@ -354,15 +357,16 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
     totalFloors: Math.max(1, Number(b.totalFloors) || fallback?.totalFloors || 3),
     operationNote: b.operationNote ?? fallback?.operationNote ?? '',
     defaultElecPrice: Number(b.defaultElecPrice) || fallback?.defaultElecPrice || 3800,
-    waterMode:
-      b.waterMode === 'per_person' || b.waterMode === 'meter'
-        ? b.waterMode
-        : fallback?.waterMode || 'meter',
+    waterMode: normalizeBuildingWaterMode(b.waterMode ?? fallback?.waterMode),
     defaultWaterPrice: Number(b.defaultWaterPrice) || fallback?.defaultWaterPrice || 22000,
     waterPerPersonPrice:
       b.waterPerPersonPrice !== undefined
         ? Number(b.waterPerPersonPrice) || 0
         : fallback?.waterPerPersonPrice ?? 100000,
+    waterPerRoomPrice:
+      b.waterPerRoomPrice !== undefined
+        ? Math.max(0, Number(b.waterPerRoomPrice) || 0)
+        : fallback?.waterPerRoomPrice ?? 150000,
     defaultServiceFee:
       b.defaultServiceFee !== undefined
         ? Number(b.defaultServiceFee) || 0
@@ -470,12 +474,18 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
       r.depositAmount !== undefined
         ? Math.max(0, Number(r.depositAmount) || 0)
         : fallback?.depositAmount ?? 0,
-    waterBillingMode:
-      r.waterBillingMode === 'meter' ||
-      r.waterBillingMode === 'per_person' ||
-      r.waterBillingMode === 'building_default'
-        ? r.waterBillingMode
-        : fallback?.waterBillingMode ?? 'building_default',
+    waterBillingMode: normalizeRoomWaterBillingMode(
+      r.waterBillingType ??
+        r.waterBillingMode ??
+        fallback?.waterBillingType ??
+        fallback?.waterBillingMode
+    ),
+    waterBillingType: normalizeRoomWaterBillingMode(
+      r.waterBillingType ??
+        r.waterBillingMode ??
+        fallback?.waterBillingType ??
+        fallback?.waterBillingMode
+    ),
     customWaterPrice:
       r.customWaterPrice !== undefined && r.customWaterPrice !== null
         ? Math.max(0, Number(r.customWaterPrice) || 0)
@@ -595,7 +605,12 @@ function buildInvoiceForRoom(
     elecCost: calc.elecCost,
     elecCostOverride: room.elecCostOverride,
     waterMode: calc.waterMode,
-    waterBillingMode: room.waterBillingMode,
+    waterBillingMode: normalizeRoomWaterBillingMode(
+      room.waterBillingType ?? room.waterBillingMode
+    ),
+    waterBillingType: normalizeRoomWaterBillingMode(
+      room.waterBillingType ?? room.waterBillingMode
+    ),
     customWaterPrice: room.customWaterPrice,
     waterOld: Math.max(0, Number(room.waterOld) || 0),
     waterNew: Math.max(0, Number(room.waterNew) || 0),
@@ -1584,9 +1599,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         totalFloors: Math.min(100, Math.max(1, Number(building.totalFloors) || 1)),
         operationNote: clampStr((building.operationNote || '').trim(), LIMITS.OP_NOTE_MAX),
         defaultElecPrice: Math.max(0, Number(building.defaultElecPrice) || 0),
-        waterMode: building.waterMode === 'per_person' ? 'per_person' : 'meter',
+        waterMode: normalizeBuildingWaterMode(building.waterMode),
         defaultWaterPrice: Math.max(0, Number(building.defaultWaterPrice) || 0),
         waterPerPersonPrice: Math.max(0, Number(building.waterPerPersonPrice) || 0),
+        waterPerRoomPrice: Math.max(0, Number(building.waterPerRoomPrice ?? 150000) || 0),
         defaultServiceFee: Math.max(0, Number(building.defaultServiceFee) || 0),
         defaultParkingFee: Math.max(
           0,
@@ -1787,10 +1803,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         : 0;
 
       const previousRoom = !isNew ? data.rooms.find((r) => r.id === room.id) : undefined;
-      const cleanWaterBillingMode: RoomWaterBillingMode =
-        room.waterBillingMode === 'meter' || room.waterBillingMode === 'per_person'
-          ? room.waterBillingMode
-          : 'building_default';
+      const cleanWaterBillingMode: RoomWaterBillingMode = normalizeRoomWaterBillingMode(
+        room.waterBillingType ?? room.waterBillingMode
+      );
       const cleanCustomWaterPrice =
         cleanWaterBillingMode !== 'building_default' &&
         room.customWaterPrice !== undefined &&
@@ -1834,6 +1849,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         waterOld: Math.max(0, Number(room.waterOld) || 0),
         waterNew: Math.max(0, Number(room.waterNew) || 0),
         waterBillingMode: cleanWaterBillingMode,
+        waterBillingType: cleanWaterBillingMode,
         customWaterPrice: cleanCustomWaterPrice,
         serviceFee: Math.max(0, Number(room.serviceFee) || 0),
         parkingFee: Math.max(0, Number(room.parkingFee) || 0),
@@ -1995,6 +2011,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               elecNew: invoice.elecNew,
               elecUsed: invoice.elecUsed,
               waterMode: invoice.waterMode,
+              waterBillingMode: invoice.waterBillingMode,
+              waterBillingType: invoice.waterBillingType,
+              customWaterPrice: invoice.customWaterPrice,
               waterOld: invoice.waterOld,
               waterNew: invoice.waterNew,
               waterUsed: invoice.waterUsed,
@@ -2231,6 +2250,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             elecNew: invoice.elecNew,
             elecUsed: invoice.elecUsed,
             waterMode: invoice.waterMode,
+            waterBillingMode: invoice.waterBillingMode,
+            waterBillingType: invoice.waterBillingType,
+            customWaterPrice: invoice.customWaterPrice,
             waterOld: invoice.waterOld,
             waterNew: invoice.waterNew,
             waterUsed: invoice.waterUsed,
@@ -2583,11 +2605,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
 
         const nextWaterBillingMode: RoomWaterBillingMode =
-          upd.waterBillingMode !== undefined
-            ? upd.waterBillingMode
-            : existingRoom.waterBillingMode ?? 'building_default';
+          upd.waterBillingType !== undefined || upd.waterBillingMode !== undefined
+            ? normalizeRoomWaterBillingMode(upd.waterBillingType ?? upd.waterBillingMode)
+            : normalizeRoomWaterBillingMode(
+                existingRoom.waterBillingType ?? existingRoom.waterBillingMode
+              );
         const nextCustomWaterPrice =
-          nextWaterBillingMode === 'building_default'
+          nextWaterBillingMode === 'building_default' || upd.customWaterPrice === null
             ? undefined
             : upd.customWaterPrice !== undefined
               ? Math.max(0, Number(upd.customWaterPrice) || 0)
@@ -2625,6 +2649,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           waterOld: nextWaterOld,
           waterNew: nextWaterNew,
           waterBillingMode: nextWaterBillingMode,
+          waterBillingType: nextWaterBillingMode,
           customWaterPrice: nextCustomWaterPrice,
           waterQuota: nextWaterQuota,
           waterUnitPriceOverride: nextWaterUnitPriceOverride,
@@ -2675,6 +2700,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           elecCostOverride: invoice.elecCostOverride,
           waterMode: invoice.waterMode,
           waterBillingMode: invoice.waterBillingMode,
+          waterBillingType: invoice.waterBillingType,
           customWaterPrice: invoice.customWaterPrice,
           waterOld: invoice.waterOld,
           waterNew: invoice.waterNew,

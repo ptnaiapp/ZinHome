@@ -7,6 +7,7 @@ import { StoreProvider, useStore } from './context/StoreContext';
 import { OverviewPage } from './pages/OverviewPage';
 import { BuildingsPage } from './pages/BuildingsPage';
 import { RoomsPage } from './pages/RoomsPage';
+import { UtilityClosingPage } from './pages/UtilityClosingPage';
 import { TenantsPage } from './pages/TenantsPage';
 import { RoomHistoryPage } from './pages/RoomHistoryPage';
 import { ResidencePage } from './pages/ResidencePage';
@@ -53,6 +54,7 @@ function MainAppContent() {
     }
     if (activePermissions.rooms.view) {
       tabs.push('rooms');
+      tabs.push('utility_closing');
       tabs.push('room_history');
     }
     if (activePermissions.residence.view) tabs.push('residence');
@@ -118,14 +120,13 @@ function MainAppContent() {
 
   const handleOpenQuickExcel = (buildingId?: string) => {
     if (!activePermissions.rooms.view) return;
-    setTargetRoomsViewMode('rows');
     setTargetRoomsBuildingId(buildingId || null);
     updatePersistedNavState({
-      tab: 'rooms',
-      roomsView: 'rows',
-      ...(buildingId ? { roomsBuilding: buildingId } : {}),
+      tab: 'utility_closing',
+      utilView: 'excel',
+      ...(buildingId ? { utilBuilding: buildingId } : {}),
     });
-    setActiveTab('rooms');
+    setActiveTab('utility_closing');
   };
 
   const handleOpenVehicles = () => {
@@ -240,6 +241,15 @@ function MainAppContent() {
                 setTargetRoomId(null);
                 setTargetRoomTab(null);
                 setTargetRoomsViewMode(null);
+                setTargetRoomsBuildingId(null);
+              }}
+            />
+          )}
+          {effectiveTab === 'utility_closing' && activePermissions.rooms.view && (
+            <UtilityClosingPage
+              onNavigate={handleSelectTab}
+              initialBuildingId={targetRoomsBuildingId}
+              onConsumeInitial={() => {
                 setTargetRoomsBuildingId(null);
               }}
             />

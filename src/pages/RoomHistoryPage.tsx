@@ -238,7 +238,9 @@ export function RoomHistoryPage({ onOpenRoom }: RoomHistoryPageProps) {
       const waterText =
         entry.waterMode === 'per_person'
           ? `Nước ${entry.occupants ?? 0} người`
-          : `Nước ${entry.waterOld ?? 0}→${entry.waterNew ?? 0} (${entry.waterUsed ?? 0} m³)`;
+          : entry.waterMode === 'per_room'
+            ? 'Nước Khoán tháng'
+            : `Nước ${entry.waterOld ?? 0}→${entry.waterNew ?? 0} (${entry.waterUsed ?? 0} m³)`;
       return `${elecText} · ${waterText}`;
     }
     if (entry.type === 'tenant') {

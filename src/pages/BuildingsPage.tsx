@@ -16,6 +16,7 @@ import {
   Building,
   WaterMode,
   createSafeId,
+  formatBuildingWaterDefaultLabel,
   formatVND,
   getBuildingAlerts,
   getEffectiveBuildingDistrict,
@@ -111,6 +112,7 @@ export function BuildingsPage({
   const [bWaterMode, setBWaterMode] = useState<WaterMode>('meter');
   const [bWaterPrice, setBWaterPrice] = useState('22000');
   const [bWaterPerPerson, setBWaterPerPerson] = useState('100000');
+  const [bWaterPerRoom, setBWaterPerRoom] = useState('150000');
   const [bService, setBService] = useState('150000');
   const [bParking, setBParking] = useState('120000');
   const [bFreeVehicles, setBFreeVehicles] = useState('0');
@@ -154,6 +156,7 @@ export function BuildingsPage({
     setBWaterMode('meter');
     setBWaterPrice('22000');
     setBWaterPerPerson('100000');
+    setBWaterPerRoom('150000');
     setBService('150000');
     setBParking('120000');
     setBFreeVehicles('0');
@@ -189,6 +192,7 @@ export function BuildingsPage({
       waterMode: bWaterMode,
       defaultWaterPrice: Math.max(0, Number(bWaterPrice) || 0),
       waterPerPersonPrice: Math.max(0, Number(bWaterPerPerson) || 0),
+      waterPerRoomPrice: Math.max(0, Number(bWaterPerRoom) || 0),
       defaultServiceFee: Math.max(0, Number(bService) || 0),
       defaultParkingFee: Math.max(0, Number(bParking) || 0),
       freeVehiclesPerRoom: Math.max(0, Math.round(Number(bFreeVehicles) || 0)),
@@ -422,11 +426,7 @@ export function BuildingsPage({
                       </div>
                       <div className="flex items-center gap-1.5 truncate">
                         <Droplets className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                        <span>
-                          {bld.waterMode === 'per_person'
-                            ? `Nước: ${formatVND(bld.waterPerPersonPrice)}/ng`
-                            : `Nước: ${formatVND(bld.defaultWaterPrice)}/m³`}
-                        </span>
+                        <span>Nước: {formatBuildingWaterDefaultLabel(bld)}</span>
                       </div>
                     </div>
                   </div>
@@ -563,44 +563,79 @@ export function BuildingsPage({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Cách tính tiền nước
+                    Cách tính nước mặc định
                   </label>
                   <select
                     value={bWaterMode}
                     onChange={(e) => setBWaterMode(e.target.value as WaterMode)}
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
-                    <option value="meter">Theo đồng hồ (đ/m³)</option>
-                    <option value="per_person">Theo đầu người (đ/người/tháng)</option>
+                    <option value="meter">Theo khối m³ (đ/m³)</option>
+                    <option value="per_person">Khoán theo người (đ/người/tháng)</option>
+                    <option value="per_room">Khoán theo phòng (đ/phòng/tháng)</option>
                   </select>
                 </div>
-                {bWaterMode === 'meter' ? (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Giá nước (đ/m³)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={bWaterPrice}
-                      onChange={(e) => setBWaterPrice(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                    />
+                <div className="col-span-2 p-3 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#0F292E]">
+                      Đơn giá nước song song (dùng chung cho tòa nhà)
+                    </span>
+                    <span className="text-[11px] text-slate-500">Hỗ trợ phòng trộn nhiều cách tính</span>
                   </div>
-                ) : (
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Giá nước (đ/người/tháng)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={bWaterPerPerson}
-                      onChange={(e) => setBWaterPerPerson(e.target.value)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Theo khối (đ/m³)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={bWaterPrice}
+                        onChange={(e) => setBWaterPrice(e.target.value)}
+                        className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border text-sm tabular-nums focus:outline-none ${
+                          bWaterMode === 'meter'
+                            ? 'border-[#0FA9B3] bg-white font-semibold'
+                            : 'border-[#D9EFF1] bg-white'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Khoán người (đ/ng/tháng)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10000}
+                        value={bWaterPerPerson}
+                        onChange={(e) => setBWaterPerPerson(e.target.value)}
+                        className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border text-sm tabular-nums focus:outline-none ${
+                          bWaterMode === 'per_person'
+                            ? 'border-[#0FA9B3] bg-white font-semibold'
+                            : 'border-[#D9EFF1] bg-white'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Khoán phòng (đ/phòng/tháng)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10000}
+                        value={bWaterPerRoom}
+                        onChange={(e) => setBWaterPerRoom(e.target.value)}
+                        className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-xl border text-sm tabular-nums focus:outline-none ${
+                          bWaterMode === 'per_room'
+                            ? 'border-[#0FA9B3] bg-white font-semibold'
+                            : 'border-[#D9EFF1] bg-white'
+                        }`}
+                      />
+                    </div>
                   </div>
-                )}
+                </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Phí sinh hoạt mặc định

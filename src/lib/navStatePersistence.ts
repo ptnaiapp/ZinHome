@@ -5,6 +5,7 @@ const LEGACY_ROOM_VIEW_KEY = 'zinhome_room_view_v2';
 
 export type OverviewDirTab = 'vacant' | 'unpaid' | 'expiring' | 'all';
 export type RoomsViewType = 'cards' | 'rows';
+export type UtilityViewType = 'excel' | 'cards';
 export type TenantsVehicleFilter = 'all' | 'with_vehicle';
 
 export interface PersistedNavState {
@@ -21,6 +22,11 @@ export interface PersistedNavState {
   roomsView: RoomsViewType;
   roomsStatus: string;
   roomsMonth: string;
+  // Utility Closing (Chốt điện nước)
+  utilDistrict: string;
+  utilBuilding: string;
+  utilView: UtilityViewType;
+  utilMonth: string;
   // Room History
   histDistrict: string;
   histBuilding: string;
@@ -55,6 +61,7 @@ const VALID_TABS: readonly NavTab[] = [
   'buildings',
   'tenants',
   'rooms',
+  'utility_closing',
   'room_history',
   'residence',
   'assets',
@@ -64,6 +71,7 @@ const VALID_TABS: readonly NavTab[] = [
 
 const VALID_OV_DIRS: readonly OverviewDirTab[] = ['vacant', 'unpaid', 'expiring', 'all'];
 const VALID_ROOMS_VIEWS: readonly RoomsViewType[] = ['cards', 'rows'];
+const VALID_UTILITY_VIEWS: readonly UtilityViewType[] = ['excel', 'cards'];
 const VALID_TEN_VEH: readonly TenantsVehicleFilter[] = ['all', 'with_vehicle'];
 
 export function getCurrentMonthIso(): string {
@@ -95,6 +103,10 @@ export function getDefaultPersistedNavState(): PersistedNavState {
     roomsView: legacyView,
     roomsStatus: 'all',
     roomsMonth: getCurrentMonthIso(),
+    utilDistrict: 'all',
+    utilBuilding: '',
+    utilView: 'excel',
+    utilMonth: getCurrentMonthIso(),
     histDistrict: 'all',
     histBuilding: 'all',
     histRoom: 'all',
@@ -177,6 +189,18 @@ function readStateFromUrl(): Partial<PersistedNavState> {
     if (rs !== null) patch.roomsStatus = rs || 'all';
     const rm = params.get('rm');
     if (rm && /^\d{4}-\d{2}$/.test(rm)) patch.roomsMonth = rm;
+
+    // Utility Closing
+    const ud = params.get('ud');
+    if (ud !== null) patch.utilDistrict = ud || 'all';
+    const ub = params.get('ub');
+    if (ub !== null) patch.utilBuilding = ub;
+    const uv = params.get('uv');
+    if (uv && (VALID_UTILITY_VIEWS as readonly string[]).includes(uv)) {
+      patch.utilView = uv as UtilityViewType;
+    }
+    const um = params.get('um');
+    if (um && /^\d{4}-\d{2}$/.test(um)) patch.utilMonth = um;
 
     // Room History
     const hd = params.get('hd');
@@ -276,6 +300,15 @@ export function loadPersistedNavState(): PersistedNavState {
     roomsStatus: fromUrl.roomsStatus ?? stored.roomsStatus ?? defaults.roomsStatus,
     roomsMonth: sanitizeMonth(fromUrl.roomsMonth ?? stored.roomsMonth, defaults.roomsMonth),
 
+    utilDistrict: fromUrl.utilDistrict ?? stored.utilDistrict ?? defaults.utilDistrict,
+    utilBuilding: fromUrl.utilBuilding ?? stored.utilBuilding ?? defaults.utilBuilding,
+    utilView:
+      fromUrl.utilView ??
+      (stored.utilView && (VALID_UTILITY_VIEWS as readonly string[]).includes(stored.utilView)
+        ? stored.utilView
+        : defaults.utilView),
+    utilMonth: sanitizeMonth(fromUrl.utilMonth ?? stored.utilMonth, defaults.utilMonth),
+
     histDistrict: fromUrl.histDistrict ?? stored.histDistrict ?? defaults.histDistrict,
     histBuilding: fromUrl.histBuilding ?? stored.histBuilding ?? defaults.histBuilding,
     histRoom: fromUrl.histRoom ?? stored.histRoom ?? defaults.histRoom,
@@ -333,6 +366,12 @@ function buildUrlSearchForState(state: PersistedNavState): string {
       if (state.roomsBuilding) params.set('rb', state.roomsBuilding);
       if (state.roomsStatus && state.roomsStatus !== 'all') params.set('rs', state.roomsStatus);
       if (state.roomsMonth && state.roomsMonth !== defaultMonth) params.set('rm', state.roomsMonth);
+      break;
+    case 'utility_closing':
+      params.set('uv', state.utilView || 'excel');
+      if (state.utilDistrict && state.utilDistrict !== 'all') params.set('ud', state.utilDistrict);
+      if (state.utilBuilding) params.set('ub', state.utilBuilding);
+      if (state.utilMonth && state.utilMonth !== defaultMonth) params.set('um', state.utilMonth);
       break;
     case 'room_history':
       if (state.histDistrict && state.histDistrict !== 'all') params.set('hd', state.histDistrict);

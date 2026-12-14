@@ -27,6 +27,7 @@ import {
   RoomStatus,
   RoomWaterBillingMode,
   createSafeId,
+  formatBuildingWaterDefaultLabel,
   formatVND,
   getContractExpiryInfo,
   getEffectiveBuildingDistrict,
@@ -392,6 +393,7 @@ export function RoomsPage({
         waterOld: 0,
         waterNew: 0,
         waterBillingMode: rWaterMode,
+        waterBillingType: rWaterMode,
         customWaterPrice: parsedCustomWaterPrice,
         serviceFee: activeBuilding.defaultServiceFee,
         parkingFee: chargeableVehicles * vehicleUnitFee,
@@ -578,11 +580,7 @@ export function RoomsPage({
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 tabular-nums">
                 <span>Điện {formatVND(activeBuilding.defaultElecPrice)}/kWh</span>
                 <span aria-hidden="true">·</span>
-                <span>
-                  {activeBuilding.waterMode === 'per_person'
-                    ? `Nước ${formatVND(activeBuilding.waterPerPersonPrice)}/người`
-                    : `Nước ${formatVND(activeBuilding.defaultWaterPrice)}/m³`}
-                </span>
+                <span>Nước {formatBuildingWaterDefaultLabel(activeBuilding)}</span>
                 <span aria-hidden="true">·</span>
                 <span>Sinh hoạt {formatVND(activeBuilding.defaultServiceFee)}</span>
                 <span aria-hidden="true">·</span>
@@ -1187,7 +1185,7 @@ export function RoomsPage({
                 <div className="col-span-2 p-3 rounded-xl bg-slate-50 border border-[#D9EFF1] space-y-2.5">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Cấu hình tính nước của phòng
+                      Cách tính nước của phòng
                     </label>
                     <select
                       value={rWaterMode}
@@ -1195,20 +1193,21 @@ export function RoomsPage({
                       className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                     >
                       <option value="building_default">
-                        Theo cấu hình chung của Tòa nhà (
-                        {activeBuilding?.waterMode === 'per_person'
-                          ? `${formatVND(activeBuilding.waterPerPersonPrice)}/người`
-                          : `${formatVND(activeBuilding?.defaultWaterPrice || 0)}/m³`}
-                        )
+                        Theo mặc định tòa nhà ({formatBuildingWaterDefaultLabel(activeBuilding)})
                       </option>
-                      <option value="meter">Theo đồng hồ (đ/m³)</option>
+                      <option value="meter">Theo đồng hồ (m³)</option>
                       <option value="per_person">Khoán theo người (đ/người/tháng)</option>
+                      <option value="fixed_monthly">Khoán cố định / tháng (đ/tháng)</option>
                     </select>
                   </div>
                   {rWaterMode !== 'building_default' && (
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Đơn giá nước riêng ({rWaterMode === 'meter' ? 'đ/m³' : 'đ/người/tháng'})
+                        {rWaterMode === 'meter'
+                          ? 'Đơn giá nước riêng (đ/m³)'
+                          : rWaterMode === 'per_person'
+                            ? 'Đơn giá khoán riêng (đ/người/tháng)'
+                            : 'Mức khoán cố định riêng (đ/tháng)'}
                       </label>
                       <input
                         type="number"
@@ -1216,10 +1215,12 @@ export function RoomsPage({
                         step={rWaterMode === 'meter' ? 1000 : 10000}
                         value={rCustomWaterPrice}
                         onChange={(e) => setRCustomWaterPrice(e.target.value)}
-                        placeholder={`Bỏ trống để dùng giá chung của tòa nhà (${formatVND(
+                        placeholder={`Trống = dùng giá tòa nhà (${formatVND(
                           rWaterMode === 'meter'
-                            ? activeBuilding?.defaultWaterPrice || 0
-                            : activeBuilding?.waterPerPersonPrice || 0
+                            ? activeBuilding?.defaultWaterPrice ?? 22000
+                            : rWaterMode === 'per_person'
+                              ? activeBuilding?.waterPerPersonPrice ?? 100000
+                              : activeBuilding?.waterPerRoomPrice ?? 150000
                         )})`}
                         className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />

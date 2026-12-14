@@ -36,12 +36,14 @@ import {
   calculateRoomParkingFee,
   countRoomVehicles,
   createSafeId,
+  formatBuildingWaterDefaultLabel,
   formatVND,
   getContractExpiryInfo,
   getResidenceWarning,
   getRoomBillingDueInfo,
   getRoomPaymentStatus,
   normalizeBillingDay,
+  normalizeRoomWaterBillingMode,
   resolveRoomWaterConfig,
 } from '../types';
 import { ROOM_PRESET_IMAGES } from '../data/sampleData';
@@ -128,7 +130,7 @@ export function RoomActionModal({
   const [contractEnd, setContractEnd] = useState(room.contractEnd || '');
   const [residenceExpiry, setResidenceExpiry] = useState(room.residenceExpiry || '');
   const [waterBillingMode, setWaterBillingMode] = useState<RoomWaterBillingMode>(
-    room.waterBillingMode ?? 'building_default'
+    normalizeRoomWaterBillingMode(room.waterBillingType ?? room.waterBillingMode)
   );
   const [customWaterPrice, setCustomWaterPrice] = useState(
     room.customWaterPrice !== undefined && room.customWaterPrice !== null
@@ -271,6 +273,7 @@ export function RoomActionModal({
       {
         ...room,
         waterBillingMode,
+        waterBillingType: waterBillingMode,
         customWaterPrice: parsedCustomWaterPrice,
       },
       building
@@ -302,6 +305,7 @@ export function RoomActionModal({
         waterOld: Number(waterOld) || 0,
         waterNew: Number(waterNew) || 0,
         waterBillingMode,
+        waterBillingType: waterBillingMode,
         customWaterPrice: parsedCustomWaterPrice,
         serviceFee: Number(serviceFee) || 0,
         parkingFee: Number(parkingFee) || 0,
@@ -397,7 +401,9 @@ export function RoomActionModal({
     const waterLine =
       billingCalc.waterMode === 'per_person'
         ? `3. Tiền nước: ${billingCalc.occupants} người × ${formatVND(billingCalc.waterUnitPrice)} = ${formatVND(billingCalc.waterCost)}`
-        : `3. Tiền nước: ${waterNew} - ${waterOld} = ${billingCalc.waterUsed} m³ × ${formatVND(billingCalc.waterUnitPrice)} = ${formatVND(billingCalc.waterCost)}`;
+        : billingCalc.waterMode === 'per_room'
+          ? `3. Tiền nước (khoán cố định/tháng): ${formatVND(billingCalc.waterCost)}`
+          : `3. Tiền nước: ${waterNew} - ${waterOld} = ${billingCalc.waterUsed} m³ × ${formatVND(billingCalc.waterUnitPrice)} = ${formatVND(billingCalc.waterCost)}`;
 
     const effectiveDueDay = normalizeBillingDay(Number(billingDay));
     const lines = [
@@ -471,6 +477,7 @@ export function RoomActionModal({
       waterOld: Math.max(0, Number(waterOld) || 0),
       waterNew: Math.max(0, Number(waterNew) || 0),
       waterBillingMode,
+      waterBillingType: waterBillingMode,
       customWaterPrice: parsedCustomWaterPrice,
     };
     const nextPaidAmount = isPaid
@@ -807,7 +814,7 @@ export function RoomActionModal({
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-semibold text-slate-700">
-                              Bao nước theo người
+                              Khoán nước theo người
                             </span>
                             <span className="text-[11px] text-[#0FA9B3] font-medium tabular-nums">
                               {formatVND(billingCalc.waterUnitPrice)}/người
@@ -837,6 +844,29 @@ export function RoomActionModal({
                           )}
                           <p className="text-xs text-slate-600 tabular-nums">
                             {billingCalc.occupants} người ={' '}
+                            <span className="font-semibold text-[#0F292E]">
+                              {formatVND(billingCalc.waterCost)}
+                            </span>
+                          </p>
+                        </div>
+                      ) : resolvedWaterConfig.mode === 'per_room' ? (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-semibold text-slate-700">
+                              Nước khoán cố định / tháng
+                            </span>
+                            <span className="text-[11px] text-[#0FA9B3] font-medium tabular-nums">
+                              {formatVND(billingCalc.waterUnitPrice)}/tháng
+                            </span>
+                          </div>
+                          <div className="min-h-[38px] px-3 py-1.5 rounded-lg border border-[#B2E5E8] bg-[#E6F7F8]/70 text-xs font-semibold text-[#0F292E] flex items-center justify-between tabular-nums">
+                            <span>Không cần nhập chỉ số đồng hồ</span>
+                            <span className="text-[#0B8A93] font-bold">
+                              {formatVND(billingCalc.waterCost)}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600 tabular-nums">
+                            Khoán theo tháng ={' '}
                             <span className="font-semibold text-[#0F292E]">
                               {formatVND(billingCalc.waterCost)}
                             </span>
@@ -1272,7 +1302,7 @@ export function RoomActionModal({
                 <div className="sm:col-span-2 p-3.5 rounded-xl bg-slate-50 border border-[#D9EFF1] grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Cấu hình tính nước của phòng
+                      Cách tính nước của phòng
                     </label>
                     <select
                       disabled={!canEditRoom}
@@ -1283,21 +1313,21 @@ export function RoomActionModal({
                       className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                     >
                       <option value="building_default">
-                        Theo cấu hình chung của Tòa nhà (
-                        {building.waterMode === 'per_person'
-                          ? `${formatVND(building.waterPerPersonPrice)}/người`
-                          : `${formatVND(building.defaultWaterPrice)}/m³`}
-                        )
+                        Theo mặc định tòa nhà ({formatBuildingWaterDefaultLabel(building)})
                       </option>
-                      <option value="meter">Theo đồng hồ (đ/m³)</option>
+                      <option value="meter">Theo đồng hồ (m³)</option>
                       <option value="per_person">Khoán theo người (đ/người/tháng)</option>
+                      <option value="fixed_monthly">Khoán cố định / tháng (đ/tháng)</option>
                     </select>
                   </div>
                   {waterBillingMode !== 'building_default' ? (
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Đơn giá nước riêng (
-                        {waterBillingMode === 'meter' ? 'đ/m³' : 'đ/người/tháng'})
+                        {waterBillingMode === 'meter'
+                          ? 'Đơn giá nước riêng (đ/m³)'
+                          : waterBillingMode === 'per_person'
+                            ? 'Đơn giá khoán riêng (đ/người/tháng)'
+                            : 'Mức khoán cố định riêng (đ/tháng)'}
                       </label>
                       <input
                         type="number"
@@ -1309,14 +1339,16 @@ export function RoomActionModal({
                         placeholder={`Trống = dùng giá tòa nhà (${formatVND(
                           waterBillingMode === 'meter'
                             ? building.defaultWaterPrice
-                            : building.waterPerPersonPrice
+                            : waterBillingMode === 'per_person'
+                              ? building.waterPerPersonPrice
+                              : building.waterPerRoomPrice ?? 150000
                         )})`}
                         className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                   ) : (
                     <div className="flex items-center text-xs text-slate-500 leading-relaxed">
-                      Phòng đang áp dụng đơn giá nước chung của tòa nhà {building.name}. Chọn chế độ riêng nếu phòng này dùng nước giếng hoặc đồng hồ tách biệt.
+                      Phòng đang áp dụng cách tính & đơn giá nước mặc định của tòa nhà {building.name}. Chọn chế độ riêng nếu phòng này dùng đồng hồ tách biệt hoặc khoán tháng/người.
                     </div>
                   )}
                 </div>
@@ -1942,7 +1974,9 @@ export function RoomActionModal({
                             <span>
                               {entry.waterMode === 'per_person'
                                 ? `Nước: theo ${entry.occupants ?? 0} người`
-                                : `Nước: ${entry.waterOld ?? 0} → ${entry.waterNew ?? 0} (${entry.waterUsed ?? 0} m³)`}
+                                : entry.waterMode === 'per_room'
+                                  ? 'Nước: Khoán tháng'
+                                  : `Nước: ${entry.waterOld ?? 0} → ${entry.waterNew ?? 0} (${entry.waterUsed ?? 0} m³)`}
                             </span>
                           </div>
                         </div>

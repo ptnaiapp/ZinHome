@@ -21,6 +21,7 @@ import {
   TableProperties,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import { ACCOUNT_ROLE_META, NavTab } from '../types';
 import { useStore } from '../context/StoreContext';
@@ -40,6 +41,7 @@ const SIDEBAR_ITEMS: {
 }[] = [
   { id: 'overview', label: 'Tổng quan', icon: Home },
   { id: 'rooms', label: 'Sơ đồ phòng', icon: LayoutGrid },
+  { id: 'utility_closing', label: 'Chốt điện nước', icon: Zap },
   { id: 'tenants', label: 'Người thuê', icon: Users },
   { id: 'buildings', label: 'Quản lý Tòa nhà', icon: Building2 },
   { id: 'room_history', label: 'Lịch sử phòng', icon: CalendarRange },
@@ -82,6 +84,8 @@ export function Layout({
         return activePermissions.rooms.view || activePermissions.residence.view;
       case 'rooms':
         return activePermissions.rooms.view;
+      case 'utility_closing':
+        return activePermissions.rooms.view;
       case 'room_history':
         return activePermissions.rooms.view;
       case 'residence':
@@ -108,6 +112,7 @@ export function Layout({
   const roleMeta = ACCOUNT_ROLE_META[activeAccount.role];
   const isDrawerRouteActive =
     activeTab === 'buildings' ||
+    activeTab === 'utility_closing' ||
     activeTab === 'room_history' ||
     activeTab === 'residence' ||
     activeTab === 'documents' ||
@@ -607,14 +612,22 @@ export function Layout({
                 </button>
               )}
 
-              {canViewTab('rooms') && onOpenQuickExcel && (
+              {canViewTab('utility_closing') && (
                 <button
                   type="button"
                   onClick={() => {
-                    setShowMobileDrawer(false);
-                    onOpenQuickExcel();
+                    if (onOpenQuickExcel) {
+                      setShowMobileDrawer(false);
+                      onOpenQuickExcel();
+                    } else {
+                      handleNavigateFromDrawer('utility_closing');
+                    }
                   }}
-                  className="w-full min-h-[56px] px-4 py-3 rounded-2xl border border-[#B2E5E8] bg-[#E6F7F8]/60 hover:bg-[#E6F7F8] flex items-center justify-between gap-3 text-left transition-colors"
+                  className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                    activeTab === 'utility_closing'
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                      : 'border-[#B2E5E8] bg-[#E6F7F8]/60 hover:bg-[#E6F7F8]'
+                  }`}
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-10 h-10 rounded-xl bg-[#0FA9B3] text-white flex items-center justify-center shrink-0">
@@ -622,10 +635,10 @@ export function Layout({
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-[#0F292E] truncate">
-                        Bảng Excel chốt điện nước nhanh
+                        Chốt điện nước (Bảng Excel)
                       </p>
                       <p className="text-xs text-[#0B8A93] truncate">
-                        Nhập chỉ số & thu tiền hàng loạt trên 1 bảng
+                        Nhập số mới trước số cũ sau & lưu đồng bộ Cloud
                       </p>
                     </div>
                   </div>
