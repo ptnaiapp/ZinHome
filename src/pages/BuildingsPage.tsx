@@ -75,7 +75,15 @@ function BuildingCoverImage({ refOrUrl, alt }: { refOrUrl: string; alt: string }
   );
 }
 
-export function BuildingsPage() {
+interface BuildingsPageProps {
+  initialOpenCreate?: boolean;
+  onConsumeInitial?: () => void;
+}
+
+export function BuildingsPage({
+  initialOpenCreate,
+  onConsumeInitial,
+}: BuildingsPageProps = {}) {
   const { buildings, rooms, saveBuilding, activePermissions } = useStore();
   const canCreateBuilding = activePermissions.buildings.create;
   const canViewLandlordAndLease = activePermissions.buildings.viewLandlordAndLease;
@@ -143,6 +151,15 @@ export function BuildingsPage() {
     setBLandlordPhone('');
     setBLeaseEnd('');
   };
+
+  useEffect(() => {
+    if (!initialOpenCreate) return;
+    if (canCreateBuilding) {
+      resetCreateForm();
+      setShowCreateModal(true);
+    }
+    onConsumeInitial?.();
+  }, [initialOpenCreate, canCreateBuilding, onConsumeInitial]);
 
   const handleCreateBuilding = async (e: React.FormEvent) => {
     e.preventDefault();

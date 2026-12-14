@@ -56,12 +56,18 @@ type RoomViewMode = 'cards' | 'rows';
 interface RoomsPageProps {
   onNavigate?: (tab: NavTab) => void;
   initialRoomId?: string | null;
+  initialRoomModalTab?: RoomModalTab | null;
+  initialBuildingId?: string | null;
+  initialViewMode?: RoomViewMode | null;
   onConsumeInitial?: () => void;
 }
 
 export function RoomsPage({
   onNavigate,
   initialRoomId,
+  initialRoomModalTab,
+  initialBuildingId,
+  initialViewMode,
   onConsumeInitial,
 }: RoomsPageProps) {
   const {
@@ -120,16 +126,48 @@ export function RoomsPage({
   }, [buildingsInDistrict, selectedBuildingId]);
 
   useEffect(() => {
-    if (!initialRoomId) return;
-    const targetRoom = rooms.find((r) => r.id === initialRoomId);
-    if (targetRoom) {
-      setSelectedDistrict('all');
-      setSelectedBuildingId(targetRoom.buildingId);
-      setStatusFilter('all');
-      setActiveRoomModal({ roomId: targetRoom.id, tab: 'edit' });
+    if (
+      !initialRoomId &&
+      !initialRoomModalTab &&
+      !initialBuildingId &&
+      !initialViewMode
+    ) {
+      return;
     }
+
+    if (initialViewMode) {
+      handleChangeViewMode(initialViewMode);
+    }
+
+    if (initialRoomId) {
+      const targetRoom = rooms.find((r) => r.id === initialRoomId);
+      if (targetRoom) {
+        setSelectedDistrict('all');
+        setSelectedBuildingId(targetRoom.buildingId);
+        setStatusFilter('all');
+        setActiveRoomModal({
+          roomId: targetRoom.id,
+          tab: initialRoomModalTab || 'edit',
+        });
+      }
+    } else if (initialBuildingId) {
+      const hasBuilding = buildings.some((b) => b.id === initialBuildingId);
+      if (hasBuilding) {
+        setSelectedDistrict('all');
+        setSelectedBuildingId(initialBuildingId);
+      }
+    }
+
     onConsumeInitial?.();
-  }, [initialRoomId, rooms, onConsumeInitial]);
+  }, [
+    initialRoomId,
+    initialRoomModalTab,
+    initialBuildingId,
+    initialViewMode,
+    rooms,
+    buildings,
+    onConsumeInitial,
+  ]);
 
   const handleChangeViewMode = (mode: RoomViewMode) => {
     setViewMode(mode);

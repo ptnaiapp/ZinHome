@@ -7,9 +7,12 @@ import { StoreProvider, useStore } from './context/StoreContext';
 import { OverviewPage } from './pages/OverviewPage';
 import { BuildingsPage } from './pages/BuildingsPage';
 import { RoomsPage } from './pages/RoomsPage';
+import { TenantsPage } from './pages/TenantsPage';
+import { RoomHistoryPage } from './pages/RoomHistoryPage';
 import { ResidencePage } from './pages/ResidencePage';
 import { AssetsPage } from './pages/AssetsPage';
 import { AccountsPage } from './pages/AccountsPage';
+import { RoomModalTab } from './components/RoomActionModal';
 import { ACCOUNT_ROLE_META, NavTab } from './types';
 
 function MainAppContent() {
@@ -17,6 +20,11 @@ function MainAppContent() {
   const [targetResidenceId, setTargetResidenceId] = useState<string | null>(null);
   const [targetResidenceRoomId, setTargetResidenceRoomId] = useState<string | null>(null);
   const [targetRoomId, setTargetRoomId] = useState<string | null>(null);
+  const [targetRoomTab, setTargetRoomTab] = useState<RoomModalTab | null>(null);
+  const [targetRoomsViewMode, setTargetRoomsViewMode] = useState<'cards' | 'rows' | null>(null);
+  const [targetRoomsBuildingId, setTargetRoomsBuildingId] = useState<string | null>(null);
+  const [targetTenantsVehicleOnly, setTargetTenantsVehicleOnly] = useState(false);
+  const [targetAddBuilding, setTargetAddBuilding] = useState(false);
 
   const {
     authLoading,
@@ -31,7 +39,13 @@ function MainAppContent() {
     const tabs: NavTab[] = [];
     if (activePermissions.overview.view) tabs.push('overview');
     if (activePermissions.buildings.view) tabs.push('buildings');
-    if (activePermissions.rooms.view) tabs.push('rooms');
+    if (activePermissions.rooms.view || activePermissions.residence.view) {
+      tabs.push('tenants');
+    }
+    if (activePermissions.rooms.view) {
+      tabs.push('rooms');
+      tabs.push('room_history');
+    }
     if (activePermissions.residence.view) tabs.push('residence');
     if (activePermissions.assets.view) tabs.push('assets');
     if (activeAccount.role === 'admin' && activePermissions.accounts.manage) {
@@ -61,10 +75,30 @@ function MainAppContent() {
     setActiveTab('residence');
   };
 
-  const handleOpenRoom = (roomId: string) => {
+  const handleOpenRoom = (roomId: string, tab: RoomModalTab = 'edit') => {
     if (!activePermissions.rooms.view) return;
     setTargetRoomId(roomId);
+    setTargetRoomTab(tab);
     setActiveTab('rooms');
+  };
+
+  const handleOpenQuickExcel = (buildingId?: string) => {
+    if (!activePermissions.rooms.view) return;
+    setTargetRoomsViewMode('rows');
+    setTargetRoomsBuildingId(buildingId || null);
+    setActiveTab('rooms');
+  };
+
+  const handleOpenVehicles = () => {
+    if (!activePermissions.rooms.view && !activePermissions.residence.view) return;
+    setTargetTenantsVehicleOnly(true);
+    setActiveTab('tenants');
+  };
+
+  const handleOpenAddBuilding = () => {
+    if (!activePermissions.buildings.view) return;
+    setTargetAddBuilding(true);
+    setActiveTab('buildings');
   };
 
   if (activeAccount.status === 'locked') {
@@ -102,9 +136,13 @@ function MainAppContent() {
   const effectiveTab = permittedTabs.includes(activeTab) ? activeTab : permittedTabs[0];
 
   return (
-    <Layout activeTab={effectiveTab || 'overview'} onChangeTab={setActiveTab}>
+    <Layout
+      activeTab={effectiveTab || 'overview'}
+      onChangeTab={setActiveTab}
+      onOpenQuickExcel={() => handleOpenQuickExcel()}
+    >
       {loadingData ? (
-        <div className="space-y-4">
+        <div className="space-y-4 p-4 md:p-0">
           <div className="h-8 w-56 rounded-xl bg-[#D9EFF1]/70 animate-pulse" />
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             {[1, 2, 3, 4].map((i) => (
@@ -113,7 +151,7 @@ function MainAppContent() {
           </div>
         </div>
       ) : permittedTabs.length === 0 ? (
-        <div className="zin-card max-w-lg mx-auto p-8 text-center space-y-3">
+        <div className="zin-card max-w-lg mx-auto m-4 md:my-8 p-8 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-amber-50 text-[#F59E0B] flex items-center justify-center mx-auto">
             <ShieldAlert className="w-6 h-6" />
           </div>
@@ -131,16 +169,43 @@ function MainAppContent() {
             <OverviewPage
               onNavigate={setActiveTab}
               onOpenResidence={handleOpenResidence}
-              onOpenRoom={handleOpenRoom}
+              onOpenRoom={(roomId) => handleOpenRoom(roomId, 'edit')}
+              onOpenQuickExcel={handleOpenQuickExcel}
+              onOpenVehicles={handleOpenVehicles}
+              onOpenAddBuilding={handleOpenAddBuilding}
             />
           )}
-          {effectiveTab === 'buildings' && activePermissions.buildings.view && <BuildingsPage />}
+          {effectiveTab === 'buildings' && activePermissions.buildings.view && (
+            <BuildingsPage
+              initialOpenCreate={targetAddBuilding}
+              onConsumeInitial={() => setTargetAddBuilding(false)}
+            />
+          )}
+          {effectiveTab === 'tenants' &&
+            (activePermissions.rooms.view || activePermissions.residence.view) && (
+              <TenantsPage
+                initialVehicleOnly={targetTenantsVehicleOnly}
+                onConsumeInitial={() => setTargetTenantsVehicleOnly(false)}
+                onOpenRoom={handleOpenRoom}
+              />
+            )}
           {effectiveTab === 'rooms' && activePermissions.rooms.view && (
             <RoomsPage
               onNavigate={setActiveTab}
               initialRoomId={targetRoomId}
-              onConsumeInitial={() => setTargetRoomId(null)}
+              initialRoomModalTab={targetRoomTab}
+              initialBuildingId={targetRoomsBuildingId}
+              initialViewMode={targetRoomsViewMode}
+              onConsumeInitial={() => {
+                setTargetRoomId(null);
+                setTargetRoomTab(null);
+                setTargetRoomsViewMode(null);
+                setTargetRoomsBuildingId(null);
+              }}
             />
+          )}
+          {effectiveTab === 'room_history' && activePermissions.rooms.view && (
+            <RoomHistoryPage onOpenRoom={handleOpenRoom} />
           )}
           {effectiveTab === 'residence' && activePermissions.residence.view && (
             <ResidencePage

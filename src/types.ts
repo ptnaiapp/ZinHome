@@ -5,7 +5,15 @@ export type ResidenceStatus = 'unregistered' | 'registered' | 'expiring';
 export type AssetScope = 'building' | 'room';
 export type AssetCondition = 'good' | 'maintenance' | 'broken';
 
-export type NavTab = 'overview' | 'buildings' | 'rooms' | 'residence' | 'assets' | 'accounts';
+export type NavTab =
+  | 'overview'
+  | 'buildings'
+  | 'tenants'
+  | 'rooms'
+  | 'room_history'
+  | 'residence'
+  | 'assets'
+  | 'accounts';
 export type WaterMode = 'meter' | 'per_person';
 export type RoomWaterBillingMode = 'building_default' | 'meter' | 'per_person';
 export type CloudSyncStatus = 'connecting' | 'connected' | 'empty' | 'syncing' | 'error';
@@ -1148,3 +1156,8 @@ export function normalizeAccountPermissions(
     },
   };
 }
+
+export function normalizeLicensePlate(raw?: string | null): string {
+  return (raw || '').trim().toUpperCase();
+}
+
