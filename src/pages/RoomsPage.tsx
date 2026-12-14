@@ -55,9 +55,15 @@ type RoomViewMode = 'cards' | 'rows';
 
 interface RoomsPageProps {
   onNavigate?: (tab: NavTab) => void;
+  initialRoomId?: string | null;
+  onConsumeInitial?: () => void;
 }
 
-export function RoomsPage({ onNavigate }: RoomsPageProps) {
+export function RoomsPage({
+  onNavigate,
+  initialRoomId,
+  onConsumeInitial,
+}: RoomsPageProps) {
   const {
     buildings,
     rooms,
@@ -112,6 +118,18 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
       setSelectedBuildingId(buildingsInDistrict[0].id);
     }
   }, [buildingsInDistrict, selectedBuildingId]);
+
+  useEffect(() => {
+    if (!initialRoomId) return;
+    const targetRoom = rooms.find((r) => r.id === initialRoomId);
+    if (targetRoom) {
+      setSelectedDistrict('all');
+      setSelectedBuildingId(targetRoom.buildingId);
+      setStatusFilter('all');
+      setActiveRoomModal({ roomId: targetRoom.id, tab: 'edit' });
+    }
+    onConsumeInitial?.();
+  }, [initialRoomId, rooms, onConsumeInitial]);
 
   const handleChangeViewMode = (mode: RoomViewMode) => {
     setViewMode(mode);
@@ -1241,7 +1259,9 @@ export function RoomsPage({ onNavigate }: RoomsPageProps) {
       {syncedActiveRoom && activeBuilding && (
         <RoomActionModal
           room={syncedActiveRoom}
-          building={activeBuilding}
+          building={
+            buildings.find((b) => b.id === syncedActiveRoom.buildingId) || activeBuilding
+          }
           initialTab={activeRoomModal?.tab || 'edit'}
           onClose={() => setActiveRoomModal(null)}
         />

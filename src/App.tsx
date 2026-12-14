@@ -15,6 +15,8 @@ import { ACCOUNT_ROLE_META, NavTab } from './types';
 function MainAppContent() {
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
   const [targetResidenceId, setTargetResidenceId] = useState<string | null>(null);
+  const [targetResidenceRoomId, setTargetResidenceRoomId] = useState<string | null>(null);
+  const [targetRoomId, setTargetRoomId] = useState<string | null>(null);
 
   const {
     authLoading,
@@ -52,10 +54,17 @@ function MainAppContent() {
     return <LoginScreen />;
   }
 
-  const handleOpenResidence = (residenceId: string) => {
+  const handleOpenResidence = (residenceId: string | null, roomId?: string) => {
     if (!activePermissions.residence.view) return;
     setTargetResidenceId(residenceId);
+    setTargetResidenceRoomId(roomId || null);
     setActiveTab('residence');
+  };
+
+  const handleOpenRoom = (roomId: string) => {
+    if (!activePermissions.rooms.view) return;
+    setTargetRoomId(roomId);
+    setActiveTab('rooms');
   };
 
   if (activeAccount.status === 'locked') {
@@ -122,16 +131,25 @@ function MainAppContent() {
             <OverviewPage
               onNavigate={setActiveTab}
               onOpenResidence={handleOpenResidence}
+              onOpenRoom={handleOpenRoom}
             />
           )}
           {effectiveTab === 'buildings' && activePermissions.buildings.view && <BuildingsPage />}
           {effectiveTab === 'rooms' && activePermissions.rooms.view && (
-            <RoomsPage onNavigate={setActiveTab} />
+            <RoomsPage
+              onNavigate={setActiveTab}
+              initialRoomId={targetRoomId}
+              onConsumeInitial={() => setTargetRoomId(null)}
+            />
           )}
           {effectiveTab === 'residence' && activePermissions.residence.view && (
             <ResidencePage
               initialResidenceId={targetResidenceId}
-              onConsumeInitial={() => setTargetResidenceId(null)}
+              initialRoomId={targetResidenceRoomId}
+              onConsumeInitial={() => {
+                setTargetResidenceId(null);
+                setTargetResidenceRoomId(null);
+              }}
             />
           )}
           {effectiveTab === 'assets' && activePermissions.assets.view && <AssetsPage />}

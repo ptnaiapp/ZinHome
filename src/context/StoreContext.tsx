@@ -42,6 +42,7 @@ import {
   calculateRoomParkingFee,
   countRoomVehicles,
   createSafeId,
+  getDaysUntil,
   getDefaultPermissionsForRole,
   inferHcmcDistrict,
   normalizeAccountPermissions,
@@ -266,6 +267,16 @@ interface StoreContextValue extends WorkspaceData {
   deleteExpense: (expenseId: string) => Promise<void>;
 
   saveResidence: (record: ResidenceRecord, isNew: boolean) => Promise<void>;
+  completeResidenceAlert: (params: {
+    roomId: string;
+    residenceId?: string;
+    note?: string;
+  }) => Promise<void>;
+  renewRoomContract: (params: {
+    roomId: string;
+    contractEnd: string;
+    contractStart?: string;
+  }) => Promise<void>;
   deleteResidence: (residenceId: string) => Promise<void>;
 
   saveAsset: (asset: AssetItem, isNew: boolean) => Promise<void>;
@@ -2795,6 +2806,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         cccdBackRef: clampStr(record.cccdBackRef, LIMITS.URL_MAX),
         contractRef: clampStr(record.contractRef, LIMITS.URL_MAX),
         note: clampStr(record.note.trim(), LIMITS.NOTE_MAX),
+        profileCompleted:
+          record.status === 'registered' ? Boolean(record.profileCompleted) : false,
       });
 
       if (!checkPayloadSize(clean)) {
@@ -2852,6 +2865,249 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [data.rooms, beginWrite, endWrite, checkPayloadSize, showToast]
+  );
+
+  const completeResidenceAlert = useCallback(
+    async (params: { roomId: string; residenceId?: string; note?: string }) => {
+      const targetRoom = data.rooms.find((rm) => rm.id === params.roomId);
+      const existingRes =
+        (params.residenceId
+          ? data.residences.find((r) => r.id === params.residenceId)
+          : undefined) || data.residences.find((r) => r.roomId === params.roomId);
+
+      if (!targetRoom && !existingRes) return;
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const addOneYearFromToday = () => {
+        const d = new Date();
+        const next = new Date(d.getFullYear() + 1, d.getMonth(), d.getDate());
+        const y = next.getFullYear();
+        const m = String(next.getMonth() + 1).padStart(2, '0');
+        const day = String(next.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+      };
+
+      const candidateExpiry =
+        existingRes?.expiryDate || targetRoom?.residenceExpiry || '';
+      const candidateDays = getDaysUntil(candidateExpiry);
+      const contractDays = targetRoom?.contractEnd
+        ? getDaysUntil(targetRoom.contractEnd)
+        : null;
+
+      const nextExpiry =
+        candidateExpiry && candidateDays !== null && candidateDays > 15
+          ? candidateExpiry
+          : targetRoom?.contractEnd && contractDays !== null && contractDays > 15
+            ? targetRoom.contractEnd
+            : addOneYearFromToday();
+
+      const resolvedTenantName =
+        existingRes?.tenantName ||
+        targetRoom?.tenantName ||
+        targetRoom?.members?.[0]?.fullName ||
+        'Khách thuê';
+
+      const completedNote = clampStr(
+        (
+          params.note ||
+          existingRes?.note ||
+          `Đã hoàn tất thủ tục tạm trú & bổ sung hồ sơ ngày ${todayStr}.`
+        ).trim(),
+        LIMITS.NOTE_MAX
+      );
+
+      const upsertedRes: ResidenceRecord = stripUndefined({
+        id: existingRes?.id || createSafeId('res'),
+        ownerId:
+          existingRes?.ownerId || targetRoom?.ownerId || DEFAULT_OWNER_ID,
+        buildingId: existingRes?.buildingId || targetRoom?.buildingId || '',
+        roomId: targetRoom?.id || existingRes?.roomId || params.roomId,
+        roomCode: clampStr(
+          (targetRoom?.code || existingRes?.roomCode || 'Phòng').trim(),
+          LIMITS.CODE_MAX
+        ),
+        tenantName: clampStr(resolvedTenantName.trim(), LIMITS.NAME_MAX),
+        cccdNumber: clampStr((existingRes?.cccdNumber || '').trim(), 24),
+        phone: clampStr(
+          (
+            existingRes?.phone ||
+            targetRoom?.tenantPhone ||
+            targetRoom?.members?.[0]?.phone ||
+            ''
+          ).trim(),
+          LIMITS.PHONE_MAX
+        ),
+        status: 'registered',
+        registeredDate: existingRes?.registeredDate || todayStr,
+        expiryDate: nextExpiry,
+        cccdFrontRef: existingRes?.cccdFrontRef || '',
+        cccdBackRef: existingRes?.cccdBackRef || '',
+        contractRef: existingRes?.contractRef || '',
+        note: completedNote,
+        profileCompleted: true,
+        completedAt: todayStr,
+      });
+
+      const updatedRoom: Room | null = targetRoom
+        ? stripUndefined({
+            ...targetRoom,
+            residenceExpiry: nextExpiry,
+            contractStart:
+              targetRoom.contractStart?.trim() ||
+              existingRes?.registeredDate ||
+              todayStr,
+          })
+        : null;
+
+      const historyEntry: RoomHistoryRecord = stripUndefined({
+        id: createSafeId('hist'),
+        ownerId: upsertedRes.ownerId,
+        buildingId: upsertedRes.buildingId,
+        roomId: upsertedRes.roomId,
+        roomCode: upsertedRes.roomCode,
+        type: 'contract_residence',
+        occurredAt: todayStr,
+        createdAt: new Date().toISOString(),
+        tenantName: upsertedRes.tenantName,
+        content: `Đã hoàn tất thủ tục tạm trú & hồ sơ CCCD cho ${upsertedRes.tenantName} (hạn tạm trú đến ${nextExpiry}).`,
+        handler: activeAccount.fullName,
+      });
+
+      setData((prev) => {
+        const resExists = prev.residences.some((r) => r.id === upsertedRes.id);
+        return {
+          ...prev,
+          residences: resExists
+            ? prev.residences.map((r) => (r.id === upsertedRes.id ? upsertedRes : r))
+            : [upsertedRes, ...prev.residences],
+          rooms: updatedRoom
+            ? prev.rooms.map((rm) => (rm.id === updatedRoom.id ? updatedRoom : rm))
+            : prev.rooms,
+          roomHistories: [historyEntry, ...prev.roomHistories],
+        };
+      });
+
+      beginWrite();
+      try {
+        const batch = writeBatch(db);
+        batch.set(
+          doc(db, FIRESTORE_COLLECTIONS.residents, upsertedRes.id),
+          {
+            ...upsertedRes,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        if (updatedRoom) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.rooms, updatedRoom.id),
+            {
+              ...updatedRoom,
+              _updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+        batch.set(
+          doc(db, FIRESTORE_COLLECTIONS.room_histories, historyEntry.id),
+          {
+            ...historyEntry,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        await batch.commit();
+        endWrite();
+        showToast(
+          `Đã hoàn tất hồ sơ tạm trú phòng ${upsertedRes.roomCode} & đồng bộ Cloud`
+        );
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [data.rooms, data.residences, activeAccount.fullName, beginWrite, endWrite, showToast]
+  );
+
+  const renewRoomContract = useCallback(
+    async (params: {
+      roomId: string;
+      contractEnd: string;
+      contractStart?: string;
+    }) => {
+      const targetRoom = data.rooms.find((rm) => rm.id === params.roomId);
+      if (!targetRoom) return;
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const nextEnd = clampStr(params.contractEnd.trim(), LIMITS.DATE_MAX);
+      const nextStart = clampStr(
+        (params.contractStart ?? targetRoom.contractStart ?? todayStr).trim() ||
+          todayStr,
+        LIMITS.DATE_MAX
+      );
+
+      const updatedRoom: Room = stripUndefined({
+        ...targetRoom,
+        status: 'occupied',
+        contractStart: nextStart,
+        contractEnd: nextEnd,
+      });
+
+      const resolvedTenant =
+        targetRoom.tenantName ||
+        targetRoom.members?.[0]?.fullName ||
+        'Khách thuê';
+
+      const historyEntry: RoomHistoryRecord = stripUndefined({
+        id: createSafeId('hist'),
+        ownerId: updatedRoom.ownerId || DEFAULT_OWNER_ID,
+        buildingId: updatedRoom.buildingId,
+        roomId: updatedRoom.id,
+        roomCode: updatedRoom.code,
+        type: 'contract_residence',
+        occurredAt: todayStr,
+        createdAt: new Date().toISOString(),
+        tenantName: resolvedTenant,
+        contractStart: nextStart,
+        contractEnd: nextEnd,
+        content: `Đã gia hạn / cập nhật hợp đồng phòng ${updatedRoom.code} (${resolvedTenant}) đến ngày ${nextEnd}.`,
+        handler: activeAccount.fullName,
+      });
+
+      setData((prev) => ({
+        ...prev,
+        rooms: prev.rooms.map((rm) => (rm.id === updatedRoom.id ? updatedRoom : rm)),
+        roomHistories: [historyEntry, ...prev.roomHistories],
+      }));
+
+      beginWrite();
+      try {
+        const batch = writeBatch(db);
+        batch.set(
+          doc(db, FIRESTORE_COLLECTIONS.rooms, updatedRoom.id),
+          {
+            ...updatedRoom,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        batch.set(
+          doc(db, FIRESTORE_COLLECTIONS.room_histories, historyEntry.id),
+          {
+            ...historyEntry,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        await batch.commit();
+        endWrite();
+        showToast(
+          `Đã gia hạn hợp đồng phòng ${updatedRoom.code} đến ${nextEnd}`
+        );
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [data.rooms, activeAccount.fullName, beginWrite, endWrite, showToast]
   );
 
   const deleteResidence = useCallback(
@@ -3020,6 +3276,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         addExpense,
         deleteExpense,
         saveResidence,
+        completeResidenceAlert,
+        renewRoomContract,
         deleteResidence,
         saveAsset,
         updateAssetCondition,

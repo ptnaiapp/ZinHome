@@ -170,7 +170,7 @@ export interface Room {
   paidAmount: number;
 }
 
-export type RoomHistoryType = 'invoice' | 'tenant' | 'maintenance';
+export type RoomHistoryType = 'invoice' | 'tenant' | 'maintenance' | 'contract_residence';
 
 export interface RoomHistoryRecord {
   id: string;
@@ -281,6 +281,8 @@ export interface ResidenceRecord {
   cccdBackRef: string;
   contractRef: string;
   note: string;
+  profileCompleted?: boolean;
+  completedAt?: string;
 }
 
 export interface AssetItem {

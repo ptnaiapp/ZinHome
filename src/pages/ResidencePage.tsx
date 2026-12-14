@@ -38,11 +38,13 @@ const STATUS_DOT: Record<ResidenceStatus, string> = {
 
 interface ResidencePageProps {
   initialResidenceId?: string | null;
+  initialRoomId?: string | null;
   onConsumeInitial?: () => void;
 }
 
 export function ResidencePage({
   initialResidenceId,
+  initialRoomId,
   onConsumeInitial,
 }: ResidencePageProps) {
   const {
@@ -174,13 +176,45 @@ export function ResidencePage({
   };
 
   useEffect(() => {
-    if (!initialResidenceId) return;
-    const match = residences.find((r) => r.id === initialResidenceId);
-    if (match) {
-      openEditModal(match);
+    if (!initialResidenceId && !initialRoomId) return;
+    if (initialResidenceId) {
+      const match = residences.find((r) => r.id === initialResidenceId);
+      if (match) {
+        openEditModal(match);
+      }
+      onConsumeInitial?.();
+      return;
     }
-    onConsumeInitial?.();
-  }, [initialResidenceId, residences, onConsumeInitial]);
+    if (initialRoomId) {
+      const matchByRoom = residences.find((r) => r.roomId === initialRoomId);
+      if (matchByRoom) {
+        openEditModal(matchByRoom);
+      } else {
+        const targetRoom = rooms.find((rm) => rm.id === initialRoomId);
+        if (targetRoom) {
+          setEditingRecord(null);
+          setFormBuildingId(targetRoom.buildingId);
+          setFormRoomId(targetRoom.id);
+          setFormTenantName(
+            targetRoom.tenantName || targetRoom.members?.[0]?.fullName || ''
+          );
+          setFormCccd('');
+          setFormPhone(
+            targetRoom.tenantPhone || targetRoom.members?.[0]?.phone || ''
+          );
+          setFormStatus('unregistered');
+          setFormRegDate('');
+          setFormExpDate(targetRoom.residenceExpiry || targetRoom.contractEnd || '');
+          setFormFrontRef('');
+          setFormBackRef('');
+          setFormContractRef('');
+          setFormNote('');
+          setModalOpen(true);
+        }
+      }
+      onConsumeInitial?.();
+    }
+  }, [initialResidenceId, initialRoomId, residences, rooms, onConsumeInitial]);
 
   const handleOpenDocDirect = async (title: string, refKey: string) => {
     if (!refKey) {

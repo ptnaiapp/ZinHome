@@ -11,7 +11,6 @@ import {
   MessageSquareText,
   Plus,
   Receipt,
-  RefreshCw,
   Trash2,
   TrendingUp,
   UserPlus,
@@ -26,10 +25,12 @@ import {
   ExpenseCategory,
   NavTab,
   ROOM_STATUS_META,
+  ResidenceRecord,
   Room,
   calculateRoomMonthlyTotal,
   createSafeId,
   formatVND,
+  getDaysUntil,
   getEffectiveBuildingDistrict,
   getEffectiveOccupants,
 } from '../types';
@@ -37,24 +38,43 @@ import { DistrictFilterBar } from '../components/DistrictFilterBar';
 
 interface OverviewPageProps {
   onNavigate: (tab: NavTab) => void;
-  onOpenResidence: (residenceId: string) => void;
+  onOpenResidence: (residenceId: string | null, roomId?: string) => void;
+  onOpenRoom?: (roomId: string) => void;
 }
 
 type DirectoryTab = 'vacant' | 'unpaid' | 'expiring' | 'all';
 
-function getDaysUntil(dateStr: string): number | null {
-  if (!dateStr) return null;
-  const parts = dateStr.split('-').map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) return null;
-  const [y, m, d] = parts;
-  const target = new Date(y, m - 1, d);
-  const now = new Date();
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.ceil((target.getTime() - today.getTime()) / 86400000);
+interface ContractAlertItem {
+  key: string;
+  room: Room;
+  buildingName: string;
+  tenantDisplay: string;
+  daysLeft: number | null;
+  isOverdue: boolean;
+  missingContractEnd: boolean;
+  detailText: string;
+}
+
+interface ResidenceAlertItem {
+  key: string;
+  room: Room | null;
+  residence: ResidenceRecord | null;
+  roomId: string;
+  roomCode: string;
+  buildingName: string;
+  tenantDisplay: string;
+  missingItems: string[];
+  isUrgent: boolean;
 }
 
 function addMonthsIso(baseStr: string, months: number): string {
-  const base = baseStr ? new Date(baseStr) : new Date();
+  let base: Date;
+  if (baseStr && /^\d{4}-\d{2}-\d{2}$/.test(baseStr)) {
+    const [y, m, d] = baseStr.split('-').map(Number);
+    base = new Date(y, m - 1, d);
+  } else {
+    base = new Date();
+  }
   const target = new Date(base.getFullYear(), base.getMonth() + months, base.getDate());
   const y = target.getFullYear();
   const m = String(target.getMonth() + 1).padStart(2, '0');
@@ -62,7 +82,11 @@ function addMonthsIso(baseStr: string, months: number): string {
   return `${y}-${m}-${d}`;
 }
 
-export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps) {
+export function OverviewPage({
+  onNavigate,
+  onOpenResidence,
+  onOpenRoom,
+}: OverviewPageProps) {
   const {
     buildings,
     rooms,
@@ -73,6 +97,8 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
     addExpense,
     deleteExpense,
     saveResidence,
+    completeResidenceAlert,
+    renewRoomContract,
     showToast,
     activePermissions,
   } = useStore();
@@ -82,6 +108,10 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
   const canUpdatePayment = activePermissions.rooms.updatePayment;
   const canManageContracts = activePermissions.rooms.create || activePermissions.rooms.edit;
   const canEditRoom = activePermissions.rooms.edit;
+  const canManageResidence =
+    activePermissions.residence.create ||
+    activePermissions.residence.edit ||
+    activePermissions.rooms.edit;
   const canViewRooms = activePermissions.rooms.view;
   const canViewResidence = activePermissions.residence.view;
 
@@ -128,7 +158,10 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
 
   // Quick Contract Renewal confirmation/action modal
   const [renewRoom, setRenewRoom] = useState<Room | null>(null);
+  const [renewStartDate, setRenewStartDate] = useState('');
   const [renewDate, setRenewDate] = useState('');
+  const [renewSubmitting, setRenewSubmitting] = useState(false);
+  const [completingKey, setCompletingKey] = useState<string | null>(null);
   const [confirmVacantRoom, setConfirmVacantRoom] = useState<Room | null>(null);
 
   const buildingMap = useMemo(() => {
@@ -189,30 +222,175 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
     };
   }, [rooms, expenses, buildingMap]);
 
-  // Tier 3 Right Column: Expiring Contracts (<= 30 days or status === 'expiring') & Pending Residence/CCCD
+  // Tier 3 Right Column: Comprehensive Real-Data Scan for Contracts & Residence/CCCD
   const operationalAlerts = useMemo(() => {
-    const expiringContracts = rooms
+    const roomById = new Map<string, Room>();
+    rooms.forEach((r) => roomById.set(r.id, r));
+
+    const formatTenantDisplay = (room: Room | null, fallbackName?: string) => {
+      const members = room?.members || [];
+      const primary =
+        fallbackName?.trim() ||
+        room?.tenantName?.trim() ||
+        members.find((m) => m.isRepresentative)?.fullName ||
+        members[0]?.fullName ||
+        'Khách thuê';
+      const extraCount = members.length > 1 ? ` (+${members.length - 1} thành viên)` : '';
+      return `${primary}${extraCount}`;
+    };
+
+    const contractAlerts: ContractAlertItem[] = rooms
       .filter((r) => {
         if (r.status === 'vacant' || r.status === 'maintenance') return false;
         if (r.status === 'expiring') return true;
+        if (!r.contractEnd?.trim()) return true;
         const days = getDaysUntil(r.contractEnd);
         return days !== null && days <= 30;
       })
-      .map((r) => ({
+      .map((r) => {
+        const bld = buildingMap.get(r.buildingId);
+        const buildingName = bld?.name.replace('Zin Home — ', '') || 'Zin Home';
+        const daysLeft = getDaysUntil(r.contractEnd);
+        const missingContractEnd = !r.contractEnd?.trim();
+        const isOverdue = daysLeft !== null && daysLeft < 0;
+
+        let detailText = 'Sắp hết hạn hợp đồng';
+        if (missingContractEnd) {
+          detailText = 'Chưa cập nhật ngày hết hạn hợp đồng';
+        } else if (daysLeft !== null && daysLeft < 0) {
+          detailText = `Quá hạn ${Math.abs(daysLeft)} ngày (${r.contractEnd})`;
+        } else if (daysLeft === 0) {
+          detailText = `Hết hạn hôm nay (${r.contractEnd})`;
+        } else if (daysLeft !== null) {
+          detailText = `Còn ${daysLeft} ngày (${r.contractEnd})`;
+        }
+
+        return {
+          key: `contract_${r.id}`,
+          room: r,
+          buildingName,
+          tenantDisplay: formatTenantDisplay(r),
+          daysLeft,
+          isOverdue,
+          missingContractEnd,
+          detailText,
+        };
+      })
+      .sort((a, b) => {
+        if (a.isOverdue !== b.isOverdue) return a.isOverdue ? -1 : 1;
+        if (a.daysLeft !== null && b.daysLeft !== null) return a.daysLeft - b.daysLeft;
+        if (a.daysLeft !== null) return -1;
+        if (b.daysLeft !== null) return 1;
+        return a.room.code.localeCompare(b.room.code, 'vi', { numeric: true });
+      });
+
+    const residenceAlerts: ResidenceAlertItem[] = [];
+    const coveredRoomIds = new Set<string>();
+
+    residences.forEach((res) => {
+      const linkedRoom = roomById.get(res.roomId) || null;
+      if (linkedRoom && (linkedRoom.status === 'vacant' || linkedRoom.status === 'maintenance')) {
+        return;
+      }
+      if (res.roomId) {
+        coveredRoomIds.add(res.roomId);
+      }
+
+      const bld = buildingMap.get(res.buildingId);
+      const buildingName = bld?.name.replace('Zin Home — ', '') || 'Zin Home';
+      const expiryDays = getDaysUntil(res.expiryDate);
+      const missingItems: string[] = [];
+
+      if (res.status === 'unregistered') {
+        missingItems.push('Chưa đăng ký tạm trú');
+      }
+
+      if (res.status === 'expiring' || (expiryDays !== null && expiryDays <= 15)) {
+        if (expiryDays !== null && expiryDays < 0) {
+          missingItems.push(`Tạm trú quá hạn ${Math.abs(expiryDays)} ngày (${res.expiryDate})`);
+        } else if (expiryDays === 0) {
+          missingItems.push(`Tạm trú hết hạn hôm nay (${res.expiryDate})`);
+        } else if (expiryDays !== null) {
+          missingItems.push(`Tạm trú còn ${expiryDays} ngày (${res.expiryDate})`);
+        } else {
+          missingItems.push('Tạm trú sắp hết hạn');
+        }
+      }
+
+      if (!res.profileCompleted) {
+        if (!res.cccdNumber?.trim()) {
+          missingItems.push('Thiếu số CCCD');
+        }
+        if (!res.cccdFrontRef && !res.cccdBackRef) {
+          missingItems.push('Thiếu ảnh CCCD 2 mặt');
+        } else if (!res.cccdFrontRef) {
+          missingItems.push('Thiếu ảnh CCCD mặt trước');
+        } else if (!res.cccdBackRef) {
+          missingItems.push('Thiếu ảnh CCCD mặt sau');
+        }
+      }
+
+      if (linkedRoom && !linkedRoom.contractStart?.trim()) {
+        missingItems.push('Chưa cập nhật ngày nhận phòng');
+      }
+
+      if (missingItems.length > 0) {
+        residenceAlerts.push({
+          key: `res_${res.id}`,
+          room: linkedRoom,
+          residence: res,
+          roomId: res.roomId,
+          roomCode: linkedRoom?.code || res.roomCode,
+          buildingName,
+          tenantDisplay: formatTenantDisplay(linkedRoom, res.tenantName),
+          missingItems,
+          isUrgent:
+            res.status === 'unregistered' ||
+            (expiryDays !== null && expiryDays <= 7),
+        });
+      }
+    });
+
+    // Scan active rooms that do not yet have any ResidenceRecord
+    rooms.forEach((r) => {
+      if (r.status === 'vacant' || r.status === 'maintenance') return;
+      if (coveredRoomIds.has(r.id)) return;
+
+      const bld = buildingMap.get(r.buildingId);
+      const buildingName = bld?.name.replace('Zin Home — ', '') || 'Zin Home';
+      const missingItems: string[] = ['Chưa đăng ký tạm trú', 'Thiếu thông tin CCCD'];
+      if (!r.contractStart?.trim()) {
+        missingItems.push('Chưa cập nhật ngày nhận phòng');
+      }
+      const resDays = getDaysUntil(r.residenceExpiry);
+      if (resDays !== null && resDays <= 15) {
+        missingItems.push(
+          resDays < 0
+            ? `Tạm trú quá hạn ${Math.abs(resDays)} ngày`
+            : `Tạm trú còn ${resDays} ngày`
+        );
+      }
+
+      residenceAlerts.push({
+        key: `room_res_${r.id}`,
         room: r,
-        daysLeft: getDaysUntil(r.contractEnd),
-      }));
+        residence: null,
+        roomId: r.id,
+        roomCode: r.code,
+        buildingName,
+        tenantDisplay: formatTenantDisplay(r),
+        missingItems,
+        isUrgent: true,
+      });
+    });
 
-    const residenceIssues = residences.filter(
-      (res) =>
-        res.status === 'unregistered' ||
-        res.status === 'expiring' ||
-        !res.cccdFrontRef ||
-        !res.cccdBackRef
-    );
+    residenceAlerts.sort((a, b) => {
+      if (a.isUrgent !== b.isUrgent) return a.isUrgent ? -1 : 1;
+      return a.roomCode.localeCompare(b.roomCode, 'vi', { numeric: true });
+    });
 
-    return { expiringContracts, residenceIssues };
-  }, [rooms, residences]);
+    return { contractAlerts, residenceAlerts };
+  }, [rooms, residences, buildingMap]);
 
   // Overdue days calculation relative to 5th of current month
   const overdueDays = useMemo(() => {
@@ -480,6 +658,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
     const targetRoom = rooms.find((r) => r.id === cRoomId);
     if (!targetRoom || !cTenantName.trim()) return;
 
+    const todayIso = new Date().toISOString().slice(0, 10);
     await saveRoom(
       {
         ...targetRoom,
@@ -487,6 +666,7 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
         tenantName: cTenantName.trim(),
         tenantPhone: cTenantPhone.trim(),
         rentPrice: Math.max(0, Number(cRentPrice) || targetRoom.rentPrice),
+        contractStart: targetRoom.contractStart?.trim() || todayIso,
         contractEnd: cContractEnd,
         residenceExpiry: cResidenceExpiry,
       },
@@ -566,19 +746,44 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
     setExpAmount('');
   };
 
+  const handleCompleteResidenceItem = async (item: ResidenceAlertItem) => {
+    if (completingKey) return;
+    setCompletingKey(item.key);
+    try {
+      await completeResidenceAlert({
+        roomId: item.roomId,
+        residenceId: item.residence?.id,
+      });
+    } finally {
+      setCompletingKey((prev) => (prev === item.key ? null : prev));
+    }
+  };
+
+  const handleOpenRenewContract = (room: Room) => {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    setRenewRoom(room);
+    setRenewStartDate(room.contractStart?.trim() || todayIso);
+    setRenewDate(
+      room.contractEnd?.trim()
+        ? addMonthsIso(room.contractEnd, 6)
+        : addMonthsIso(todayIso, 12)
+    );
+  };
+
   const handleConfirmRenewContract = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!renewRoom || !renewDate) return;
-    await saveRoom(
-      {
-        ...renewRoom,
-        status: 'occupied',
+    if (!renewRoom || !renewDate || renewSubmitting) return;
+    setRenewSubmitting(true);
+    try {
+      await renewRoomContract({
+        roomId: renewRoom.id,
+        contractStart: renewStartDate.trim() || undefined,
         contractEnd: renewDate,
-      },
-      false
-    );
-    showToast(`Đã gia hạn hợp đồng phòng ${renewRoom.code}`);
-    setRenewRoom(null);
+      });
+      setRenewRoom(null);
+    } finally {
+      setRenewSubmitting(false);
+    }
   };
 
   const handleMarkRoomVacant = async () => {
@@ -915,19 +1120,19 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 <div className="min-w-0">
                   <h3 className="text-sm font-bold text-[#0F292E] truncate">
                     Cảnh báo hợp đồng & tạm trú (
-                    {operationalAlerts.expiringContracts.length +
-                      operationalAlerts.residenceIssues.length}
+                    {operationalAlerts.contractAlerts.length +
+                      operationalAlerts.residenceAlerts.length}
                     )
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Hợp đồng sắp hết hạn trong 30 ngày và hồ sơ thiếu CCCD / tạm trú
+                    Hợp đồng sắp hết hạn / thiếu ngày và hồ sơ thiếu tạm trú, CCCD
                   </p>
                 </div>
               </div>
             </div>
 
-            {operationalAlerts.expiringContracts.length === 0 &&
-            operationalAlerts.residenceIssues.length === 0 ? (
+            {operationalAlerts.contractAlerts.length === 0 &&
+            operationalAlerts.residenceAlerts.length === 0 ? (
               <div className="py-8 text-center space-y-2">
                 <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center mx-auto">
                   <FileCheck2 className="w-5 h-5" />
@@ -940,101 +1145,164 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 </p>
               </div>
             ) : (
-              <div className="divide-y divide-slate-100 max-h-[340px] overflow-y-auto pr-1">
-                {/* Expiring Contracts */}
-                {operationalAlerts.expiringContracts.map(({ room, daysLeft }) => {
-                  const bld = buildingMap.get(room.buildingId);
-                  return (
-                    <div
-                      key={`exp_${room.id}`}
-                      className="py-3 first:pt-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-semibold text-[#0F292E] truncate">
-                          HĐ sắp hết hạn · {room.code}{' '}
-                          <span className="font-normal text-slate-500">
-                            ({bld?.name.replace('Zin Home — ', '') || 'Zin Home'})
-                          </span>
-                        </p>
-                        <p className="text-xs text-amber-700 font-medium tabular-nums">
-                          {room.tenantName || 'Khách thuê'} ·{' '}
-                          {daysLeft !== null
-                            ? daysLeft < 0
-                              ? `Quá hạn ${Math.abs(daysLeft)} ngày`
-                              : `Còn ${daysLeft} ngày (${room.contractEnd})`
-                            : 'Sắp hết hạn hợp đồng'}
-                        </p>
-                      </div>
-
-                      {canEditRoom && (
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRenewRoom(room);
-                              setRenewDate(addMonthsIso(room.contractEnd, 6));
-                            }}
-                            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#E6F7F8] hover:bg-teal-100 border border-[#B2E5E8] text-[#0B8A93] text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            <span>Gia hạn</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmVacantRoom(room)}
-                            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
-                          >
-                            Báo trống
-                          </button>
-                        </div>
-                      )}
+              <div className="space-y-4 max-h-[420px] overflow-y-auto pr-1">
+                {/* Nhóm 1: Hợp đồng sắp hết hạn / cần cập nhật */}
+                {operationalAlerts.contractAlerts.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-amber-800">
+                        <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
+                        Hợp đồng sắp hết hạn / cần gia hạn (
+                        {operationalAlerts.contractAlerts.length})
+                      </span>
                     </div>
-                  );
-                })}
 
-                {/* Unregistered / Missing CCCD / Expiring Residence */}
-                {operationalAlerts.residenceIssues.map((res) => {
-                  const bld = buildingMap.get(res.buildingId);
-                  const missingCccd = !res.cccdFrontRef || !res.cccdBackRef;
-                  let issueText = 'Chưa đăng ký tạm trú';
-                  if (res.status === 'expiring') {
-                    issueText = `Tạm trú sắp hết hạn (${res.expiryDate})`;
-                  } else if (res.status === 'unregistered' && missingCccd) {
-                    issueText = 'Chưa đăng ký tạm trú & thiếu ảnh CCCD';
-                  } else if (missingCccd) {
-                    issueText = 'Thiếu ảnh CCCD (mặt trước/sau)';
-                  }
-
-                  return (
-                    <div
-                      key={`res_${res.id}`}
-                      className="py-3 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                    >
-                      <div className="min-w-0 space-y-0.5">
-                        <p className="text-sm font-semibold text-[#0F292E] truncate">
-                          Hồ sơ tạm trú · {res.roomCode}{' '}
-                          <span className="font-normal text-slate-500">
-                            ({bld?.name.replace('Zin Home — ', '') || 'Zin Home'})
-                          </span>
-                        </p>
-                        <p className="text-xs text-rose-700 font-medium truncate">
-                          {res.tenantName} · {issueText}
-                        </p>
-                      </div>
-
-                      {canViewResidence && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenResidence(res.id)}
-                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap self-start sm:self-auto shrink-0"
+                    <div className="divide-y divide-slate-100 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/50">
+                      {operationalAlerts.contractAlerts.map((item) => (
+                        <div
+                          key={item.key}
+                          className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
                         >
-                          <FileCheck2 className="w-3.5 h-3.5 text-[#0FA9B3]" />
-                          <span>Mở hồ sơ</span>
-                        </button>
-                      )}
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-sm font-bold text-[#0F292E]">
+                                {item.room.code}
+                              </span>
+                              <span className="text-xs text-slate-500 truncate">
+                                ({item.buildingName})
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                                  item.isOverdue
+                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                }`}
+                              >
+                                {item.isOverdue
+                                  ? 'Quá hạn HĐ'
+                                  : item.missingContractEnd
+                                    ? 'Thiếu hạn HĐ'
+                                    : 'HĐ sắp hết hạn'}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-700 truncate">
+                              <span className="font-semibold text-[#0F292E]">
+                                {item.tenantDisplay}
+                              </span>{' '}
+                              ·{' '}
+                              <span
+                                className={`font-medium tabular-nums ${
+                                  item.isOverdue ? 'text-rose-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {item.detailText}
+                              </span>
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {canEditRoom && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenRenewContract(item.room)}
+                                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>Hoàn thành</span>
+                              </button>
+                            )}
+                            {canViewRooms && onOpenRoom && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenRoom(item.room.id)}
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                              >
+                                Xem phòng
+                              </button>
+                            )}
+                            {canEditRoom && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmVacantRoom(item.room)}
+                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold transition-colors whitespace-nowrap"
+                              >
+                                Báo trống
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  );
-                })}
+                  </div>
+                )}
+
+                {/* Nhóm 2: Thiếu hồ sơ tạm trú / CCCD */}
+                {operationalAlerts.residenceAlerts.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-rose-700">
+                        <span className="w-2 h-2 rounded-full bg-rose-600" />
+                        Thiếu hồ sơ tạm trú / CCCD (
+                        {operationalAlerts.residenceAlerts.length})
+                      </span>
+                    </div>
+
+                    <div className="divide-y divide-slate-100 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/50">
+                      {operationalAlerts.residenceAlerts.map((item) => {
+                        const isSaving = completingKey === item.key;
+                        return (
+                          <div
+                            key={item.key}
+                            className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-sm font-bold text-[#0F292E]">
+                                  {item.roomCode}
+                                </span>
+                                <span className="text-xs text-slate-500 truncate">
+                                  ({item.buildingName})
+                                </span>
+                                <span className="text-xs font-semibold text-[#0F292E] truncate">
+                                  · {item.tenantDisplay}
+                                </span>
+                              </div>
+                              <p className="text-xs text-rose-700 font-medium leading-snug">
+                                {item.missingItems.join(' · ')}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              {canManageResidence && (
+                                <button
+                                  type="button"
+                                  disabled={Boolean(completingKey)}
+                                  onClick={() => handleCompleteResidenceItem(item)}
+                                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>{isSaving ? 'Đang lưu...' : 'Hoàn thành'}</span>
+                                </button>
+                              )}
+                              {canViewResidence && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenResidence(item.residence?.id || null, item.roomId)
+                                  }
+                                  className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                >
+                                  <FileCheck2 className="w-3.5 h-3.5 text-[#0FA9B3]" />
+                                  <span>Mở hồ sơ</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1719,18 +1987,27 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
       {renewRoom && (
         <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <CalendarClock className="w-5 h-5 text-[#0FA9B3]" />
-                <h2 className="text-base font-bold text-[#0F292E]">
-                  Gia hạn hợp đồng — {renewRoom.code}
-                </h2>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
+                  <CalendarClock className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-[#0F292E] truncate">
+                    Gia hạn hợp đồng — {renewRoom.code}
+                  </h2>
+                  <p className="text-xs text-slate-500 truncate">
+                    {buildingMap.get(renewRoom.buildingId)?.name.replace('Zin Home — ', '') ||
+                      'Zin Home'}{' '}
+                    · {renewRoom.tenantName || 'Khách thuê'}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setRenewRoom(null)}
                 aria-label="Đóng hộp thoại gia hạn"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1739,7 +2016,19 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
             <form onSubmit={handleConfirmRenewContract} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Ngày hết hạn hợp đồng mới
+                  Ngày bắt đầu hợp đồng / nhận phòng
+                </label>
+                <input
+                  type="date"
+                  value={renewStartDate}
+                  onChange={(e) => setRenewStartDate(e.target.value)}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Ngày hết hạn hợp đồng mới *
                 </label>
                 <input
                   type="date"
@@ -1751,22 +2040,36 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 <div className="flex items-center gap-2 mt-2">
                   <button
                     type="button"
-                    onClick={() => setRenewDate(addMonthsIso(renewRoom.contractEnd, 6))}
-                    className="min-h-[36px] px-3 py-1 rounded-lg border border-[#D9EFF1] text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    onClick={() =>
+                      setRenewDate(
+                        addMonthsIso(
+                          renewRoom.contractEnd || renewStartDate,
+                          6
+                        )
+                      )
+                    }
+                    className="min-h-[36px] px-3 py-1 rounded-lg border border-[#D9EFF1] text-xs font-semibold text-slate-700 hover:bg-[#F4FAFB]"
                   >
                     +6 tháng
                   </button>
                   <button
                     type="button"
-                    onClick={() => setRenewDate(addMonthsIso(renewRoom.contractEnd, 12))}
-                    className="min-h-[36px] px-3 py-1 rounded-lg border border-[#D9EFF1] text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    onClick={() =>
+                      setRenewDate(
+                        addMonthsIso(
+                          renewRoom.contractEnd || renewStartDate,
+                          12
+                        )
+                      )
+                    }
+                    className="min-h-[36px] px-3 py-1 rounded-lg border border-[#D9EFF1] text-xs font-semibold text-slate-700 hover:bg-[#F4FAFB]"
                   >
                     +12 tháng
                   </button>
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2">
+              <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setRenewRoom(null)}
@@ -1776,9 +2079,11 @@ export function OverviewPage({ onNavigate, onOpenResidence }: OverviewPageProps)
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
+                  disabled={renewSubmitting}
+                  className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-1.5"
                 >
-                  Xác nhận gia hạn
+                  <Check className="w-4 h-4" />
+                  <span>{renewSubmitting ? 'Đang lưu...' : 'Xác nhận hoàn thành'}</span>
                 </button>
               </div>
             </form>

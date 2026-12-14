@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Copy,
   Edit3,
+  FileCheck2,
   History,
   LogOut,
   Phone,
@@ -1762,6 +1763,7 @@ export function RoomActionModal({
                       { id: 'all', label: 'Tất cả' },
                       { id: 'invoice', label: 'Hóa đơn' },
                       { id: 'tenant', label: 'Khách thuê' },
+                      { id: 'contract_residence', label: 'HĐ & Tạm trú' },
                       { id: 'maintenance', label: 'Bảo trì' },
                     ] as const
                   ).map((item) => {
@@ -1988,6 +1990,54 @@ export function RoomActionModal({
                               <p className="text-slate-700">Bàn giao: {entry.handoverNote}</p>
                             )}
                           </div>
+                        </div>
+                      );
+                    }
+
+                    if (entry.type === 'contract_residence') {
+                      return (
+                        <div
+                          key={entry.id}
+                          className="p-3.5 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/35 space-y-2"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className="w-7 h-7 rounded-lg bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] flex items-center justify-center shrink-0">
+                                <FileCheck2 className="w-3.5 h-3.5" />
+                              </span>
+                              <div className="min-w-0">
+                                <p className="text-xs sm:text-sm font-bold text-[#0F292E]">
+                                  Hợp đồng & Tạm trú
+                                </p>
+                                <p className="text-[11px] text-slate-500 tabular-nums">
+                                  Ngày: {entry.occurredAt}
+                                  {entry.handler ? ` · Xử lý: ${entry.handler}` : ''}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="px-2.5 py-0.5 rounded-full bg-white border border-[#B2E5E8] text-[#0B8A93] text-[11px] font-bold">
+                                Đã hoàn thành
+                              </span>
+                              {canEditRoom && (
+                                <button
+                                  type="button"
+                                  onClick={() => deleteRoomHistory(entry.id)}
+                                  title="Xóa ghi nhận lịch sử"
+                                  aria-label="Xóa ghi nhận lịch sử"
+                                  className="min-h-[30px] min-w-[30px] rounded-lg border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-400 flex items-center justify-center transition-colors bg-white"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {entry.content && (
+                            <p className="text-xs text-[#0F292E] bg-white rounded-lg border border-[#D9EFF1] px-3 py-2">
+                              {entry.content}
+                            </p>
+                          )}
                         </div>
                       );
                     }
