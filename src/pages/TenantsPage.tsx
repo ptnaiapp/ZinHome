@@ -21,6 +21,11 @@ import {
 } from '../types';
 import { RoomModalTab } from '../components/RoomActionModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import {
+  TenantsVehicleFilter,
+  loadPersistedNavState,
+  updatePersistedNavState,
+} from '../lib/navStatePersistence';
 
 interface TenantsPageProps {
   initialVehicleOnly?: boolean;
@@ -59,10 +64,24 @@ export function TenantsPage({
   const { buildings, rooms, residences, showToast } = useStore();
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedDistrict, setSelectedDistrict] = useState('all');
-  const [selectedBuildingId, setSelectedBuildingId] = useState('all');
-  const [vehicleFilter, setVehicleFilter] = useState<'all' | 'with_vehicle'>('all');
+  const [selectedDistrict, setSelectedDistrict] = useState(
+    () => loadPersistedNavState().tenDistrict || 'all'
+  );
+  const [selectedBuildingId, setSelectedBuildingId] = useState(
+    () => loadPersistedNavState().tenBuilding || 'all'
+  );
+  const [vehicleFilter, setVehicleFilter] = useState<TenantsVehicleFilter>(
+    () => loadPersistedNavState().tenVeh || 'all'
+  );
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
+
+  useEffect(() => {
+    updatePersistedNavState({
+      tenDistrict: selectedDistrict,
+      tenBuilding: selectedBuildingId,
+      tenVeh: vehicleFilter,
+    });
+  }, [selectedDistrict, selectedBuildingId, vehicleFilter]);
 
   useEffect(() => {
     if (initialVehicleOnly) {

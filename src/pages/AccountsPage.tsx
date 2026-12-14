@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Check,
@@ -33,6 +33,10 @@ import {
   getDefaultPermissionsForRole,
   normalizeAccountPermissions,
 } from '../types';
+import {
+  loadPersistedNavState,
+  updatePersistedNavState,
+} from '../lib/navStatePersistence';
 
 const ROLE_OPTIONS: AccountRole[] = ['admin', 'manager', 'accountant', 'staff', 'viewer'];
 
@@ -48,9 +52,20 @@ export function AccountsPage() {
   } = useStore();
 
   const [searchText, setSearchText] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | AccountRole>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | AccountRole>(
+    () => (loadPersistedNavState().accRole as 'all' | AccountRole) || 'all'
+  );
+  const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>(
+    () => (loadPersistedNavState().accStatus as 'all' | AccountStatus) || 'all'
+  );
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  useEffect(() => {
+    updatePersistedNavState({
+      accRole: roleFilter,
+      accStatus: statusFilter,
+    });
+  }, [roleFilter, statusFilter]);
 
   const [editingAccount, setEditingAccount] = useState<StaffAccount | null>(null);
   const [isNewAccount, setIsNewAccount] = useState(false);

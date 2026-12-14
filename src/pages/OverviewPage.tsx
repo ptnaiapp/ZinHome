@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -48,6 +48,10 @@ import {
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { VietnamFlagIcon, ZinHomeBrandMark } from '../components/ZinHomeBrandMark';
+import {
+  loadPersistedNavState,
+  updatePersistedNavState,
+} from '../lib/navStatePersistence';
 
 interface OverviewPageProps {
   onNavigate: (tab: NavTab) => void;
@@ -152,9 +156,23 @@ export function OverviewPage({
   const financeSectionRef = useRef<HTMLElement | null>(null);
 
   // Global Overview Scope & Tier 4 Directory states
-  const [directoryTab, setDirectoryTab] = useState<DirectoryTab>('vacant');
-  const [selectedDistrictFilter, setSelectedDistrictFilter] = useState<string>('all');
-  const [selectedBuildingFilter, setSelectedBuildingFilter] = useState<string>('all');
+  const [directoryTab, setDirectoryTab] = useState<DirectoryTab>(
+    () => loadPersistedNavState().ovDir || 'vacant'
+  );
+  const [selectedDistrictFilter, setSelectedDistrictFilter] = useState<string>(
+    () => loadPersistedNavState().ovDistrict || 'all'
+  );
+  const [selectedBuildingFilter, setSelectedBuildingFilter] = useState<string>(
+    () => loadPersistedNavState().ovBuilding || 'all'
+  );
+
+  useEffect(() => {
+    updatePersistedNavState({
+      ovDistrict: selectedDistrictFilter,
+      ovBuilding: selectedBuildingFilter,
+      ovDir: directoryTab,
+    });
+  }, [selectedDistrictFilter, selectedBuildingFilter, directoryTab]);
   const [copiedRoomId, setCopiedRoomId] = useState<string | null>(null);
   const [copiedReminderId, setCopiedReminderId] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});

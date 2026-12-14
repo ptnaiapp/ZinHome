@@ -1,0 +1,422 @@
+import { NavTab } from '../types';
+
+export const NAV_STATE_STORAGE_KEY = 'zinhome_nav_state_v1';
+const LEGACY_ROOM_VIEW_KEY = 'zinhome_room_view_v2';
+
+export type OverviewDirTab = 'vacant' | 'unpaid' | 'expiring' | 'all';
+export type RoomsViewType = 'cards' | 'rows';
+export type TenantsVehicleFilter = 'all' | 'with_vehicle';
+
+export interface PersistedNavState {
+  tab: NavTab;
+  // Overview
+  ovDistrict: string;
+  ovBuilding: string;
+  ovDir: OverviewDirTab;
+  // Buildings
+  bldDistrict: string;
+  // Rooms
+  roomsDistrict: string;
+  roomsBuilding: string;
+  roomsView: RoomsViewType;
+  roomsStatus: string;
+  roomsMonth: string;
+  // Room History
+  histDistrict: string;
+  histBuilding: string;
+  histRoom: string;
+  histYear: string;
+  histMonth: string;
+  histType: string;
+  // Tenants
+  tenDistrict: string;
+  tenBuilding: string;
+  tenVeh: TenantsVehicleFilter;
+  // Residence
+  resDistrict: string;
+  resBuilding: string;
+  resStatus: string;
+  // Assets
+  astBuilding: string;
+  astScope: string;
+  astCond: string;
+  // Accounts
+  accRole: string;
+  accStatus: string;
+}
+
+const VALID_TABS: readonly NavTab[] = [
+  'overview',
+  'buildings',
+  'tenants',
+  'rooms',
+  'room_history',
+  'residence',
+  'assets',
+  'accounts',
+];
+
+const VALID_OV_DIRS: readonly OverviewDirTab[] = ['vacant', 'unpaid', 'expiring', 'all'];
+const VALID_ROOMS_VIEWS: readonly RoomsViewType[] = ['cards', 'rows'];
+const VALID_TEN_VEH: readonly TenantsVehicleFilter[] = ['all', 'with_vehicle'];
+
+export function getCurrentMonthIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function getDefaultPersistedNavState(): PersistedNavState {
+  let legacyView: RoomsViewType = 'cards';
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window.localStorage.getItem(LEGACY_ROOM_VIEW_KEY) === 'rows'
+    ) {
+      legacyView = 'rows';
+    }
+  } catch {
+    // Ignore storage error
+  }
+
+  return {
+    tab: 'overview',
+    ovDistrict: 'all',
+    ovBuilding: 'all',
+    ovDir: 'vacant',
+    bldDistrict: 'all',
+    roomsDistrict: 'all',
+    roomsBuilding: '',
+    roomsView: legacyView,
+    roomsStatus: 'all',
+    roomsMonth: getCurrentMonthIso(),
+    histDistrict: 'all',
+    histBuilding: 'all',
+    histRoom: 'all',
+    histYear: 'all',
+    histMonth: 'all',
+    histType: 'all',
+    tenDistrict: 'all',
+    tenBuilding: 'all',
+    tenVeh: 'all',
+    resDistrict: 'all',
+    resBuilding: 'all',
+    resStatus: 'all',
+    astBuilding: 'all',
+    astScope: 'all',
+    astCond: 'all',
+    accRole: 'all',
+    accStatus: 'all',
+  };
+}
+
+function isValidTab(val: string | null | undefined): val is NavTab {
+  return Boolean(val && (VALID_TABS as readonly string[]).includes(val));
+}
+
+function sanitizeMonth(val: string | null | undefined, fallback: string): string {
+  if (val && /^\d{4}-\d{2}$/.test(val)) return val;
+  return fallback;
+}
+
+function readStateFromStorage(): Partial<PersistedNavState> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(NAV_STATE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Partial<PersistedNavState> | null;
+    if (!parsed || typeof parsed !== 'object') return {};
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+function readStateFromUrl(): Partial<PersistedNavState> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const patch: Partial<PersistedNavState> = {};
+
+    const tab = params.get('tab');
+    if (isValidTab(tab)) patch.tab = tab;
+
+    // Overview
+    const ovd = params.get('ovd');
+    if (ovd !== null) patch.ovDistrict = ovd || 'all';
+    const ovb = params.get('ovb');
+    if (ovb !== null) patch.ovBuilding = ovb || 'all';
+    const ovtab = params.get('ovtab');
+    if (ovtab && (VALID_OV_DIRS as readonly string[]).includes(ovtab)) {
+      patch.ovDir = ovtab as OverviewDirTab;
+    }
+
+    // Buildings
+    const bd = params.get('bd');
+    if (bd !== null) patch.bldDistrict = bd || 'all';
+
+    // Rooms
+    const rd = params.get('rd');
+    if (rd !== null) patch.roomsDistrict = rd || 'all';
+    const rb = params.get('rb');
+    if (rb !== null) patch.roomsBuilding = rb;
+    const view = params.get('view');
+    if (view && (VALID_ROOMS_VIEWS as readonly string[]).includes(view)) {
+      patch.roomsView = view as RoomsViewType;
+    }
+    const rs = params.get('rs');
+    if (rs !== null) patch.roomsStatus = rs || 'all';
+    const rm = params.get('rm');
+    if (rm && /^\d{4}-\d{2}$/.test(rm)) patch.roomsMonth = rm;
+
+    // Room History
+    const hd = params.get('hd');
+    if (hd !== null) patch.histDistrict = hd || 'all';
+    const hb = params.get('hb');
+    if (hb !== null) patch.histBuilding = hb || 'all';
+    const hr = params.get('hr');
+    if (hr !== null) patch.histRoom = hr || 'all';
+    const hy = params.get('hy');
+    if (hy !== null) patch.histYear = hy || 'all';
+    const hm = params.get('hm');
+    if (hm !== null) patch.histMonth = hm || 'all';
+    const ht = params.get('ht');
+    if (ht !== null) patch.histType = ht || 'all';
+
+    // Tenants
+    const td = params.get('td');
+    if (td !== null) patch.tenDistrict = td || 'all';
+    const tb = params.get('tb');
+    if (tb !== null) patch.tenBuilding = tb || 'all';
+    const tv = params.get('tv');
+    if (tv && (VALID_TEN_VEH as readonly string[]).includes(tv)) {
+      patch.tenVeh = tv as TenantsVehicleFilter;
+    }
+
+    // Residence
+    const zd = params.get('zd');
+    if (zd !== null) patch.resDistrict = zd || 'all';
+    const zb = params.get('zb');
+    if (zb !== null) patch.resBuilding = zb || 'all';
+    const zs = params.get('zs');
+    if (zs !== null) patch.resStatus = zs || 'all';
+
+    // Assets
+    const ab = params.get('ab');
+    if (ab !== null) patch.astBuilding = ab || 'all';
+    const asc = params.get('as');
+    if (asc !== null) patch.astScope = asc || 'all';
+    const ac = params.get('ac');
+    if (ac !== null) patch.astCond = ac || 'all';
+
+    // Accounts
+    const ar = params.get('ar');
+    if (ar !== null) patch.accRole = ar || 'all';
+    const ast = params.get('ast');
+    if (ast !== null) patch.accStatus = ast || 'all';
+
+    return patch;
+  } catch {
+    return {};
+  }
+}
+
+let cachedNavState: PersistedNavState | null = null;
+
+export function loadPersistedNavState(): PersistedNavState {
+  if (cachedNavState) return cachedNavState;
+
+  const defaults = getDefaultPersistedNavState();
+  const stored = readStateFromStorage();
+  const fromUrl = readStateFromUrl();
+
+  const merged: PersistedNavState = {
+    tab: isValidTab(fromUrl.tab)
+      ? fromUrl.tab
+      : isValidTab(stored.tab)
+        ? stored.tab
+        : defaults.tab,
+
+    ovDistrict: fromUrl.ovDistrict ?? stored.ovDistrict ?? defaults.ovDistrict,
+    ovBuilding: fromUrl.ovBuilding ?? stored.ovBuilding ?? defaults.ovBuilding,
+    ovDir:
+      fromUrl.ovDir ??
+      (stored.ovDir && (VALID_OV_DIRS as readonly string[]).includes(stored.ovDir)
+        ? stored.ovDir
+        : defaults.ovDir),
+
+    bldDistrict: fromUrl.bldDistrict ?? stored.bldDistrict ?? defaults.bldDistrict,
+
+    roomsDistrict: fromUrl.roomsDistrict ?? stored.roomsDistrict ?? defaults.roomsDistrict,
+    roomsBuilding: fromUrl.roomsBuilding ?? stored.roomsBuilding ?? defaults.roomsBuilding,
+    roomsView:
+      fromUrl.roomsView ??
+      (stored.roomsView && (VALID_ROOMS_VIEWS as readonly string[]).includes(stored.roomsView)
+        ? stored.roomsView
+        : defaults.roomsView),
+    roomsStatus: fromUrl.roomsStatus ?? stored.roomsStatus ?? defaults.roomsStatus,
+    roomsMonth: sanitizeMonth(fromUrl.roomsMonth ?? stored.roomsMonth, defaults.roomsMonth),
+
+    histDistrict: fromUrl.histDistrict ?? stored.histDistrict ?? defaults.histDistrict,
+    histBuilding: fromUrl.histBuilding ?? stored.histBuilding ?? defaults.histBuilding,
+    histRoom: fromUrl.histRoom ?? stored.histRoom ?? defaults.histRoom,
+    histYear: fromUrl.histYear ?? stored.histYear ?? defaults.histYear,
+    histMonth: fromUrl.histMonth ?? stored.histMonth ?? defaults.histMonth,
+    histType: fromUrl.histType ?? stored.histType ?? defaults.histType,
+
+    tenDistrict: fromUrl.tenDistrict ?? stored.tenDistrict ?? defaults.tenDistrict,
+    tenBuilding: fromUrl.tenBuilding ?? stored.tenBuilding ?? defaults.tenBuilding,
+    tenVeh:
+      fromUrl.tenVeh ??
+      (stored.tenVeh && (VALID_TEN_VEH as readonly string[]).includes(stored.tenVeh)
+        ? stored.tenVeh
+        : defaults.tenVeh),
+
+    resDistrict: fromUrl.resDistrict ?? stored.resDistrict ?? defaults.resDistrict,
+    resBuilding: fromUrl.resBuilding ?? stored.resBuilding ?? defaults.resBuilding,
+    resStatus: fromUrl.resStatus ?? stored.resStatus ?? defaults.resStatus,
+
+    astBuilding: fromUrl.astBuilding ?? stored.astBuilding ?? defaults.astBuilding,
+    astScope: fromUrl.astScope ?? stored.astScope ?? defaults.astScope,
+    astCond: fromUrl.astCond ?? stored.astCond ?? defaults.astCond,
+
+    accRole: fromUrl.accRole ?? stored.accRole ?? defaults.accRole,
+    accStatus: fromUrl.accStatus ?? stored.accStatus ?? defaults.accStatus,
+  };
+
+  cachedNavState = merged;
+  return merged;
+}
+
+function buildUrlSearchForState(state: PersistedNavState): string {
+  const params = new URLSearchParams();
+  params.set('tab', state.tab);
+
+  const defaultMonth = getCurrentMonthIso();
+
+  switch (state.tab) {
+    case 'overview':
+      if (state.ovDistrict && state.ovDistrict !== 'all') params.set('ovd', state.ovDistrict);
+      if (state.ovBuilding && state.ovBuilding !== 'all') params.set('ovb', state.ovBuilding);
+      if (state.ovDir && state.ovDir !== 'vacant') params.set('ovtab', state.ovDir);
+      break;
+    case 'buildings':
+      if (state.bldDistrict && state.bldDistrict !== 'all') params.set('bd', state.bldDistrict);
+      break;
+    case 'rooms':
+      params.set('view', state.roomsView);
+      if (state.roomsDistrict && state.roomsDistrict !== 'all') params.set('rd', state.roomsDistrict);
+      if (state.roomsBuilding) params.set('rb', state.roomsBuilding);
+      if (state.roomsStatus && state.roomsStatus !== 'all') params.set('rs', state.roomsStatus);
+      if (state.roomsMonth && state.roomsMonth !== defaultMonth) params.set('rm', state.roomsMonth);
+      break;
+    case 'room_history':
+      if (state.histDistrict && state.histDistrict !== 'all') params.set('hd', state.histDistrict);
+      if (state.histBuilding && state.histBuilding !== 'all') params.set('hb', state.histBuilding);
+      if (state.histRoom && state.histRoom !== 'all') params.set('hr', state.histRoom);
+      if (state.histYear && state.histYear !== 'all') params.set('hy', state.histYear);
+      if (state.histMonth && state.histMonth !== 'all') params.set('hm', state.histMonth);
+      if (state.histType && state.histType !== 'all') params.set('ht', state.histType);
+      break;
+    case 'tenants':
+      if (state.tenDistrict && state.tenDistrict !== 'all') params.set('td', state.tenDistrict);
+      if (state.tenBuilding && state.tenBuilding !== 'all') params.set('tb', state.tenBuilding);
+      if (state.tenVeh && state.tenVeh !== 'all') params.set('tv', state.tenVeh);
+      break;
+    case 'residence':
+      if (state.resDistrict && state.resDistrict !== 'all') params.set('zd', state.resDistrict);
+      if (state.resBuilding && state.resBuilding !== 'all') params.set('zb', state.resBuilding);
+      if (state.resStatus && state.resStatus !== 'all') params.set('zs', state.resStatus);
+      break;
+    case 'assets':
+      if (state.astBuilding && state.astBuilding !== 'all') params.set('ab', state.astBuilding);
+      if (state.astScope && state.astScope !== 'all') params.set('as', state.astScope);
+      if (state.astCond && state.astCond !== 'all') params.set('ac', state.astCond);
+      break;
+    case 'accounts':
+      if (state.accRole && state.accRole !== 'all') params.set('ar', state.accRole);
+      if (state.accStatus && state.accStatus !== 'all') params.set('ast', state.accStatus);
+      break;
+  }
+
+  const qs = params.toString();
+  return qs ? `?${qs}` : '';
+}
+
+function syncUrlWithState(state: PersistedNavState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const nextSearch = buildUrlSearchForState(state);
+    const nextUrl = `${window.location.pathname}${nextSearch}`;
+    const currentUrl = `${window.location.pathname}${window.location.search}`;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(null, '', nextUrl);
+    }
+  } catch {
+    // Ignore history API restrictions
+  }
+}
+
+export function syncNavUrlFromSaved(): void {
+  syncUrlWithState(loadPersistedNavState());
+}
+
+export function updatePersistedNavState(
+  patch: Partial<PersistedNavState>,
+  options: { syncUrl?: boolean } = {}
+): PersistedNavState {
+  const prev = loadPersistedNavState();
+  let changed = false;
+  const next: PersistedNavState = { ...prev };
+
+  (Object.keys(patch) as (keyof PersistedNavState)[]).forEach((key) => {
+    const val = patch[key];
+    if (val !== undefined && next[key] !== val) {
+      (next as unknown as Record<string, unknown>)[key] = val;
+      changed = true;
+    }
+  });
+
+  if (changed) {
+    cachedNavState = next;
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(NAV_STATE_STORAGE_KEY, JSON.stringify(next));
+        if (patch.roomsView !== undefined) {
+          window.localStorage.setItem(LEGACY_ROOM_VIEW_KEY, next.roomsView);
+        }
+      } catch {
+        // Ignore storage error
+      }
+    }
+  }
+
+  if (options.syncUrl !== false) {
+    syncUrlWithState(next);
+  }
+
+  return next;
+}
+
+export function clearPersistedNavState(): void {
+  cachedNavState = {
+    ...getDefaultPersistedNavState(),
+    roomsView: 'cards',
+  };
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(NAV_STATE_STORAGE_KEY);
+      window.localStorage.removeItem(LEGACY_ROOM_VIEW_KEY);
+    } catch {
+      // Ignore storage error
+    }
+    try {
+      const cleanPath = window.location.pathname || '/';
+      if (window.location.search || window.location.hash) {
+        window.history.replaceState(null, '', cleanPath);
+      }
+    } catch {
+      // Ignore history error
+    }
+  }
+}

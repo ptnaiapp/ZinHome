@@ -31,6 +31,10 @@ import { getLocalDocImage } from '../lib/documentStorage';
 import { BuildingDetailModal } from '../components/BuildingDetailModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { DistrictPicker } from '../components/DistrictPicker';
+import {
+  loadPersistedNavState,
+  updatePersistedNavState,
+} from '../lib/navStatePersistence';
 
 function BuildingCoverImage({ refOrUrl, alt }: { refOrUrl: string; alt: string }) {
   const [src, setSrc] = useState<string>(() =>
@@ -88,8 +92,14 @@ export function BuildingsPage({
   const canCreateBuilding = activePermissions.buildings.create;
   const canViewLandlordAndLease = activePermissions.buildings.viewLandlordAndLease;
   const [activeBuildingId, setActiveBuildingId] = useState<string | null>(null);
-  const [selectedDistrict, setSelectedDistrict] = useState<string>('all');
+  const [selectedDistrict, setSelectedDistrict] = useState<string>(
+    () => loadPersistedNavState().bldDistrict || 'all'
+  );
   const [showCreateModal, setShowCreateModal] = useState(false);
+
+  useEffect(() => {
+    updatePersistedNavState({ bldDistrict: selectedDistrict });
+  }, [selectedDistrict]);
 
   // Quick Create Building form states
   const [bName, setBName] = useState('');

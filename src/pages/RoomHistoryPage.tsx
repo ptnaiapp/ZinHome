@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CalendarRange,
   FileCheck2,
@@ -18,6 +18,10 @@ import {
 } from '../types';
 import { RoomModalTab } from '../components/RoomActionModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import {
+  loadPersistedNavState,
+  updatePersistedNavState,
+} from '../lib/navStatePersistence';
 
 interface RoomHistoryPageProps {
   onOpenRoom: (roomId: string, tab?: RoomModalTab) => void;
@@ -59,13 +63,45 @@ const TYPE_META: Record<
 };
 
 export function RoomHistoryPage({ onOpenRoom }: RoomHistoryPageProps) {
-  const { buildings, roomHistories } = useStore();
+  const { buildings, rooms, roomHistories } = useStore();
 
-  const [selectedDistrict, setSelectedDistrict] = useState('all');
-  const [selectedBuildingId, setSelectedBuildingId] = useState('all');
-  const [selectedMonth, setSelectedMonth] = useState('all');
-  const [typeFilter, setTypeFilter] = useState<'all' | RoomHistoryType>('all');
+  const [selectedDistrict, setSelectedDistrict] = useState(
+    () => loadPersistedNavState().histDistrict || 'all'
+  );
+  const [selectedBuildingId, setSelectedBuildingId] = useState(
+    () => loadPersistedNavState().histBuilding || 'all'
+  );
+  const [selectedRoomId, setSelectedRoomId] = useState(
+    () => loadPersistedNavState().histRoom || 'all'
+  );
+  const [selectedYear, setSelectedYear] = useState(
+    () => loadPersistedNavState().histYear || 'all'
+  );
+  const [selectedMonth, setSelectedMonth] = useState(
+    () => loadPersistedNavState().histMonth || 'all'
+  );
+  const [typeFilter, setTypeFilter] = useState<'all' | RoomHistoryType>(
+    () => (loadPersistedNavState().histType as 'all' | RoomHistoryType) || 'all'
+  );
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    updatePersistedNavState({
+      histDistrict: selectedDistrict,
+      histBuilding: selectedBuildingId,
+      histRoom: selectedRoomId,
+      histYear: selectedYear,
+      histMonth: selectedMonth,
+      histType: typeFilter,
+    });
+  }, [
+    selectedDistrict,
+    selectedBuildingId,
+    selectedRoomId,
+    selectedYear,
+    selectedMonth,
+    typeFilter,
+  ]);
 
   const buildingMap = useMemo(() => {
     const map = new Map<string, (typeof buildings)[number]>();
@@ -81,14 +117,42 @@ export function RoomHistoryPage({ onOpenRoom }: RoomHistoryPageProps) {
     return buildings.filter((b) => getEffectiveBuildingDistrict(b) === selectedDistrict);
   }, [buildings, selectedDistrict]);
 
+  const roomsInScope = useMemo(() => {
+    const allowedBuildingIds = new Set(buildingsInDistrict.map((b) => b.id));
+    return rooms
+      .filter((r) => {
+        if (selectedDistrict !== 'all' && !allowedBuildingIds.has(r.buildingId)) {
+          return false;
+        }
+        if (selectedBuildingId !== 'all' && r.buildingId !== selectedBuildingId) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => a.code.localeCompare(b.code, 'vi', { numeric: true }));
+  }, [rooms, buildingsInDistrict, selectedDistrict, selectedBuildingId]);
+
+  const availableYears = useMemo(() => {
+    const set = new Set<string>();
+    roomHistories.forEach((h) => {
+      const y = (h.monthKey || h.occurredAt || '').slice(0, 4);
+      if (/^\d{4}$/.test(y)) set.add(y);
+    });
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [roomHistories]);
+
   const availableMonths = useMemo(() => {
     const set = new Set<string>();
     roomHistories.forEach((h) => {
       const m = (h.monthKey || h.occurredAt || '').slice(0, 7);
-      if (/^\d{4}-\d{2}$/.test(m)) set.add(m);
+      if (/^\d{4}-\d{2}$/.test(m)) {
+        if (selectedYear === 'all' || m.startsWith(selectedYear)) {
+          set.add(m);
+        }
+      }
     });
     return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [roomHistories]);
+  }, [roomHistories, selectedYear]);
 
   const filteredRecords = useMemo(() => {
     const allowedBuildingIds = new Set(buildingsInDistrict.map((b) => b.id));
@@ -101,6 +165,13 @@ export function RoomHistoryPage({ onOpenRoom }: RoomHistoryPageProps) {
         }
         if (selectedBuildingId !== 'all' && h.buildingId !== selectedBuildingId) {
           return false;
+        }
+        if (selectedRoomId !== 'all' && h.roomId !== selectedRoomId) {
+          return false;
+        }
+        if (selectedYear !== 'all') {
+          const itemYear = (h.monthKey || h.occurredAt || '').slice(0, 4);
+          if (itemYear !== selectedYear) return false;
         }
         if (selectedMonth !== 'all') {
           const itemMonth = (h.monthKey || h.occurredAt || '').slice(0, 7);
@@ -135,6 +206,8 @@ export function RoomHistoryPage({ onOpenRoom }: RoomHistoryPageProps) {
     buildingsInDistrict,
     selectedDistrict,
     selectedBuildingId,
+    selectedRoomId,
+    selectedYear,
     selectedMonth,
     typeFilter,
     searchQuery,
@@ -216,8 +289,8 @@ export function RoomHistoryPage({ onOpenRoom }: RoomHistoryPageProps) {
 
       {/* Filter Toolbar */}
       <div className="zin-card p-4 space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-5 relative">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3">
+          <div className="sm:col-span-2 lg:col-span-4 relative">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -238,10 +311,13 @@ export function RoomHistoryPage({ onOpenRoom }: RoomHistoryPageProps) {
             )}
           </div>
 
-          <div className="md:col-span-4">
+          <div className="lg:col-span-3">
             <select
               value={selectedBuildingId}
-              onChange={(e) => setSelectedBuildingId(e.target.value)}
+              onChange={(e) => {
+                setSelectedBuildingId(e.target.value);
+                setSelectedRoomId('all');
+              }}
               aria-label="Lọc theo tòa nhà"
               className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm font-medium text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
             >
@@ -254,14 +330,67 @@ export function RoomHistoryPage({ onOpenRoom }: RoomHistoryPageProps) {
             </select>
           </div>
 
-          <div className="md:col-span-3">
+          <div className="lg:col-span-2">
+            <select
+              value={selectedRoomId}
+              onChange={(e) => setSelectedRoomId(e.target.value)}
+              aria-label="Lọc theo phòng"
+              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm font-medium text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+            >
+              <option value="all">Tất cả phòng ({roomsInScope.length})</option>
+              {roomsInScope.map((r) => {
+                const bShort =
+                  buildingMap.get(r.buildingId)?.name.replace('Zin Home — ', '') || '';
+                return (
+                  <option key={r.id} value={r.id}>
+                    {r.code}
+                    {selectedBuildingId === 'all' && bShort ? ` · ${bShort}` : ''}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          <div className="lg:col-span-1">
+            <select
+              value={selectedYear}
+              onChange={(e) => {
+                const nextYear = e.target.value;
+                setSelectedYear(nextYear);
+                if (
+                  nextYear !== 'all' &&
+                  selectedMonth !== 'all' &&
+                  !selectedMonth.startsWith(nextYear)
+                ) {
+                  setSelectedMonth('all');
+                }
+              }}
+              aria-label="Lọc theo năm"
+              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm font-medium text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+            >
+              <option value="all">Cả năm</option>
+              {availableYears.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="lg:col-span-2">
             <select
               value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
+              onChange={(e) => {
+                const nextMonth = e.target.value;
+                setSelectedMonth(nextMonth);
+                if (nextMonth !== 'all') {
+                  setSelectedYear(nextMonth.slice(0, 4));
+                }
+              }}
               aria-label="Lọc theo tháng"
               className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm font-medium text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
             >
-              <option value="all">Tất cả các tháng</option>
+              <option value="all">Tất cả tháng</option>
               {availableMonths.map((m) => (
                 <option key={m} value={m}>
                   Tháng {m.slice(5, 7)}/{m.slice(0, 4)}
@@ -278,6 +407,7 @@ export function RoomHistoryPage({ onOpenRoom }: RoomHistoryPageProps) {
             onSelectDistrict={(d) => {
               setSelectedDistrict(d);
               setSelectedBuildingId('all');
+              setSelectedRoomId('all');
             }}
             compact
           />

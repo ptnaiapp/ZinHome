@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Edit3,
@@ -15,6 +15,10 @@ import {
   AssetScope,
   createSafeId,
 } from '../types';
+import {
+  loadPersistedNavState,
+  updatePersistedNavState,
+} from '../lib/navStatePersistence';
 
 const CONDITION_COLOR: Record<AssetCondition, string> = {
   good: 'text-[#0FA9B3]',
@@ -52,9 +56,23 @@ export function AssetsPage() {
   const canEdit = activePermissions.assets.edit;
   const canDelete = activePermissions.assets.delete;
 
-  const [selectedBuildingId, setSelectedBuildingId] = useState<string>('all');
-  const [scopeFilter, setScopeFilter] = useState<'all' | AssetScope>('all');
-  const [conditionFilter, setConditionFilter] = useState<'all' | AssetCondition>('all');
+  const [selectedBuildingId, setSelectedBuildingId] = useState<string>(
+    () => loadPersistedNavState().astBuilding || 'all'
+  );
+  const [scopeFilter, setScopeFilter] = useState<'all' | AssetScope>(
+    () => (loadPersistedNavState().astScope as 'all' | AssetScope) || 'all'
+  );
+  const [conditionFilter, setConditionFilter] = useState<'all' | AssetCondition>(
+    () => (loadPersistedNavState().astCond as 'all' | AssetCondition) || 'all'
+  );
+
+  useEffect(() => {
+    updatePersistedNavState({
+      astBuilding: selectedBuildingId,
+      astScope: scopeFilter,
+      astCond: conditionFilter,
+    });
+  }, [selectedBuildingId, scopeFilter, conditionFilter]);
 
   // Add/Edit Asset Modal
   const [modalOpen, setModalOpen] = useState(false);

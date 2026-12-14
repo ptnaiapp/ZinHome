@@ -21,6 +21,8 @@ import { BatchRoomBillingUpdate, useStore } from '../context/StoreContext';
 interface RoomsExcelTableProps {
   rooms: Room[];
   building: Building;
+  billingMonth?: string;
+  onChangeBillingMonth?: (month: string) => void;
   onOpenRoomDetail: (roomId: string) => void;
 }
 
@@ -261,6 +263,8 @@ const INPUT_BASE_CLASS =
 export function RoomsExcelTable({
   rooms,
   building,
+  billingMonth: controlledBillingMonth,
+  onChangeBillingMonth,
   onOpenRoomDetail,
 }: RoomsExcelTableProps) {
   const {
@@ -276,7 +280,15 @@ export function RoomsExcelTable({
   const canUpdatePayment = activePermissions.rooms.updatePayment;
 
   const currentMonthKey = useMemo(() => getDefaultMonthKey(), []);
-  const [billingMonth, setBillingMonth] = useState<string>(currentMonthKey);
+  const [internalBillingMonth, setInternalBillingMonth] = useState<string>(currentMonthKey);
+  const billingMonth =
+    controlledBillingMonth && /^\d{4}-\d{2}$/.test(controlledBillingMonth)
+      ? controlledBillingMonth
+      : internalBillingMonth;
+  const setBillingMonth = (nextMonth: string) => {
+    setInternalBillingMonth(nextMonth);
+    onChangeBillingMonth?.(nextMonth);
+  };
   const [draftsByMonth, setDraftsByMonth] = useState<
     Record<string, Record<string, RowDraft>>
   >({});

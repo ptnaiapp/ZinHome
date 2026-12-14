@@ -16,11 +16,17 @@ import {
   ResidenceRecord,
   ResidenceStatus,
   createSafeId,
+  getEffectiveBuildingDistrict,
 } from '../types';
 import {
   compressImageFile,
   getLocalDocImage,
 } from '../lib/documentStorage';
+import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import {
+  loadPersistedNavState,
+  updatePersistedNavState,
+} from '../lib/navStatePersistence';
 
 type FilterTab = 'all' | ResidenceStatus;
 
@@ -60,8 +66,23 @@ export function ResidencePage({
   const canCreate = activePermissions.residence.create;
   const canEdit = activePermissions.residence.edit;
   const canDelete = activePermissions.residence.delete;
-  const [filter, setFilter] = useState<FilterTab>('all');
-  const [selectedBuildingId, setSelectedBuildingId] = useState<string>('all');
+  const [filter, setFilter] = useState<FilterTab>(
+    () => (loadPersistedNavState().resStatus as FilterTab) || 'all'
+  );
+  const [selectedDistrict, setSelectedDistrict] = useState<string>(
+    () => loadPersistedNavState().resDistrict || 'all'
+  );
+  const [selectedBuildingId, setSelectedBuildingId] = useState<string>(
+    () => loadPersistedNavState().resBuilding || 'all'
+  );
+
+  useEffect(() => {
+    updatePersistedNavState({
+      resDistrict: selectedDistrict,
+      resBuilding: selectedBuildingId,
+      resStatus: filter,
+    });
+  }, [selectedDistrict, selectedBuildingId, filter]);
 
   // Detail/Edit Modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -92,25 +113,37 @@ export function ResidencePage({
     return m;
   }, [buildings]);
 
+  const buildingsInDistrict = useMemo(() => {
+    if (selectedDistrict === 'all') return buildings;
+    if (selectedDistrict === '__unassigned__') {
+      return buildings.filter((b) => !getEffectiveBuildingDistrict(b));
+    }
+    return buildings.filter((b) => getEffectiveBuildingDistrict(b) === selectedDistrict);
+  }, [buildings, selectedDistrict]);
+
   const counts = useMemo(() => {
-    const scoped = residences.filter(
-      (r) => selectedBuildingId === 'all' || r.buildingId === selectedBuildingId
-    );
+    const allowedBuildingIds = new Set(buildingsInDistrict.map((b) => b.id));
+    const scoped = residences.filter((r) => {
+      if (selectedDistrict !== 'all' && !allowedBuildingIds.has(r.buildingId)) return false;
+      return selectedBuildingId === 'all' || r.buildingId === selectedBuildingId;
+    });
     return {
       all: scoped.length,
       unregistered: scoped.filter((r) => r.status === 'unregistered').length,
       registered: scoped.filter((r) => r.status === 'registered').length,
       expiring: scoped.filter((r) => r.status === 'expiring').length,
     };
-  }, [residences, selectedBuildingId]);
+  }, [residences, buildingsInDistrict, selectedDistrict, selectedBuildingId]);
 
   const filteredList = useMemo(() => {
+    const allowedBuildingIds = new Set(buildingsInDistrict.map((b) => b.id));
     return residences.filter((r) => {
+      if (selectedDistrict !== 'all' && !allowedBuildingIds.has(r.buildingId)) return false;
       if (selectedBuildingId !== 'all' && r.buildingId !== selectedBuildingId) return false;
       if (filter !== 'all' && r.status !== filter) return false;
       return true;
     });
-  }, [residences, selectedBuildingId, filter]);
+  }, [residences, buildingsInDistrict, selectedDistrict, selectedBuildingId, filter]);
 
   const roomsForBuilding = useMemo(() => {
     return rooms.filter((r) => r.buildingId === formBuildingId);
@@ -305,52 +338,66 @@ export function ResidencePage({
         )}
       </div>
 
-      {/* Filters Row */}
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        {/* 3 Quick Status Filters + All */}
-        <div className="flex flex-wrap items-center gap-2">
-          {(
-            [
-              { id: 'unregistered', label: 'Chưa đăng ký', count: counts.unregistered },
-              { id: 'registered', label: 'Đã đăng ký', count: counts.registered },
-              { id: 'expiring', label: 'Sắp hết hạn', count: counts.expiring },
-              { id: 'all', label: 'Tất cả hồ sơ', count: counts.all },
-            ] as const
-          ).map((tab) => {
-            const active = filter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setFilter(tab.id)}
-                className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
-                    : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
-                }`}
-              >
-                {tab.label} ({tab.count})
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Building Selector */}
-        {buildings.length > 1 && (
-          <select
-            value={selectedBuildingId}
-            onChange={(e) => setSelectedBuildingId(e.target.value)}
-            aria-label="Lọc theo tòa nhà"
-            className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0FA9B3]"
-          >
-            <option value="all">Tất cả tòa nhà</option>
-            {buildings.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
+      {/* District Quick Filter + Filters Row */}
+      <div className="space-y-3">
+        {buildings.length > 0 && (
+          <DistrictFilterBar
+            buildings={buildings}
+            selectedDistrict={selectedDistrict}
+            onSelectDistrict={(d) => {
+              setSelectedDistrict(d);
+              setSelectedBuildingId('all');
+            }}
+            compact
+          />
         )}
+
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          {/* 3 Quick Status Filters + All */}
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { id: 'unregistered', label: 'Chưa đăng ký', count: counts.unregistered },
+                { id: 'registered', label: 'Đã đăng ký', count: counts.registered },
+                { id: 'expiring', label: 'Sắp hết hạn', count: counts.expiring },
+                { id: 'all', label: 'Tất cả hồ sơ', count: counts.all },
+              ] as const
+            ).map((tab) => {
+              const active = filter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilter(tab.id)}
+                  className={`min-h-[42px] px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                      : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
+                  }`}
+                >
+                  {tab.label} ({tab.count})
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Building Selector */}
+          {buildingsInDistrict.length > 0 && (
+            <select
+              value={selectedBuildingId}
+              onChange={(e) => setSelectedBuildingId(e.target.value)}
+              aria-label="Lọc theo tòa nhà"
+              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-slate-800 focus:outline-none focus:border-[#0FA9B3]"
+            >
+              <option value="all">Tất cả tòa nhà ({buildingsInDistrict.length})</option>
+              {buildingsInDistrict.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
 
       {/* Records List */}

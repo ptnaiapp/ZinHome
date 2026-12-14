@@ -61,6 +61,7 @@ import {
   stripUndefined,
   testFirestoreConnection,
 } from '../lib/firebase';
+import { clearPersistedNavState } from '../lib/navStatePersistence';
 import {
   BUILDING_EXTERIOR_SAMPLE,
   DEFAULT_HOUSE_RULES,
@@ -1380,6 +1381,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     clearStoredAuthSession();
+    clearPersistedNavState();
     localSessionIdRef.current = null;
     setLocalSessionId(null);
     setForcedLogoutNotice(null);

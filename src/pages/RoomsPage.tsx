@@ -42,6 +42,10 @@ import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
 import { RoomsExcelTable } from '../components/RoomsExcelTable';
 import { BuildingDetailModal } from '../components/BuildingDetailModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import {
+  loadPersistedNavState,
+  updatePersistedNavState,
+} from '../lib/navStatePersistence';
 
 type RoomFilterOption =
   | 'all'
@@ -86,18 +90,21 @@ export function RoomsPage({
   const canDeleteRoom = activePermissions.rooms.delete;
   const canUpdatePayment = activePermissions.rooms.updatePayment;
 
-  const [selectedDistrict, setSelectedDistrict] = useState<string>('all');
-  const [selectedBuildingId, setSelectedBuildingId] = useState<string>(
-    buildings[0]?.id || ''
+  const [selectedDistrict, setSelectedDistrict] = useState<string>(
+    () => loadPersistedNavState().roomsDistrict || 'all'
   );
-  const [statusFilter, setStatusFilter] = useState<RoomFilterOption>('all');
-  const [viewMode, setViewMode] = useState<RoomViewMode>(() => {
-    try {
-      return localStorage.getItem('zinhome_room_view_v2') === 'rows' ? 'rows' : 'cards';
-    } catch {
-      return 'cards';
-    }
-  });
+  const [selectedBuildingId, setSelectedBuildingId] = useState<string>(
+    () => loadPersistedNavState().roomsBuilding || buildings[0]?.id || ''
+  );
+  const [statusFilter, setStatusFilter] = useState<RoomFilterOption>(
+    () => (loadPersistedNavState().roomsStatus as RoomFilterOption) || 'all'
+  );
+  const [viewMode, setViewMode] = useState<RoomViewMode>(
+    () => loadPersistedNavState().roomsView || 'cards'
+  );
+  const [billingMonth, setBillingMonth] = useState<string>(
+    () => loadPersistedNavState().roomsMonth
+  );
 
   const [activeRoomModal, setActiveRoomModal] = useState<{
     roomId: string;
@@ -124,6 +131,16 @@ export function RoomsPage({
       setSelectedBuildingId(buildingsInDistrict[0].id);
     }
   }, [buildingsInDistrict, selectedBuildingId]);
+
+  useEffect(() => {
+    updatePersistedNavState({
+      roomsDistrict: selectedDistrict,
+      roomsBuilding: selectedBuildingId,
+      roomsView: viewMode,
+      roomsStatus: statusFilter,
+      roomsMonth: billingMonth,
+    });
+  }, [selectedDistrict, selectedBuildingId, viewMode, statusFilter, billingMonth]);
 
   useEffect(() => {
     if (
@@ -171,11 +188,7 @@ export function RoomsPage({
 
   const handleChangeViewMode = (mode: RoomViewMode) => {
     setViewMode(mode);
-    try {
-      localStorage.setItem('zinhome_room_view_v2', mode);
-    } catch {
-      // Ignore storage error
-    }
+    updatePersistedNavState({ roomsView: mode });
   };
 
   // Add Room modal state
@@ -937,6 +950,8 @@ export function RoomsPage({
             <RoomsExcelTable
               rooms={filteredRooms}
               building={activeBuilding}
+              billingMonth={billingMonth}
+              onChangeBillingMonth={setBillingMonth}
               onOpenRoomDetail={(roomId) =>
                 setActiveRoomModal({ roomId, tab: 'edit' })
               }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, LogOut, ShieldAlert } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
@@ -14,9 +14,15 @@ import { AssetsPage } from './pages/AssetsPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { RoomModalTab } from './components/RoomActionModal';
 import { ACCOUNT_ROLE_META, NavTab } from './types';
+import {
+  loadPersistedNavState,
+  updatePersistedNavState,
+} from './lib/navStatePersistence';
 
 function MainAppContent() {
-  const [activeTab, setActiveTab] = useState<NavTab>('overview');
+  const [activeTab, setActiveTab] = useState<NavTab>(
+    () => loadPersistedNavState().tab
+  );
   const [targetResidenceId, setTargetResidenceId] = useState<string | null>(null);
   const [targetResidenceRoomId, setTargetResidenceRoomId] = useState<string | null>(null);
   const [targetRoomId, setTargetRoomId] = useState<string | null>(null);
@@ -34,6 +40,8 @@ function MainAppContent() {
     activePermissions,
     logout,
   } = useStore();
+
+  const wasAuthenticatedRef = useRef(isAuthenticated);
 
   const permittedTabs = useMemo<NavTab[]>(() => {
     const tabs: NavTab[] = [];
@@ -54,11 +62,33 @@ function MainAppContent() {
     return tabs;
   }, [activePermissions, activeAccount.role]);
 
+  // Reset active tab cleanly when user logs out (or session ends)
   useEffect(() => {
-    if (permittedTabs.length > 0 && !permittedTabs.includes(activeTab)) {
-      setActiveTab(permittedTabs[0]);
+    if (wasAuthenticatedRef.current && !isAuthenticated) {
+      setActiveTab('overview');
     }
-  }, [permittedTabs, activeTab]);
+    wasAuthenticatedRef.current = isAuthenticated;
+  }, [isAuthenticated]);
+
+  // Only enforce permittedTabs and sync URL after authentication & permissions finish loading
+  useEffect(() => {
+    if (authLoading || !isAuthenticated || loadingData) return;
+    if (permittedTabs.length === 0) return;
+
+    if (!permittedTabs.includes(activeTab)) {
+      const fallback = permittedTabs[0];
+      setActiveTab(fallback);
+      updatePersistedNavState({ tab: fallback });
+      return;
+    }
+
+    updatePersistedNavState({ tab: activeTab });
+  }, [authLoading, isAuthenticated, loadingData, permittedTabs, activeTab]);
+
+  const handleSelectTab = useCallback((nextTab: NavTab) => {
+    setActiveTab(nextTab);
+    updatePersistedNavState({ tab: nextTab });
+  }, []);
 
   if (authLoading) {
     return <BrandSplashScreen />;
@@ -72,33 +102,39 @@ function MainAppContent() {
     if (!activePermissions.residence.view) return;
     setTargetResidenceId(residenceId);
     setTargetResidenceRoomId(roomId || null);
-    setActiveTab('residence');
+    handleSelectTab('residence');
   };
 
   const handleOpenRoom = (roomId: string, tab: RoomModalTab = 'edit') => {
     if (!activePermissions.rooms.view) return;
     setTargetRoomId(roomId);
     setTargetRoomTab(tab);
-    setActiveTab('rooms');
+    handleSelectTab('rooms');
   };
 
   const handleOpenQuickExcel = (buildingId?: string) => {
     if (!activePermissions.rooms.view) return;
     setTargetRoomsViewMode('rows');
     setTargetRoomsBuildingId(buildingId || null);
+    updatePersistedNavState({
+      tab: 'rooms',
+      roomsView: 'rows',
+      ...(buildingId ? { roomsBuilding: buildingId } : {}),
+    });
     setActiveTab('rooms');
   };
 
   const handleOpenVehicles = () => {
     if (!activePermissions.rooms.view && !activePermissions.residence.view) return;
     setTargetTenantsVehicleOnly(true);
+    updatePersistedNavState({ tab: 'tenants', tenVeh: 'with_vehicle' });
     setActiveTab('tenants');
   };
 
   const handleOpenAddBuilding = () => {
     if (!activePermissions.buildings.view) return;
     setTargetAddBuilding(true);
-    setActiveTab('buildings');
+    handleSelectTab('buildings');
   };
 
   if (activeAccount.status === 'locked') {
@@ -138,7 +174,7 @@ function MainAppContent() {
   return (
     <Layout
       activeTab={effectiveTab || 'overview'}
-      onChangeTab={setActiveTab}
+      onChangeTab={handleSelectTab}
       onOpenQuickExcel={() => handleOpenQuickExcel()}
     >
       {loadingData ? (
@@ -167,7 +203,7 @@ function MainAppContent() {
         <>
           {effectiveTab === 'overview' && activePermissions.overview.view && (
             <OverviewPage
-              onNavigate={setActiveTab}
+              onNavigate={handleSelectTab}
               onOpenResidence={handleOpenResidence}
               onOpenRoom={(roomId) => handleOpenRoom(roomId, 'edit')}
               onOpenQuickExcel={handleOpenQuickExcel}
@@ -191,7 +227,7 @@ function MainAppContent() {
             )}
           {effectiveTab === 'rooms' && activePermissions.rooms.view && (
             <RoomsPage
-              onNavigate={setActiveTab}
+              onNavigate={handleSelectTab}
               initialRoomId={targetRoomId}
               initialRoomModalTab={targetRoomTab}
               initialBuildingId={targetRoomsBuildingId}
