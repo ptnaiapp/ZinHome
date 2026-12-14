@@ -40,6 +40,7 @@ export const FIRESTORE_COLLECTIONS = {
   assets: 'assets',
   users: 'users',
   room_histories: 'room_histories',
+  documents: 'documents',
 } as const;
 
 export const MAX_FIRESTORE_DOC_BYTES = 950_000;

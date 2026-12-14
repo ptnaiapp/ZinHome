@@ -159,6 +159,136 @@ export async function readLeaseAttachmentFile(file: File): Promise<{
   };
 }
 
+export async function readArchiveUploadFile(
+  file: File,
+  archiveId: string
+): Promise<{
+  mimeType: string;
+  mediaKind: 'image' | 'video' | 'document';
+  fileSize: number;
+  inlineDataUrl?: string;
+  localFileKey?: string;
+  syncedToCloudContent: boolean;
+}> {
+  const lowerName = file.name.toLowerCase();
+  const mime = file.type || '';
+  const isImage =
+    mime.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp|heic|svg)$/i.test(lowerName);
+  const isVideo =
+    mime.startsWith('video/') ||
+    /\.(mp4|mov|webm|m4v|avi|mkv)$/i.test(lowerName);
+
+  const readAsDataUrl = (f: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error(`Không thể đọc tệp ${f.name}`));
+      reader.readAsDataURL(f);
+    });
+
+  if (isImage && !lowerName.endsWith('.svg')) {
+    try {
+      const compressed = await compressImageFile(file, 280_000);
+      if (compressed.length <= 650_000) {
+        return {
+          mimeType: 'image/jpeg',
+          mediaKind: 'image',
+          fileSize: Math.round((compressed.length * 3) / 4),
+          inlineDataUrl: compressed,
+          syncedToCloudContent: true,
+        };
+      }
+    } catch {
+      // Fallback below if browser cannot decode image (e.g. HEIC)
+    }
+  }
+
+  const rawDataUrl = await readAsDataUrl(file);
+  const resolvedMime =
+    mime ||
+    (lowerName.endsWith('.pdf')
+      ? 'application/pdf'
+      : lowerName.endsWith('.docx')
+        ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        : lowerName.endsWith('.doc')
+          ? 'application/msword'
+          : lowerName.endsWith('.xlsx')
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : isVideo
+              ? 'video/mp4'
+              : 'application/octet-stream');
+
+  const mediaKind: 'image' | 'video' | 'document' = isVideo
+    ? 'video'
+    : isImage
+      ? 'image'
+      : 'document';
+
+  // Sync directly inside Firestore document if <= 620KB (safely below 1MB Firestore cap)
+  if (rawDataUrl.length <= 620_000) {
+    return {
+      mimeType: resolvedMime,
+      mediaKind,
+      fileSize: file.size,
+      inlineDataUrl: rawDataUrl,
+      syncedToCloudContent: true,
+    };
+  }
+
+  // Larger videos / PDFs / Word / Excel files are stored in IndexedDB locally while metadata syncs via Firestore
+  const localKey = `idb_arch_${archiveId}`;
+  await saveLocalDocImage(localKey, rawDataUrl);
+  return {
+    mimeType: resolvedMime,
+    mediaKind,
+    fileSize: file.size,
+    localFileKey: localKey,
+    syncedToCloudContent: false,
+  };
+}
+
+export async function triggerBrowserDownload(
+  source: string,
+  fileName: string
+): Promise<boolean> {
+  if (!source) return false;
+  try {
+    let hrefToDownload = source;
+    let revokeUrl: string | null = null;
+
+    if (source.startsWith('data:')) {
+      const res = await fetch(source);
+      const blob = await res.blob();
+      revokeUrl = URL.createObjectURL(blob);
+      hrefToDownload = revokeUrl;
+    } else if (source.startsWith('/')) {
+      const res = await fetch(source);
+      const blob = await res.blob();
+      revokeUrl = URL.createObjectURL(blob);
+      hrefToDownload = revokeUrl;
+    }
+
+    const link = document.createElement('a');
+    link.href = hrefToDownload;
+    link.download = fileName || 'tai-lieu-zinhome';
+    link.rel = 'noopener noreferrer';
+    if (!revokeUrl && (source.startsWith('http://') || source.startsWith('https://'))) {
+      link.target = '_blank';
+    }
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+    if (revokeUrl) {
+      setTimeout(() => URL.revokeObjectURL(revokeUrl!), 4000);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function buildSampleDocumentPreview(sampleKey: string): string {
   const [, kind, label, code] = sampleKey.split(':');
   const safeLabel = decodeURIComponent(label || 'Hồ sơ mẫu');

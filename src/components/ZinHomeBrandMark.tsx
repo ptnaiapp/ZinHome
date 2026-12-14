@@ -102,19 +102,3 @@ export function ZinHomeWhiteIcon({ className = 'w-7 h-7' }: { className?: string
   );
 }
 
-export function VietnamFlagIcon({ className = 'w-5 h-3.5' }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 16"
-      className={`${className} rounded-[3px] shadow-xs shrink-0`}
-      xmlns="http://www.w3.org/2000/svg"
-      aria-hidden="true"
-    >
-      <rect width="24" height="16" rx="2" fill="#DA251D" />
-      <polygon
-        points="12,3.1 13.15,6.6 16.85,6.6 13.85,8.75 15,12.25 12,10.1 9,12.25 10.15,8.75 7.15,6.6 10.85,6.6"
-        fill="#FFCD00"
-      />
-    </svg>
-  );
-}

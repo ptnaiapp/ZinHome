@@ -40,6 +40,11 @@ export interface PersistedNavState {
   astBuilding: string;
   astScope: string;
   astCond: string;
+  // Documents Archive
+  docDistrict: string;
+  docBuilding: string;
+  docRoom: string;
+  docCat: string;
   // Accounts
   accRole: string;
   accStatus: string;
@@ -53,6 +58,7 @@ const VALID_TABS: readonly NavTab[] = [
   'room_history',
   'residence',
   'assets',
+  'documents',
   'accounts',
 ];
 
@@ -104,6 +110,10 @@ export function getDefaultPersistedNavState(): PersistedNavState {
     astBuilding: 'all',
     astScope: 'all',
     astCond: 'all',
+    docDistrict: 'all',
+    docBuilding: 'all',
+    docRoom: 'all',
+    docCat: 'all',
     accRole: 'all',
     accStatus: 'all',
   };
@@ -208,6 +218,16 @@ function readStateFromUrl(): Partial<PersistedNavState> {
     const ac = params.get('ac');
     if (ac !== null) patch.astCond = ac || 'all';
 
+    // Documents Archive
+    const dd = params.get('dd');
+    if (dd !== null) patch.docDistrict = dd || 'all';
+    const dbld = params.get('dbld');
+    if (dbld !== null) patch.docBuilding = dbld || 'all';
+    const dr = params.get('dr');
+    if (dr !== null) patch.docRoom = dr || 'all';
+    const dc = params.get('dc');
+    if (dc !== null) patch.docCat = dc || 'all';
+
     // Accounts
     const ar = params.get('ar');
     if (ar !== null) patch.accRole = ar || 'all';
@@ -279,6 +299,11 @@ export function loadPersistedNavState(): PersistedNavState {
     astScope: fromUrl.astScope ?? stored.astScope ?? defaults.astScope,
     astCond: fromUrl.astCond ?? stored.astCond ?? defaults.astCond,
 
+    docDistrict: fromUrl.docDistrict ?? stored.docDistrict ?? defaults.docDistrict,
+    docBuilding: fromUrl.docBuilding ?? stored.docBuilding ?? defaults.docBuilding,
+    docRoom: fromUrl.docRoom ?? stored.docRoom ?? defaults.docRoom,
+    docCat: fromUrl.docCat ?? stored.docCat ?? defaults.docCat,
+
     accRole: fromUrl.accRole ?? stored.accRole ?? defaults.accRole,
     accStatus: fromUrl.accStatus ?? stored.accStatus ?? defaults.accStatus,
   };
@@ -331,6 +356,12 @@ function buildUrlSearchForState(state: PersistedNavState): string {
       if (state.astBuilding && state.astBuilding !== 'all') params.set('ab', state.astBuilding);
       if (state.astScope && state.astScope !== 'all') params.set('as', state.astScope);
       if (state.astCond && state.astCond !== 'all') params.set('ac', state.astCond);
+      break;
+    case 'documents':
+      if (state.docDistrict && state.docDistrict !== 'all') params.set('dd', state.docDistrict);
+      if (state.docBuilding && state.docBuilding !== 'all') params.set('dbld', state.docBuilding);
+      if (state.docRoom && state.docRoom !== 'all') params.set('dr', state.docRoom);
+      if (state.docCat && state.docCat !== 'all') params.set('dc', state.docCat);
       break;
     case 'accounts':
       if (state.accRole && state.accRole !== 'all') params.set('ar', state.accRole);

@@ -11,6 +11,7 @@ import { TenantsPage } from './pages/TenantsPage';
 import { RoomHistoryPage } from './pages/RoomHistoryPage';
 import { ResidencePage } from './pages/ResidencePage';
 import { AssetsPage } from './pages/AssetsPage';
+import { DocumentArchivePage } from './pages/DocumentArchivePage';
 import { AccountsPage } from './pages/AccountsPage';
 import { RoomModalTab } from './components/RoomActionModal';
 import { ACCOUNT_ROLE_META, NavTab } from './types';
@@ -56,6 +57,9 @@ function MainAppContent() {
     }
     if (activePermissions.residence.view) tabs.push('residence');
     if (activePermissions.assets.view) tabs.push('assets');
+    if (activeAccount.role === 'admin' || (activePermissions.documents?.view ?? true)) {
+      tabs.push('documents');
+    }
     if (activeAccount.role === 'admin' && activePermissions.accounts.manage) {
       tabs.push('accounts');
     }
@@ -254,6 +258,10 @@ function MainAppContent() {
             />
           )}
           {effectiveTab === 'assets' && activePermissions.assets.view && <AssetsPage />}
+          {effectiveTab === 'documents' &&
+            (activeAccount.role === 'admin' || (activePermissions.documents?.view ?? true)) && (
+              <DocumentArchivePage />
+            )}
           {effectiveTab === 'accounts' &&
             activeAccount.role === 'admin' &&
             activePermissions.accounts.manage && <AccountsPage />}

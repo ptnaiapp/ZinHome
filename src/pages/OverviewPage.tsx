@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Bell,
   Bike,
   Building2,
@@ -9,11 +10,13 @@ import {
   CalendarRange,
   Check,
   ChevronDown,
+  Clock,
   Cloud,
   CloudOff,
   CloudUpload,
   Copy,
   FileCheck2,
+  FolderArchive,
   Home,
   LayoutGrid,
   MapPin,
@@ -24,6 +27,7 @@ import {
   ShieldCheck,
   Trash2,
   TrendingUp,
+  Trophy,
   UserPlus,
   Users,
   Wallet,
@@ -47,7 +51,7 @@ import {
   getEffectiveOccupants,
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
-import { VietnamFlagIcon, ZinHomeBrandMark } from '../components/ZinHomeBrandMark';
+import { ZinHomeBrandMark } from '../components/ZinHomeBrandMark';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -63,7 +67,7 @@ interface OverviewPageProps {
 }
 
 type DirectoryTab = 'vacant' | 'unpaid' | 'expiring' | 'all';
-type OverviewLocale = 'vi' | 'en';
+type Top5Criterion = 'profit_desc' | 'profit_asc' | 'occ_desc' | 'occ_asc' | 'lease_asc';
 
 interface ContractAlertItem {
   key: string;
@@ -145,11 +149,15 @@ export function OverviewPage({
   const canViewResidence = activePermissions.residence.view;
   const canViewBuildings = activePermissions.buildings.view;
   const canCreateBuilding = activePermissions.buildings.create;
+  const canViewDocuments =
+    activeAccount.role === 'admin' || (activePermissions.documents?.view ?? true);
   const canManageAccounts =
     activeAccount.role === 'admin' && activePermissions.accounts.manage;
 
-  const [locale, setLocale] = useState<OverviewLocale>('vi');
   const [scopePickerOpen, setScopePickerOpen] = useState(false);
+  const [top5Criterion, setTop5Criterion] = useState<Top5Criterion>(
+    canViewFinance ? 'profit_desc' : 'occ_desc'
+  );
 
   const directoryRef = useRef<HTMLElement | null>(null);
   const actionCenterRef = useRef<HTMLElement | null>(null);
@@ -280,16 +288,13 @@ export function OverviewPage({
         selectedDistrictFilter === '__unassigned__' ? 'Chưa gắn quận' : selectedDistrictFilter;
       return `${distName} (${buildingsInSelectedDistrict.length} tòa nhà)`;
     }
-    return locale === 'en'
-      ? `All buildings (${buildings.length})`
-      : `Tất cả tòa nhà (${buildings.length})`;
+    return `Tất cả tòa nhà (${buildings.length})`;
   }, [
     selectedBuildingFilter,
     selectedDistrictFilter,
     buildingsInSelectedDistrict.length,
     buildings.length,
     buildingMap,
-    locale,
   ]);
 
   // Tier 2 KPIs & Active calculations (scoped to active building/district)
@@ -333,6 +338,76 @@ export function OverviewPage({
       activeRooms,
     };
   }, [scopedRooms, scopedExpenses, buildingMap]);
+
+  // Per-building metrics for Top 5 căn nhà ranking across all permitted buildings
+  const buildingMetrics = useMemo(() => {
+    return buildings.map((b) => {
+      const bRooms = rooms.filter((r) => r.buildingId === b.id);
+      const bExpenses = expenses.filter((e) => e.buildingId === b.id);
+      const totalRooms = bRooms.length;
+      const occupiedCount = bRooms.filter(
+        (r) => r.status === 'occupied' || r.status === 'expiring'
+      ).length;
+      const vacantCount = bRooms.filter((r) => r.status === 'vacant').length;
+      const occupancyRate =
+        totalRooms > 0 ? Math.round((occupiedCount / totalRooms) * 100) : 0;
+      const actualCollected = bRooms
+        .filter((r) => r.isPaidThisMonth)
+        .reduce((sum, r) => sum + (r.paidAmount || 0), 0);
+      const totalExpense = bExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+      const netProfit = actualCollected - totalExpense;
+      const leaseDaysLeft = getDaysUntil(b.leaseEnd);
+
+      return {
+        building: b,
+        shortName: b.name.replace('Zin Home — ', ''),
+        district: getEffectiveBuildingDistrict(b),
+        totalRooms,
+        occupiedCount,
+        vacantCount,
+        occupancyRate,
+        actualCollected,
+        totalExpense,
+        netProfit,
+        leaseDaysLeft,
+      };
+    });
+  }, [buildings, rooms, expenses]);
+
+  const effectiveTop5Criterion: Top5Criterion =
+    !canViewFinance &&
+    (top5Criterion === 'profit_desc' || top5Criterion === 'profit_asc')
+      ? 'occ_desc'
+      : top5Criterion;
+
+  const top5Buildings = useMemo(() => {
+    const list = [...buildingMetrics];
+    switch (effectiveTop5Criterion) {
+      case 'profit_desc':
+        list.sort((a, b) => b.netProfit - a.netProfit || b.actualCollected - a.actualCollected);
+        break;
+      case 'profit_asc':
+        list.sort((a, b) => a.netProfit - b.netProfit || a.actualCollected - b.actualCollected);
+        break;
+      case 'occ_desc':
+        list.sort((a, b) => b.occupancyRate - a.occupancyRate || b.occupiedCount - a.occupiedCount);
+        break;
+      case 'occ_asc':
+        list.sort((a, b) => a.occupancyRate - b.occupancyRate || b.vacantCount - a.vacantCount);
+        break;
+      case 'lease_asc':
+        list.sort((a, b) => {
+          if (a.leaseDaysLeft !== null && b.leaseDaysLeft !== null) {
+            return a.leaseDaysLeft - b.leaseDaysLeft;
+          }
+          if (a.leaseDaysLeft !== null) return -1;
+          if (b.leaseDaysLeft !== null) return 1;
+          return a.shortName.localeCompare(b.shortName, 'vi');
+        });
+        break;
+    }
+    return list.slice(0, 5);
+  }, [buildingMetrics, effectiveTop5Criterion]);
 
   // Tier 3 Right Column: Comprehensive Real-Data Scan for Contracts & Residence/CCCD
   const operationalAlerts = useMemo(() => {
@@ -910,21 +985,8 @@ export function OverviewPage({
 
   const quickActions = [
     {
-      id: 'rooms',
-      label: locale === 'en' ? 'Room Map' : 'Sơ đồ phòng',
-      icon: LayoutGrid,
-      boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
-      onClick: () => {
-        if (!canViewRooms) {
-          showToast('Tài khoản chưa được cấp quyền xem Sơ đồ phòng');
-          return;
-        }
-        onNavigate('rooms');
-      },
-    },
-    {
       id: 'excel_billing',
-      label: locale === 'en' ? 'Meter Billing' : 'Chốt điện nước',
+      label: 'Chốt điện nước',
       icon: Zap,
       boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
       onClick: () => {
@@ -943,7 +1005,7 @@ export function OverviewPage({
     },
     {
       id: 'room_history',
-      label: locale === 'en' ? 'Room History' : 'Lịch sử phòng',
+      label: 'Lịch sử phòng',
       icon: CalendarRange,
       boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
       onClick: () => {
@@ -956,7 +1018,7 @@ export function OverviewPage({
     },
     {
       id: 'residence',
-      label: locale === 'en' ? 'Residence & ID' : 'Tạm trú & CCCD',
+      label: 'Tạm trú & CCCD',
       icon: FileCheck2,
       boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
       onClick: () => {
@@ -969,7 +1031,7 @@ export function OverviewPage({
     },
     {
       id: 'vehicles',
-      label: locale === 'en' ? 'Vehicles' : 'Danh sách xe',
+      label: 'Danh sách xe',
       icon: Bike,
       boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
       onClick: () => {
@@ -986,7 +1048,7 @@ export function OverviewPage({
     },
     {
       id: 'finance',
-      label: locale === 'en' ? 'Income & P&L' : 'Thu chi & Lãi lỗ',
+      label: 'Thu chi lãi lỗ',
       icon: Wallet,
       boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
       onClick: () => {
@@ -1007,8 +1069,36 @@ export function OverviewPage({
       },
     },
     {
+      id: 'buildings',
+      label: 'Tòa nhà',
+      icon: Building2,
+      boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
+      onClick: () => {
+        if (canViewBuildings) {
+          onNavigate('buildings');
+        } else if (canCreateBuilding && onOpenAddBuilding) {
+          onOpenAddBuilding();
+        } else {
+          showToast('Tài khoản chưa được cấp quyền xem Quản lý Tòa nhà');
+        }
+      },
+    },
+    {
+      id: 'rooms',
+      label: 'QL phòng',
+      icon: LayoutGrid,
+      boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
+      onClick: () => {
+        if (!canViewRooms) {
+          showToast('Tài khoản chưa được cấp quyền xem Quản lý phòng');
+          return;
+        }
+        onNavigate('rooms');
+      },
+    },
+    {
       id: 'accounts',
-      label: locale === 'en' ? 'Accounts' : 'Tài khoản',
+      label: 'Tài khoản',
       icon: ShieldCheck,
       boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
       onClick: () => {
@@ -1022,18 +1112,16 @@ export function OverviewPage({
       },
     },
     {
-      id: 'buildings',
-      label: locale === 'en' ? 'Buildings' : 'Tòa nhà',
-      icon: Building2,
+      id: 'documents',
+      label: 'Lưu trữ hồ sơ',
+      icon: FolderArchive,
       boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
       onClick: () => {
-        if (canViewBuildings) {
-          onNavigate('buildings');
-        } else if (canCreateBuilding && onOpenAddBuilding) {
-          onOpenAddBuilding();
-        } else {
-          showToast('Tài khoản chưa được cấp quyền xem Quản lý Tòa nhà');
+        if (!canViewDocuments) {
+          showToast('Tài khoản chưa được cấp quyền xem Lưu trữ hồ sơ');
+          return;
         }
+        onNavigate('documents');
       },
     },
   ];
@@ -1089,14 +1177,12 @@ export function OverviewPage({
                   </span>
                 </div>
                 <h1 className="text-base sm:text-xl font-bold tracking-tight text-white truncate">
-                  {locale === 'en'
-                    ? `Hello, ${activeAccount.fullName} 👋`
-                    : `Xin chào, ${activeAccount.fullName} 👋`}
+                  Xin chào, {activeAccount.fullName}
                 </h1>
               </div>
             </div>
 
-            {/* Right: Cloud Status + Notification Bell + VI | EN Switch */}
+            {/* Right: Cloud Status + Notification Bell */}
             <div className="flex items-center gap-2 shrink-0">
               {cloudStatus === 'error' ? (
                 <button
@@ -1146,23 +1232,6 @@ export function OverviewPage({
                   </span>
                 )}
               </button>
-
-              {/* VI | EN Toggle */}
-              <button
-                type="button"
-                onClick={() => setLocale((prev) => (prev === 'vi' ? 'en' : 'vi'))}
-                aria-label="Chuyển ngôn ngữ VI / EN"
-                className="min-h-[36px] px-2.5 py-1 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <VietnamFlagIcon className="w-4 h-3" />
-                <span className={locale === 'vi' ? 'font-bold text-white' : 'text-white/70'}>
-                  VI
-                </span>
-                <span className="text-white/45">|</span>
-                <span className={locale === 'en' ? 'font-bold text-white' : 'text-white/70'}>
-                  EN
-                </span>
-              </button>
             </div>
           </div>
         </header>
@@ -1181,9 +1250,7 @@ export function OverviewPage({
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-[11px] font-medium text-slate-500">
-                    {locale === 'en'
-                      ? 'Active Building / District Scope'
-                      : 'Tòa nhà / Quận đang theo dõi'}
+                    Tòa nhà / Quận đang theo dõi
                   </p>
                   <p className="text-sm sm:text-[15px] font-bold text-[#0F292E] truncate group-hover:text-[#0FA9B3] transition-colors">
                     {activeScopeSummary}
@@ -1273,17 +1340,13 @@ export function OverviewPage({
 
       {/* MAIN BODY CONTENT (padded cleanly on mobile below full-bleed header) */}
       <div className="px-4 md:px-0 space-y-6">
-        {/* CHỨC NĂNG NHANH (2 ROWS x 4 COLUMNS = 8 ICON TILES) */}
+        {/* CHỨC NĂNG NHANH (9 MỤC THEO THỨ TỰ CHUẨN: 3x3 trên Mobile, 9 cột trên Desktop) */}
         <section aria-label="Chức năng nhanh" className="zin-card p-4 sm:p-5 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-bold text-[#0F292E]">
-                {locale === 'en' ? 'Quick Actions' : 'Chức năng nhanh'}
-              </h2>
+              <h2 className="text-base font-bold text-[#0F292E]">Chức năng nhanh</h2>
               <p className="text-xs text-slate-500">
-                {locale === 'en'
-                  ? 'One-tap access to daily property operations'
-                  : 'Truy cập 1 chạm tới các nghiệp vụ quản lý hằng ngày'}
+                Truy cập 1 chạm tới các nghiệp vụ quản lý hằng ngày
               </p>
             </div>
             {canManageContracts && (
@@ -1298,7 +1361,7 @@ export function OverviewPage({
             )}
           </div>
 
-          <div className="grid grid-cols-4 gap-2 sm:gap-4">
+          <div className="grid grid-cols-3 lg:grid-cols-9 gap-2 sm:gap-3">
             {quickActions.map((item) => {
               const Icon = item.icon;
               return (
@@ -1309,7 +1372,7 @@ export function OverviewPage({
                   className="group flex flex-col items-center text-center gap-2 p-2 rounded-2xl hover:bg-[#F4FAFB] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
                 >
                   <span
-                    className={`w-12 h-12 sm:w-14 sm:h-14 rounded-2xl border flex items-center justify-center transition-transform group-hover:-translate-y-0.5 group-active:scale-95 ${item.boxClass}`}
+                    className={`w-12 h-12 sm:w-13 sm:h-13 rounded-2xl border flex items-center justify-center transition-transform group-hover:-translate-y-0.5 group-active:scale-95 ${item.boxClass}`}
                   >
                     <Icon className="w-5 h-5 sm:w-6 sm:h-6" />
                   </span>
@@ -1322,75 +1385,81 @@ export function OverviewPage({
           </div>
         </section>
 
-        {/* TẦNG 2: Hàng thẻ chỉ số KPI */}
+        {/* TẦNG 2: Hàng thẻ chỉ số KPI (2 cặp trên 2 hàng cho cả Mobile & Desktop) */}
         <section
           ref={financeSectionRef}
           aria-label="Thống kê tổng quan"
-          className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${
-            canViewFinance ? 'xl:grid-cols-4' : 'xl:grid-cols-2'
-          }`}
+          className="grid grid-cols-2 gap-3 sm:gap-4"
         >
-          {/* Thẻ 1 - Tỷ lệ lấp phòng (clickable -> scroll & filter vacant) */}
+          {/* Thẻ 1 - Tỷ lệ lấp phòng */}
           <button
             type="button"
             onClick={scrollToVacantRooms}
-            className="zin-card p-5 text-left flex flex-col justify-between gap-4 hover:border-[#0FA9B3]/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
+            className="zin-card p-3.5 sm:p-5 text-left flex flex-col justify-between gap-3 hover:border-[#0FA9B3]/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
           >
-            <div className="flex items-center justify-between gap-3 w-full">
-              <span className="text-sm font-medium text-slate-500">Tỷ lệ lấp phòng</span>
-              <div className="w-9 h-9 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
+            <div className="flex items-center justify-between gap-2 w-full">
+              <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
+                Tỷ lệ lấp phòng
+              </span>
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
                 <Users className="w-4 h-4" />
               </div>
             </div>
-            <div className="w-full">
-              <p className="text-2xl sm:text-[28px] font-bold text-[#0F292E] tabular-nums tracking-tight">
+            <div className="w-full min-w-0">
+              <p className="text-xl sm:text-[26px] font-bold text-[#0F292E] tabular-nums tracking-tight">
                 {stats.occupancyRate}%
               </p>
-              <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-                {stats.occupiedCount}/{stats.totalRooms} phòng đang ở ·{' '}
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums leading-snug">
+                {stats.occupiedCount}/{stats.totalRooms} phòng ·{' '}
                 <span className="font-semibold text-[#0FA9B3]">
-                  Còn {stats.vacantCount} phòng trống
+                  Trống {stats.vacantCount}
                 </span>
               </p>
             </div>
           </button>
 
           {/* Thẻ 2 - Thực thu tháng này + thanh tiến độ */}
-          <div className="zin-card p-5 flex flex-col justify-between gap-3.5">
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-sm font-medium text-slate-500">Thực thu tháng này</span>
-              <div className="w-9 h-9 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center shrink-0">
+          <div className="zin-card p-3.5 sm:p-5 flex flex-col justify-between gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
+                Thực thu tháng này
+              </span>
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center shrink-0">
                 <Wallet className="w-4 h-4" />
               </div>
             </div>
-            <div className="space-y-2">
-              <div className="flex items-baseline gap-1.5 flex-wrap">
-                <p className="text-2xl sm:text-[26px] font-bold text-[#0F292E] tabular-nums tracking-tight">
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex items-baseline gap-1 flex-wrap">
+                <p className="text-base sm:text-[26px] font-bold text-[#0F292E] tabular-nums tracking-tight break-words">
                   {formatVND(stats.actualCollected)}
                 </p>
-                <span className="text-xs text-slate-400 tabular-nums">
+                <span className="hidden sm:inline text-xs text-slate-400 tabular-nums">
                   / {formatVND(stats.expectedTotal)}
                 </span>
               </div>
 
-              <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+              <div className="w-full h-1.5 sm:h-2 rounded-full bg-slate-100 overflow-hidden">
                 <div
                   className="h-full rounded-full bg-[#0FA9B3] transition-all duration-300"
                   style={{ width: `${stats.collectionProgress}%` }}
                 />
               </div>
 
-              <p className="text-xs text-slate-500 tabular-nums flex items-center justify-between gap-2">
-                <span>
+              <p className="text-[11px] sm:text-xs text-slate-500 tabular-nums flex items-center justify-between gap-1.5">
+                <span className="truncate">
                   {stats.unpaidCount > 0 ? (
                     <>
-                      Còn <span className="font-semibold text-amber-700">{stats.unpaidCount} phòng chưa đóng</span>
+                      <span className="font-semibold text-amber-700">
+                        {stats.unpaidCount} phòng chưa đóng
+                      </span>
                     </>
                   ) : (
-                    <span className="font-semibold text-[#0FA9B3]">Đã thu đủ 100% tháng này</span>
+                    <span className="font-semibold text-[#0FA9B3]">Thu đủ 100%</span>
                   )}
                 </span>
-                <span className="font-semibold text-slate-700">{stats.collectionProgress}%</span>
+                <span className="font-semibold text-slate-700 shrink-0">
+                  {stats.collectionProgress}%
+                </span>
               </p>
             </div>
           </div>
@@ -1407,32 +1476,36 @@ export function OverviewPage({
                 );
                 setShowExpenseModal(true);
               }}
-              className="zin-card p-5 text-left flex flex-col justify-between gap-4 hover:border-[#0FA9B3]/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
+              className="zin-card p-3.5 sm:p-5 text-left flex flex-col justify-between gap-3 hover:border-[#0FA9B3]/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
             >
-              <div className="flex items-center justify-between gap-3 w-full">
-                <span className="text-sm font-medium text-slate-500">Tổng chi phí tháng</span>
-                <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+              <div className="flex items-center justify-between gap-2 w-full">
+                <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
+                  Tổng chi phí tháng
+                </span>
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
                   <Receipt className="w-4 h-4" />
                 </div>
               </div>
-              <div className="w-full">
-                <p className="text-2xl sm:text-[28px] font-bold text-[#0F292E] tabular-nums tracking-tight">
+              <div className="w-full min-w-0">
+                <p className="text-base sm:text-[26px] font-bold text-[#0F292E] tabular-nums tracking-tight break-words">
                   {formatVND(stats.totalExpense)}
                 </p>
-                <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-                  Gồm {scopedExpenses.length} khoản chi vận hành & bảo trì · Bấm để xem
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums leading-snug">
+                  {scopedExpenses.length} khoản chi · Bấm để xem
                 </p>
               </div>
             </button>
           )}
 
-          {/* Thẻ 4 - Lợi nhuận ròng tạm tính (chỉ hiện nếu có quyền xem tài chính) */}
+          {/* Thẻ 4 - Lợi nhuận tạm tính (chỉ hiện nếu có quyền xem tài chính) */}
           {canViewFinance && (
-            <div className="zin-card p-5 flex flex-col justify-between gap-4">
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-sm font-medium text-slate-500">Lợi nhuận ròng tạm tính</span>
+            <div className="zin-card p-3.5 sm:p-5 flex flex-col justify-between gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
+                  Lợi nhuận tạm tính
+                </span>
                 <div
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center shrink-0 ${
                     stats.netProfit >= 0
                       ? 'bg-emerald-50 text-[#0FA9B3]'
                       : 'bg-rose-50 text-rose-600'
@@ -1441,23 +1514,205 @@ export function OverviewPage({
                   <TrendingUp className="w-4 h-4" />
                 </div>
               </div>
-              <div>
+              <div className="min-w-0">
                 <p
-                  className={`text-2xl sm:text-[28px] font-bold tabular-nums tracking-tight ${
+                  className={`text-base sm:text-[26px] font-bold tabular-nums tracking-tight break-words ${
                     stats.netProfit >= 0 ? 'text-[#0FA9B3]' : 'text-rose-600'
                   }`}
                 >
                   {formatVND(stats.netProfit)}
                 </p>
-                <p className="text-xs text-slate-500 mt-1.5">
+                <p className="text-[11px] sm:text-xs text-slate-500 mt-1 leading-snug">
                   {stats.netProfit >= 0
-                    ? 'Thực thu tháng này trừ tổng chi phí'
-                    : 'Chi phí hiện đang vượt số tiền đã thu'}
+                    ? 'Thực thu trừ tổng chi phí'
+                    : 'Chi phí vượt thực thu'}
                 </p>
               </div>
             </div>
           )}
         </section>
+
+        {/* TOP 5 CĂN NHÀ (Xếp hạng theo tiêu chí vận hành & tài chính) */}
+        {buildings.length > 0 && (
+          <section aria-label="Top 5 căn nhà" className="zin-card p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200/70 text-[#F59E0B] flex items-center justify-center shrink-0">
+                  <Trophy className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-[#0F292E]">Top 5 căn nhà</h2>
+                  <p className="text-xs text-slate-500">
+                    Xếp hạng hiệu suất vận hành theo tiêu chí (chạm để lọc nhanh)
+                  </p>
+                </div>
+              </div>
+              {canViewBuildings && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('buildings')}
+                  className="min-h-[34px] px-3 py-1 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] hover:bg-[#E6F7F8] text-xs font-semibold text-[#0B8A93] inline-flex items-center gap-1 self-start sm:self-auto shrink-0 transition-colors"
+                >
+                  <span>Quản lý tòa nhà</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* 5 Ranking Tabs */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {(
+                [
+                  ...(canViewFinance
+                    ? ([
+                        { id: 'profit_desc', label: 'Lợi nhuận cao nhất' },
+                        { id: 'profit_asc', label: 'Lợi nhuận thấp nhất' },
+                      ] as const)
+                    : []),
+                  { id: 'occ_desc', label: 'Lấp phòng cao nhất' },
+                  { id: 'occ_asc', label: 'Lấp phòng thấp nhất' },
+                  { id: 'lease_asc', label: 'Sắp hết hạn hợp đồng' },
+                ] as const
+              ).map((tab) => {
+                const active = effectiveTop5Criterion === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setTop5Criterion(tab.id)}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                      active
+                        ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                        : 'bg-white border-[#D9EFF1] text-slate-600 hover:bg-[#F4FAFB]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Top 5 Rows */}
+            <div className="divide-y divide-slate-100 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/40 overflow-hidden">
+              {top5Buildings.map((item, idx) => {
+                const isScoped = selectedBuildingFilter === item.building.id;
+                const rank = idx + 1;
+                const isLeaseTab = effectiveTop5Criterion === 'lease_asc';
+                const isOccTab =
+                  effectiveTop5Criterion === 'occ_desc' ||
+                  effectiveTop5Criterion === 'occ_asc';
+
+                let leaseBadgeText = 'Chưa có ngày hết hạn';
+                let leaseBadgeClass = 'bg-slate-100 text-slate-600 border-slate-200';
+                if (item.leaseDaysLeft !== null) {
+                  if (item.leaseDaysLeft < 0) {
+                    leaseBadgeText = `Quá hạn ${Math.abs(item.leaseDaysLeft)} ngày`;
+                    leaseBadgeClass = 'bg-rose-50 text-rose-700 border-rose-200';
+                  } else if (item.leaseDaysLeft === 0) {
+                    leaseBadgeText = 'Hết hạn hôm nay';
+                    leaseBadgeClass = 'bg-rose-50 text-rose-700 border-rose-200';
+                  } else if (item.leaseDaysLeft <= 30) {
+                    leaseBadgeText = `Còn ${item.leaseDaysLeft} ngày`;
+                    leaseBadgeClass = 'bg-rose-50 text-rose-700 border-rose-200';
+                  } else if (item.leaseDaysLeft <= 60) {
+                    leaseBadgeText = `Còn ${item.leaseDaysLeft} ngày`;
+                    leaseBadgeClass = 'bg-amber-50 text-amber-800 border-amber-200';
+                  } else {
+                    leaseBadgeText = `Còn ${item.leaseDaysLeft} ngày`;
+                    leaseBadgeClass = 'bg-[#E6F7F8] text-[#0B8A93] border-[#B2E5E8]';
+                  }
+                }
+
+                return (
+                  <button
+                    key={item.building.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedDistrictFilter('all');
+                      setSelectedBuildingFilter(item.building.id);
+                      showToast(`Đang lọc tổng quan theo ${item.shortName}`);
+                    }}
+                    className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors ${
+                      isScoped ? 'bg-[#E6F7F8]/70' : 'hover:bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`w-7 h-7 rounded-lg text-xs font-bold flex items-center justify-center shrink-0 tabular-nums ${
+                          rank === 1
+                            ? 'bg-[#F59E0B] text-white'
+                            : rank === 2
+                              ? 'bg-[#0FA9B3] text-white'
+                              : rank === 3
+                                ? 'bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8]'
+                                : 'bg-white text-slate-600 border border-[#D9EFF1]'
+                        }`}
+                      >
+                        #{rank}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs sm:text-sm font-bold text-[#0F292E] truncate">
+                            {item.shortName}
+                          </span>
+                          {item.district && (
+                            <span className="px-1.5 py-0.5 rounded bg-white border border-[#D9EFF1] text-[10px] font-semibold text-[#0B8A93] whitespace-nowrap">
+                              {item.district}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 tabular-nums truncate">
+                          {item.occupiedCount}/{item.totalRooms} phòng đang ở · Trống{' '}
+                          {item.vacantCount}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      {isLeaseTab ? (
+                        <div className="flex flex-col items-end gap-0.5">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[11px] font-bold tabular-nums ${leaseBadgeClass}`}
+                          >
+                            <Clock className="w-3 h-3" />
+                            {leaseBadgeText}
+                          </span>
+                          {item.building.leaseEnd && (
+                            <span className="text-[10px] text-slate-400 tabular-nums">
+                              Hết hạn: {item.building.leaseEnd}
+                            </span>
+                          )}
+                        </div>
+                      ) : isOccTab ? (
+                        <div>
+                          <p className="text-sm font-bold text-[#0FA9B3] tabular-nums">
+                            {item.occupancyRate}%
+                          </p>
+                          <p className="text-[11px] text-slate-500 tabular-nums">
+                            {item.occupiedCount}/{item.totalRooms} phòng
+                          </p>
+                        </div>
+                      ) : (
+                        <div>
+                          <p
+                            className={`text-xs sm:text-sm font-bold tabular-nums ${
+                              item.netProfit >= 0 ? 'text-[#0FA9B3]' : 'text-rose-600'
+                            }`}
+                          >
+                            {formatVND(item.netProfit)}
+                          </p>
+                          <p className="hidden sm:block text-[11px] text-slate-500 tabular-nums">
+                            Thu {formatVND(item.actualCollected)} · Chi {formatVND(item.totalExpense)}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* TẦNG 3: Khu vực "Việc cần xử lý ngay" (Action Center - 2 cột) */}
         <section

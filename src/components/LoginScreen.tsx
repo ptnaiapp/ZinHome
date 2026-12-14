@@ -2,66 +2,24 @@ import React, { useState } from 'react';
 import { AlertCircle, Check, CircleUserRound, Eye, EyeOff, Loader2, Lock } from 'lucide-react';
 import { getRememberedLogin, useStore } from '../context/StoreContext';
 
-type LoginLocale = 'vi' | 'en';
-
-const COPY: Record<
-  LoginLocale,
-  {
-    subtitle: string;
-    heading: string;
-    accountLabel: string;
-    accountPlaceholder: string;
-    passwordLabel: string;
-    passwordPlaceholder: string;
-    rememberLabel: string;
-    submitBtn: string;
-    submittingBtn: string;
-    internalNotice: string;
-    versionPrefix: string;
-    statusConnected: string;
-    statusConnecting: string;
-    statusOffline: string;
-    showPassAria: string;
-    hidePassAria: string;
-  }
-> = {
-  vi: {
-    subtitle: 'Quản lý BĐS cho thuê',
-    heading: 'ĐĂNG NHẬP',
-    accountLabel: 'Tài khoản',
-    accountPlaceholder: 'Nhập tên đăng nhập...',
-    passwordLabel: 'Mật khẩu',
-    passwordPlaceholder: 'Nhập mật khẩu...',
-    rememberLabel: 'Lưu tài khoản',
-    submitBtn: 'Đăng nhập',
-    submittingBtn: 'Đang đăng nhập...',
-    internalNotice: 'Hệ thống nội bộ — Tài khoản do Quản trị viên cấp',
-    versionPrefix: 'Phiên bản 2.1.0',
-    statusConnected: 'Đã kết nối...',
-    statusConnecting: 'Đang kết nối...',
-    statusOffline: 'Chế độ ngoại tuyến...',
-    showPassAria: 'Hiện mật khẩu',
-    hidePassAria: 'Ẩn mật khẩu',
-  },
-  en: {
-    subtitle: 'Rental Property Management',
-    heading: 'SIGN IN',
-    accountLabel: 'Account',
-    accountPlaceholder: 'Enter username...',
-    passwordLabel: 'Password',
-    passwordPlaceholder: 'Enter password...',
-    rememberLabel: 'Remember account',
-    submitBtn: 'Sign In',
-    submittingBtn: 'Signing in...',
-    internalNotice: 'Internal system — Accounts issued by Administrator',
-    versionPrefix: 'Version 2.1.0',
-    statusConnected: 'Connected...',
-    statusConnecting: 'Connecting...',
-    statusOffline: 'Offline mode...',
-    showPassAria: 'Show password',
-    hidePassAria: 'Hide password',
-  },
-};
+const LOGIN_COPY = {
+  subtitle: 'Quản lý BĐS cho thuê',
+  heading: 'ĐĂNG NHẬP',
+  accountLabel: 'Tài khoản',
+  accountPlaceholder: 'Nhập tên đăng nhập...',
+  passwordLabel: 'Mật khẩu',
+  passwordPlaceholder: 'Nhập mật khẩu...',
+  rememberLabel: 'Lưu tài khoản',
+  submitBtn: 'Đăng nhập',
+  submittingBtn: 'Đang đăng nhập...',
+  internalNotice: 'Hệ thống nội bộ — Tài khoản do Quản trị viên cấp',
+  versionPrefix: 'Phiên bản 2.1.0',
+  statusConnected: 'Đã kết nối...',
+  statusConnecting: 'Đang kết nối...',
+  statusOffline: 'Chế độ ngoại tuyến...',
+  showPassAria: 'Hiện mật khẩu',
+  hidePassAria: 'Ẩn mật khẩu',
+} as const;
 
 function ZinHomeLogoMark() {
   return (
@@ -120,23 +78,6 @@ function ZinHomeLogoMark() {
         stroke="#FFFFFF"
         strokeWidth="3.2"
         strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-function VietnamFlagIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 16"
-      className="w-5 h-3.5 rounded-[3px] shadow-xs shrink-0"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-hidden="true"
-    >
-      <rect width="24" height="16" rx="2" fill="#DA251D" />
-      <polygon
-        points="12,3.1 13.15,6.6 16.85,6.6 13.85,8.75 15,12.25 12,10.1 9,12.25 10.15,8.75 7.15,6.6 10.85,6.6"
-        fill="#FFCD00"
       />
     </svg>
   );
@@ -234,7 +175,6 @@ export function LoginScreen() {
   } = useStore();
   const initialRemember = getRememberedLogin();
 
-  const [locale, setLocale] = useState<LoginLocale>('vi');
   const [identifier, setIdentifier] = useState(initialRemember.identifier);
   const [password, setPassword] = useState('');
   const [rememberAccount, setRememberAccount] = useState(initialRemember.remember);
@@ -242,7 +182,7 @@ export function LoginScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const t = COPY[locale];
+  const t = LOGIN_COPY;
   const activeAlert = errorMsg || forcedLogoutNotice;
 
   const connectionLabel =
@@ -271,38 +211,7 @@ export function LoginScreen() {
   return (
     <div className="relative min-h-screen w-full overflow-x-hidden bg-gradient-to-b from-[#0FA9B3] via-[#0D99A2] to-[#0B8A93] flex flex-col justify-between px-4 py-5 sm:px-6 sm:py-7">
       <DecorativeTealWaves />
-
-      {/* Top Bar: Language Toggle */}
-      <header className="relative z-10 w-full max-w-6xl mx-auto flex justify-end">
-        <div
-          role="group"
-          aria-label="Ngôn ngữ"
-          className="inline-flex items-center gap-2 rounded-full border border-white/35 bg-white/15 backdrop-blur-md px-3 py-1.5 text-xs shadow-xs"
-        >
-          <VietnamFlagIcon />
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setLocale('vi')}
-              className={`px-0.5 transition-colors cursor-pointer ${
-                locale === 'vi' ? 'font-bold text-white' : 'font-medium text-white/70 hover:text-white'
-              }`}
-            >
-              VI
-            </button>
-            <span className="text-white/40 select-none">|</span>
-            <button
-              type="button"
-              onClick={() => setLocale('en')}
-              className={`px-0.5 transition-colors cursor-pointer ${
-                locale === 'en' ? 'font-bold text-white' : 'font-medium text-white/70 hover:text-white'
-              }`}
-            >
-              EN
-            </button>
-          </div>
-        </div>
-      </header>
+      <div className="h-2 shrink-0" aria-hidden="true" />
 
       {/* Center Brand + Login Card */}
       <main className="relative z-10 flex-1 flex flex-col items-center justify-center py-4 sm:py-6">

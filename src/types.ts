@@ -13,6 +13,7 @@ export type NavTab =
   | 'room_history'
   | 'residence'
   | 'assets'
+  | 'documents'
   | 'accounts';
 export type WaterMode = 'meter' | 'per_person';
 export type RoomWaterBillingMode = 'building_default' | 'meter' | 'per_person';
@@ -53,6 +54,11 @@ export interface AccountPermissions {
     view: boolean;
     create: boolean;
     edit: boolean;
+    delete: boolean;
+  };
+  documents?: {
+    view: boolean;
+    create: boolean;
     delete: boolean;
   };
   accounts: {
@@ -306,6 +312,43 @@ export interface AssetItem {
   condition: AssetCondition;
   note: string;
 }
+
+export type ArchiveDocumentCategory =
+  | 'contract'
+  | 'cccd'
+  | 'media'
+  | 'building_doc'
+  | 'other';
+
+export type ArchiveDocumentMediaKind = 'image' | 'video' | 'document';
+
+export interface ArchiveDocument {
+  id: string;
+  ownerId: string;
+  buildingId: string;
+  roomId: string;
+  roomCode: string;
+  tenantName: string;
+  category: ArchiveDocumentCategory;
+  fileName: string;
+  mimeType: string;
+  mediaKind: ArchiveDocumentMediaKind;
+  fileSize: number;
+  inlineDataUrl?: string;
+  localFileKey?: string;
+  externalUrl?: string;
+  note: string;
+  uploadedBy: string;
+  createdAt: string;
+}
+
+export const ARCHIVE_CATEGORY_LABELS: Record<ArchiveDocumentCategory, string> = {
+  contract: 'Hợp đồng',
+  cccd: 'CCCD',
+  media: 'Hình ảnh / Video',
+  building_doc: 'Giấy tờ tòa nhà',
+  other: 'Khác',
+};
 
 export const LIMITS = {
   NAME_MAX: 120,
@@ -1034,10 +1077,11 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
           editMembers: true,
           calculateBilling: true,
         },
-        residence: { view: true, create: true, edit: true, delete: true },
-        assets: { view: true, create: true, edit: true, delete: true },
-        accounts: { manage: true },
-      };
+    residence: { view: true, create: true, edit: true, delete: true },
+    assets: { view: true, create: true, edit: true, delete: true },
+    documents: { view: true, create: true, delete: true },
+    accounts: { manage: true },
+  };
     case 'manager':
       return {
         overview: { view: true, viewProfitAndExpenses: false },
@@ -1053,6 +1097,7 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
         },
         residence: { view: true, create: true, edit: true, delete: false },
         assets: { view: true, create: true, edit: true, delete: false },
+        documents: { view: true, create: true, delete: false },
         accounts: { manage: false },
       };
     case 'accountant':
@@ -1070,6 +1115,7 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
         },
         residence: { view: true, create: false, edit: false, delete: false },
         assets: { view: true, create: false, edit: false, delete: false },
+        documents: { view: true, create: false, delete: false },
         accounts: { manage: false },
       };
     case 'staff':
@@ -1087,6 +1133,7 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
         },
         residence: { view: true, create: true, edit: true, delete: false },
         assets: { view: true, create: false, edit: true, delete: false },
+        documents: { view: true, create: true, delete: false },
         accounts: { manage: false },
       };
     case 'viewer':
@@ -1105,6 +1152,7 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
         },
         residence: { view: false, create: false, edit: false, delete: false },
         assets: { view: true, create: false, edit: false, delete: false },
+        documents: { view: true, create: false, delete: false },
         accounts: { manage: false },
       };
   }
@@ -1150,6 +1198,11 @@ export function normalizeAccountPermissions(
       create: raw.assets?.create ?? base.assets.create,
       edit: raw.assets?.edit ?? base.assets.edit,
       delete: raw.assets?.delete ?? base.assets.delete,
+    },
+    documents: {
+      view: raw.documents?.view ?? base.documents?.view ?? true,
+      create: raw.documents?.create ?? base.documents?.create ?? false,
+      delete: raw.documents?.delete ?? base.documents?.delete ?? false,
     },
     accounts: {
       manage: role === 'admin',

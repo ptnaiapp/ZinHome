@@ -25,6 +25,7 @@ import {
   AccountPermissions,
   AccountRole,
   AccountStatus,
+  ArchiveDocument,
   AssetItem,
   Building,
   CloudSyncStatus,
@@ -61,6 +62,7 @@ import {
   stripUndefined,
   testFirestoreConnection,
 } from '../lib/firebase';
+import { deleteLocalFileData } from '../lib/documentStorage';
 import { clearPersistedNavState } from '../lib/navStatePersistence';
 import {
   BUILDING_EXTERIOR_SAMPLE,
@@ -182,6 +184,7 @@ interface WorkspaceData {
   assets: AssetItem[];
   accounts: StaffAccount[];
   roomHistories: RoomHistoryRecord[];
+  documents: ArchiveDocument[];
 }
 
 interface StoreContextValue extends WorkspaceData {
@@ -287,6 +290,10 @@ interface StoreContextValue extends WorkspaceData {
     note: string
   ) => Promise<void>;
   deleteAsset: (assetId: string) => Promise<void>;
+
+  saveArchiveDocument: (docItem: ArchiveDocument, isNew?: boolean) => Promise<boolean>;
+  saveArchiveDocumentsBatch: (docItems: ArchiveDocument[]) => Promise<boolean>;
+  deleteArchiveDocument: (docId: string) => Promise<void>;
 }
 
 export interface BatchRoomBillingUpdate {
@@ -652,6 +659,7 @@ function loadLocalWorkspace(): WorkspaceData {
           roomHistories: Array.isArray(parsed.roomHistories)
             ? parsed.roomHistories
             : sampleSeed.roomHistories,
+          documents: Array.isArray(parsed.documents) ? parsed.documents : [],
         };
       }
     }
@@ -662,6 +670,7 @@ function loadLocalWorkspace(): WorkspaceData {
   return {
     ...seed,
     invoices: buildInitialInvoices(seed.rooms, seed.buildings),
+    documents: [],
   };
 }
 
@@ -933,6 +942,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       assets: [],
       users: [],
       room_histories: [],
+      documents: [],
     };
 
     const allKeys: CloudColKey[] = [
@@ -944,6 +954,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       'assets',
       'users',
       'room_histories',
+      'documents',
     ];
 
     const applyCloudSnapshot = () => {
@@ -983,6 +994,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const residences = cloudCache.residents as unknown as ResidenceRecord[];
       const assets = cloudCache.assets as unknown as AssetItem[];
       const roomHistories = cloudCache.room_histories as unknown as RoomHistoryRecord[];
+      const documents = (cloudCache.documents as unknown as ArchiveDocument[]).sort((a, b) =>
+        (b.createdAt || '').localeCompare(a.createdAt || '')
+      );
 
       const accounts =
         cloudCache.users.length > 0
@@ -1005,6 +1019,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         assets,
         accounts,
         roomHistories,
+        documents,
       });
     };
 
@@ -1078,6 +1093,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         payload: stripUndefined({ ...h }),
       })
     );
+    snapshot.documents.forEach((d) =>
+      ops.push({
+        col: FIRESTORE_COLLECTIONS.documents,
+        id: d.id,
+        payload: stripUndefined({ ...d }),
+      })
+    );
 
     for (const op of ops) {
       if (!checkPayloadSize(op.payload)) {
@@ -1113,6 +1135,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const fresh: WorkspaceData = {
       ...seed,
       invoices: buildInitialInvoices(seed.rooms, seed.buildings),
+      documents: [],
     };
     setData(fresh);
     setActiveAccountId('acc_admin');
@@ -1152,6 +1175,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         residences: data.residences,
         assets: data.assets,
         roomHistories: data.roomHistories,
+        documents: data.documents,
       };
     }
     const allowedSet = new Set(activeAccount.allowedBuildingIds);
@@ -1163,6 +1187,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       residences: data.residences.filter((res) => allowedSet.has(res.buildingId)),
       assets: data.assets.filter((a) => allowedSet.has(a.buildingId)),
       roomHistories: data.roomHistories.filter((h) => allowedSet.has(h.buildingId)),
+      documents: data.documents.filter((d) => !d.buildingId || allowedSet.has(d.buildingId)),
     };
   }, [data, activeAccount]);
 
@@ -1638,6 +1663,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const historyIdsToDelete = data.roomHistories
         .filter((h) => h.buildingId === buildingId)
         .map((h) => h.id);
+      const docIdsToDelete = data.documents
+        .filter((d) => d.buildingId === buildingId)
+        .map((d) => d.id);
 
       setData((prev) => ({
         ...prev,
@@ -1648,6 +1676,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         residences: prev.residences.filter((r) => r.buildingId !== buildingId),
         assets: prev.assets.filter((a) => a.buildingId !== buildingId),
         roomHistories: prev.roomHistories.filter((h) => h.buildingId !== buildingId),
+        documents: prev.documents.filter((d) => d.buildingId !== buildingId),
       }));
 
       beginWrite();
@@ -1660,6 +1689,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ...resIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.residents, id)),
           ...assetIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.assets, id)),
           ...historyIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.room_histories, id)),
+          ...docIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.documents, id)),
         ];
         const CHUNK_SIZE = 400;
         for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
@@ -1680,6 +1710,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       data.residences,
       data.assets,
       data.roomHistories,
+      data.documents,
       beginWrite,
       endWrite,
       showToast,
@@ -3229,6 +3260,135 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [beginWrite, endWrite, showToast]
   );
 
+  const saveArchiveDocument = useCallback(
+    async (docItem: ArchiveDocument, isNew = true): Promise<boolean> => {
+      const clean: ArchiveDocument = stripUndefined({
+        ...docItem,
+        id: docItem.id || createSafeId('doc'),
+        ownerId: docItem.ownerId || DEFAULT_OWNER_ID,
+        buildingId: docItem.buildingId || '',
+        roomId: docItem.roomId || '',
+        roomCode: clampStr((docItem.roomCode || '').trim(), LIMITS.CODE_MAX),
+        tenantName: clampStr((docItem.tenantName || '').trim(), LIMITS.NAME_MAX),
+        fileName: clampStr((docItem.fileName || 'tai-lieu').trim(), 200),
+        mimeType: clampStr(docItem.mimeType || 'application/octet-stream', 120),
+        note: clampStr((docItem.note || '').trim(), LIMITS.NOTE_MAX),
+        uploadedBy: clampStr((docItem.uploadedBy || activeAccount.fullName).trim(), LIMITS.NAME_MAX),
+        createdAt: docItem.createdAt || new Date().toISOString(),
+      });
+
+      if (!checkPayloadSize(clean)) {
+        return false;
+      }
+
+      setData((prev) => ({
+        ...prev,
+        documents: isNew
+          ? [clean, ...prev.documents]
+          : prev.documents.map((d) => (d.id === clean.id ? clean : d)),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.documents, clean.id),
+          {
+            ...clean,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast(isNew ? `Đã lưu hồ sơ "${clean.fileName}"` : `Đã cập nhật "${clean.fileName}"`);
+        return true;
+      } catch (err) {
+        endWrite(err);
+        return false;
+      }
+    },
+    [activeAccount.fullName, beginWrite, endWrite, checkPayloadSize, showToast]
+  );
+
+  const saveArchiveDocumentsBatch = useCallback(
+    async (docItems: ArchiveDocument[]): Promise<boolean> => {
+      if (docItems.length === 0) return true;
+      const cleaned = docItems.map((docItem) =>
+        stripUndefined({
+          ...docItem,
+          id: docItem.id || createSafeId('doc'),
+          ownerId: docItem.ownerId || DEFAULT_OWNER_ID,
+          buildingId: docItem.buildingId || '',
+          roomId: docItem.roomId || '',
+          roomCode: clampStr((docItem.roomCode || '').trim(), LIMITS.CODE_MAX),
+          tenantName: clampStr((docItem.tenantName || '').trim(), LIMITS.NAME_MAX),
+          fileName: clampStr((docItem.fileName || 'tai-lieu').trim(), 200),
+          mimeType: clampStr(docItem.mimeType || 'application/octet-stream', 120),
+          note: clampStr((docItem.note || '').trim(), LIMITS.NOTE_MAX),
+          uploadedBy: clampStr((docItem.uploadedBy || activeAccount.fullName).trim(), LIMITS.NAME_MAX),
+          createdAt: docItem.createdAt || new Date().toISOString(),
+        })
+      );
+
+      for (const item of cleaned) {
+        if (!checkPayloadSize(item)) return false;
+      }
+
+      setData((prev) => ({
+        ...prev,
+        documents: [...cleaned, ...prev.documents],
+      }));
+
+      beginWrite();
+      try {
+        const CHUNK_SIZE = 100;
+        for (let i = 0; i < cleaned.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          cleaned.slice(i, i + CHUNK_SIZE).forEach((item) => {
+            batch.set(
+              doc(db, FIRESTORE_COLLECTIONS.documents, item.id),
+              {
+                ...item,
+                _updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          });
+          await batch.commit();
+        }
+        endWrite();
+        showToast(`Đã tải lên & đồng bộ ${cleaned.length} tệp hồ sơ lên Cloud`);
+        return true;
+      } catch (err) {
+        endWrite(err);
+        return false;
+      }
+    },
+    [activeAccount.fullName, beginWrite, endWrite, checkPayloadSize, showToast]
+  );
+
+  const deleteArchiveDocument = useCallback(
+    async (docId: string) => {
+      const target = data.documents.find((d) => d.id === docId);
+      setData((prev) => ({
+        ...prev,
+        documents: prev.documents.filter((d) => d.id !== docId),
+      }));
+      if (target?.localFileKey) {
+        void deleteLocalFileData(target.localFileKey);
+      }
+
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.documents, docId));
+        endWrite();
+        showToast('Đã xóa tệp khỏi Lưu trữ hồ sơ');
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [data.documents, beginWrite, endWrite, showToast]
+  );
+
   return (
     <StoreContext.Provider
       value={{
@@ -3239,6 +3399,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         residences: scopedWorkspace.residences,
         assets: scopedWorkspace.assets,
         roomHistories: scopedWorkspace.roomHistories,
+        documents: scopedWorkspace.documents,
         accounts: data.accounts,
         allBuildings: data.buildings,
         activeAccount,
@@ -3284,6 +3445,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         saveAsset,
         updateAssetCondition,
         deleteAsset,
+        saveArchiveDocument,
+        saveArchiveDocumentsBatch,
+        deleteArchiveDocument,
       }}
     >
       {children}

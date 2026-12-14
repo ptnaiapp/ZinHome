@@ -9,6 +9,7 @@ import {
   CloudOff,
   CloudUpload,
   FileCheck2,
+  FolderArchive,
   Home,
   LayoutGrid,
   LogOut,
@@ -44,6 +45,7 @@ const SIDEBAR_ITEMS: {
   { id: 'room_history', label: 'Lịch sử phòng', icon: CalendarRange },
   { id: 'residence', label: 'Tạm trú & Giấy tờ', icon: FileCheck2 },
   { id: 'assets', label: 'Tài sản thiết bị', icon: Package },
+  { id: 'documents', label: 'Lưu trữ hồ sơ', icon: FolderArchive },
   { id: 'accounts', label: 'Quản lý tài khoản', icon: ShieldCheck },
 ];
 
@@ -86,6 +88,11 @@ export function Layout({
         return activePermissions.residence.view;
       case 'assets':
         return activePermissions.assets.view;
+      case 'documents':
+        return (
+          activeAccount.role === 'admin' ||
+          (activePermissions.documents?.view ?? true)
+        );
       case 'accounts':
         return activeAccount.role === 'admin' && activePermissions.accounts.manage;
       default:
@@ -103,6 +110,7 @@ export function Layout({
     activeTab === 'buildings' ||
     activeTab === 'room_history' ||
     activeTab === 'residence' ||
+    activeTab === 'documents' ||
     activeTab === 'accounts';
 
   const renderCloudBadge = (compact = false) => {
@@ -672,6 +680,33 @@ export function Layout({
                       </p>
                       <p className="text-xs text-slate-500 truncate">
                         Quản lý CCCD, khai báo tạm trú & hợp đồng thuê
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
+
+              {canViewTab('documents') && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigateFromDrawer('documents')}
+                  className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                    activeTab === 'documents'
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                      : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-[#0F292E]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
+                      <FolderArchive className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#0F292E] truncate">
+                        Lưu trữ hồ sơ
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        Kho hợp đồng, CCCD, ảnh/video & tải xuống hàng loạt
                       </p>
                     </div>
                   </div>
