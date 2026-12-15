@@ -45,7 +45,7 @@ import {
   compressImageFile,
 } from '../lib/documentStorage';
 import { estimateFirestoreDocBytes, MAX_FIRESTORE_DOC_BYTES } from '../lib/firebase';
-import { DEFAULT_HOUSE_RULES } from '../data/sampleData';
+import { BUILDING_FLOORPLAN_SAMPLE, DEFAULT_HOUSE_RULES } from '../data/sampleData';
 import { DistrictPicker } from './DistrictPicker';
 import { BuildingSchematicPreview } from './BuildingSchematicPreview';
 
@@ -130,7 +130,7 @@ export function BuildingDetailModal({
   initialTab = 'media',
   onClose,
 }: BuildingDetailModalProps) {
-  const { rooms, saveBuilding, deleteBuilding, showToast, activePermissions } = useStore();
+  const { buildings, rooms, saveBuilding, deleteBuilding, showToast, activePermissions } = useStore();
   const canEdit = activePermissions.buildings.edit;
   const canDelete = activePermissions.buildings.delete;
   const canViewLandlordAndLease = activePermissions.buildings.viewLandlordAndLease;
@@ -138,6 +138,10 @@ export function BuildingDetailModal({
   const canEditPccc = activePermissions.buildings.edit || activePermissions.assets.edit;
   const canDeletePccc = activePermissions.buildings.edit || activePermissions.assets.delete;
   const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
+  const liveBuilding = useMemo(
+    () => buildings.find((b) => b.id === building.id) || building,
+    [buildings, building]
+  );
   const [draft, setDraft] = useState<Building>(() => ({
     ...building,
     district: getEffectiveBuildingDistrict(building),
@@ -161,6 +165,36 @@ export function BuildingDetailModal({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
 
+  // Keep structural floor/layout metadata synced when Firestore updates liveBuilding externally
+  const lastSyncedStructureRef = useRef<string>(
+    JSON.stringify({
+      floors: liveBuilding.floors ?? null,
+      totalFloors: liveBuilding.totalFloors,
+    })
+  );
+  useEffect(() => {
+    const incomingSig = JSON.stringify({
+      floors: liveBuilding.floors ?? null,
+      totalFloors: liveBuilding.totalFloors,
+    });
+    if (incomingSig === lastSyncedStructureRef.current) return;
+    lastSyncedStructureRef.current = incomingSig;
+    setDraft((prev) => ({
+      ...prev,
+      floors: liveBuilding.floors,
+      totalFloors: liveBuilding.totalFloors,
+      freeVehiclesPerRoom: liveBuilding.freeVehiclesPerRoom ?? prev.freeVehiclesPerRoom,
+      vehicleFee: liveBuilding.vehicleFee ?? liveBuilding.defaultParkingFee ?? prev.vehicleFee,
+      defaultParkingFee: liveBuilding.defaultParkingFee,
+    }));
+  }, [
+    liveBuilding.floors,
+    liveBuilding.totalFloors,
+    liveBuilding.freeVehiclesPerRoom,
+    liveBuilding.vehicleFee,
+    liveBuilding.defaultParkingFee,
+  ]);
+
   // PCCC form state
   const [showAddPccc, setShowAddPccc] = useState(false);
   const [editingPcccId, setEditingPcccId] = useState<string | null>(null);
@@ -179,8 +213,11 @@ export function BuildingDetailModal({
     draft.images.length > 0 ? Math.min(Math.max(0, slideIdx), draft.images.length - 1) : 0;
   const activeSlideSrc = useResolvedSrc(draft.images[safeSlideIdx] || '');
   const floorPlanSrc = useResolvedSrc(draft.floorPlanImage || '');
+  const trimmedFloorPlan = (draft.floorPlanImage || '').trim();
   const hasCustomFloorPlan =
-    Boolean(floorPlanSrc) && !draft.images.includes((draft.floorPlanImage || '').trim());
+    Boolean(floorPlanSrc) &&
+    trimmedFloorPlan !== BUILDING_FLOORPLAN_SAMPLE &&
+    !draft.images.includes(trimmedFloorPlan);
 
   const buildingRooms = useMemo(
     () =>
@@ -195,6 +232,12 @@ export function BuildingDetailModal({
         }),
     [rooms, draft.id]
   );
+
+  const liveRoomCount = buildingRooms.length || roomCount;
+  const liveVacantCount =
+    buildingRooms.length > 0
+      ? buildingRooms.filter((r) => r.status === 'vacant').length
+      : vacantCount;
 
   const effectiveFloors = useMemo(
     () => getEffectiveBuildingFloors(draft, buildingRooms),
@@ -216,7 +259,16 @@ export function BuildingDetailModal({
     }
     const nextDistrict =
       (draft.district || '').trim() || inferHcmcDistrict(draft.address, draft.name);
-    await saveBuilding({ ...draft, district: nextDistrict }, false);
+    const cleanFloorPlanImage =
+      trimmedFloorPlan &&
+      trimmedFloorPlan !== BUILDING_FLOORPLAN_SAMPLE &&
+      !draft.images.includes(trimmedFloorPlan)
+        ? trimmedFloorPlan
+        : '';
+    await saveBuilding(
+      { ...draft, district: nextDistrict, floorPlanImage: cleanFloorPlanImage },
+      false
+    );
     onClose();
   };
 
@@ -544,7 +596,7 @@ export function BuildingDetailModal({
                 </span>
               )}
               <span className="text-xs font-semibold text-[#0FA9B3] bg-[#E6F7F8] px-2.5 py-1 rounded-lg tabular-nums">
-                {roomCount} phòng · Còn {vacantCount} trống
+                {liveRoomCount} phòng · Còn {liveVacantCount} trống
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-1 truncate">{draft.address}</p>
@@ -1786,7 +1838,7 @@ export function BuildingDetailModal({
             ) : (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-rose-700">
-                  Xóa tòa nhà và toàn bộ {roomCount} phòng?
+                  Xóa tòa nhà và toàn bộ {liveRoomCount} phòng?
                 </span>
                 <button
                   type="button"
