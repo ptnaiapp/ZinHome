@@ -120,66 +120,95 @@ export function Layout({
 
   const renderCloudBadge = (compact = false) => {
     if (cloudStatus === 'error') {
+      if (compact) {
+        return (
+          <button
+            type="button"
+            onClick={retryCloudConnection}
+            title="Mất kết nối Cloud Firestore · Bấm thử lại"
+            aria-label="Mất kết nối Cloud Firestore · Bấm thử lại"
+            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl border border-rose-200 bg-rose-50 text-rose-600 transition-colors hover:bg-rose-100 shrink-0"
+          >
+            <CloudOff className="w-4 h-4 shrink-0" />
+          </button>
+        );
+      }
+
       return (
         <button
           type="button"
           onClick={retryCloudConnection}
-          className={`inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 font-semibold transition-colors hover:bg-rose-100 ${
-            compact
-              ? 'min-h-[36px] px-2.5 py-1 text-[11px]'
-              : 'w-full min-h-[38px] px-3 py-1.5 text-xs justify-center'
-          }`}
+          className="w-full min-h-[38px] px-3 py-1.5 text-xs justify-center inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 font-semibold transition-colors hover:bg-rose-100"
         >
           <CloudOff className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">{compact ? 'Lỗi Cloud' : 'Mất kết nối Cloud · Thử lại'}</span>
+          <span className="truncate">Mất kết nối Cloud · Thử lại</span>
         </button>
       );
     }
 
     if (cloudStatus === 'connecting' || syncing || cloudStatus === 'syncing') {
+      if (compact) {
+        return (
+          <div
+            role="status"
+            title="Đang đồng bộ Cloud Firestore..."
+            aria-label="Đang đồng bộ Cloud Firestore..."
+            className="relative min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl border border-[#B2E5E8] bg-[#E6F7F8] text-[#0FA9B3] shrink-0"
+          >
+            <Cloud className="w-4 h-4 animate-pulse shrink-0" />
+            <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#F59E0B] animate-ping" />
+          </div>
+        );
+      }
+
       return (
-        <div
-          className={`inline-flex items-center gap-1.5 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8] text-[#0B8A93] font-semibold ${
-            compact
-              ? 'min-h-[36px] px-2.5 py-1 text-[11px]'
-              : 'w-full min-h-[38px] px-3 py-1.5 text-xs justify-center'
-          }`}
-        >
+        <div className="w-full min-h-[38px] px-3 py-1.5 text-xs justify-center inline-flex items-center gap-1.5 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8] text-[#0B8A93] font-semibold">
           <RefreshCw className="w-3.5 h-3.5 shrink-0 animate-spin" />
-          <span className="truncate">{compact ? 'Đang đồng bộ' : 'Đang đồng bộ Cloud...'}</span>
+          <span className="truncate">Đang đồng bộ Cloud...</span>
         </div>
       );
     }
 
     if (isCloudEmpty || cloudStatus === 'empty') {
+      if (compact) {
+        return (
+          <div
+            role="status"
+            title="Cloud Firestore sẵn sàng (chưa có dữ liệu)"
+            aria-label="Cloud Firestore sẵn sàng (chưa có dữ liệu)"
+            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl border border-amber-200 bg-amber-50 text-[#F59E0B] shrink-0"
+          >
+            <CloudUpload className="w-4 h-4 shrink-0" />
+          </div>
+        );
+      }
+
+      return (
+        <div className="w-full min-h-[38px] px-3 py-1.5 text-xs justify-center inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 font-semibold">
+          <CloudUpload className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+          <span className="truncate">Cloud sẵn sàng (chưa có dữ liệu)</span>
+        </div>
+      );
+    }
+
+    if (compact) {
       return (
         <div
-          className={`inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 text-amber-800 font-semibold ${
-            compact
-              ? 'min-h-[36px] px-2.5 py-1 text-[11px]'
-              : 'w-full min-h-[38px] px-3 py-1.5 text-xs justify-center'
-          }`}
+          role="status"
+          title="Đã kết nối Cloud Firestore"
+          aria-label="Đã kết nối Cloud Firestore"
+          className="relative min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/80 text-[#0FA9B3] shrink-0"
         >
-          <CloudUpload className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
-          <span className="truncate">
-            {compact ? 'Cloud trống' : 'Cloud sẵn sàng (chưa có dữ liệu)'}
-          </span>
+          <Cloud className="w-4 h-4 shrink-0" />
+          <span className="absolute bottom-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500 ring-1 ring-white" />
         </div>
       );
     }
 
     return (
-      <div
-        className={`inline-flex items-center gap-1.5 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/80 text-[#0B8A93] font-semibold ${
-          compact
-            ? 'min-h-[36px] px-2.5 py-1 text-[11px]'
-            : 'w-full min-h-[38px] px-3 py-1.5 text-xs justify-center'
-        }`}
-      >
+      <div className="w-full min-h-[38px] px-3 py-1.5 text-xs justify-center inline-flex items-center gap-1.5 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/80 text-[#0B8A93] font-semibold">
         <Cloud className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
-        <span className="truncate">
-          {compact ? 'Đã kết nối Cloud' : 'Đã kết nối Cloud (Firebase)'}
-        </span>
+        <span className="truncate">Đã kết nối Cloud (Firebase)</span>
       </div>
     );
   };

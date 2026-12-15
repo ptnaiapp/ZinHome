@@ -9,6 +9,8 @@ import {
   CalendarRange,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Cloud,
   CloudOff,
@@ -22,7 +24,6 @@ import {
   MessageSquareText,
   Plus,
   Receipt,
-  RefreshCw,
   ShieldCheck,
   Trash2,
   TrendingUp,
@@ -51,10 +52,6 @@ import {
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { ZinHomeBrandMark } from '../components/ZinHomeBrandMark';
-import {
-  loadPersistedNavState,
-  updatePersistedNavState,
-} from '../lib/navStatePersistence';
 
 interface OverviewPageProps {
   onNavigate: (tab: NavTab) => void;
@@ -160,21 +157,11 @@ export function OverviewPage({
   const directoryRef = useRef<HTMLElement | null>(null);
   const actionCenterRef = useRef<HTMLElement | null>(null);
   const financeSectionRef = useRef<HTMLElement | null>(null);
+  const vacantSliderRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
-  // Global Overview Scope states
-  const [selectedDistrictFilter, setSelectedDistrictFilter] = useState<string>(
-    () => loadPersistedNavState().ovDistrict || 'all'
-  );
-  const [selectedBuildingFilter, setSelectedBuildingFilter] = useState<string>(
-    () => loadPersistedNavState().ovBuilding || 'all'
-  );
-
-  useEffect(() => {
-    updatePersistedNavState({
-      ovDistrict: selectedDistrictFilter,
-      ovBuilding: selectedBuildingFilter,
-    });
-  }, [selectedDistrictFilter, selectedBuildingFilter]);
+  // Global Overview Scope states (always default to 'all' when opening Tổng quan)
+  const [selectedDistrictFilter, setSelectedDistrictFilter] = useState<string>('all');
+  const [selectedBuildingFilter, setSelectedBuildingFilter] = useState<string>('all');
   const [copiedRoomId, setCopiedRoomId] = useState<string | null>(null);
   const [copiedReminderId, setCopiedReminderId] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
@@ -592,6 +579,48 @@ export function OverviewPage({
       .filter((r) => r.status === 'vacant')
       .sort((a, b) => a.code.localeCompare(b.code, 'vi', { numeric: true }));
   }, [scopedRooms]);
+
+  const vacantBuildingGroups = useMemo(() => {
+    const byBuilding = new Map<string, Room[]>();
+    vacantRooms.forEach((room) => {
+      const list = byBuilding.get(room.buildingId) || [];
+      list.push(room);
+      byBuilding.set(room.buildingId, list);
+    });
+
+    return Array.from(byBuilding.entries())
+      .map(([buildingId, roomsInBld]) => {
+        const building = buildingMap.get(buildingId);
+        const sortedRooms = [...roomsInBld].sort((a, b) => {
+          if (a.floor !== b.floor) return a.floor - b.floor;
+          const aOrder = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+          const bOrder = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+          if (aOrder !== bOrder) return aOrder - bOrder;
+          return a.code.localeCompare(b.code, 'vi', { numeric: true, sensitivity: 'base' });
+        });
+        return {
+          buildingId,
+          building,
+          buildingName: building?.name || 'Zin Home',
+          address: building?.address || '',
+          district: building ? getEffectiveBuildingDistrict(building) : '',
+          rooms: sortedRooms,
+        };
+      })
+      .filter((group) => group.rooms.length > 0)
+      .sort((a, b) =>
+        a.buildingName.localeCompare(b.buildingName, 'vi', { numeric: true, sensitivity: 'base' })
+      );
+  }, [vacantRooms, buildingMap]);
+
+  const scrollVacantSlider = (buildingId: string, direction: -1 | 1) => {
+    const container = vacantSliderRefs.current[buildingId];
+    if (!container) return;
+    container.scrollBy({
+      left: direction * Math.max(220, Math.round(container.clientWidth * 0.72)),
+      behavior: 'smooth',
+    });
+  };
 
   const scrollToVacantRooms = () => {
     directoryRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1159,32 +1188,44 @@ export function OverviewPage({
                 <button
                   type="button"
                   onClick={retryCloudConnection}
-                  className="min-h-[36px] px-2.5 py-1 rounded-full bg-rose-500/90 hover:bg-rose-600 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors"
+                  aria-label="Mất kết nối Cloud Firestore · Bấm để thử lại"
+                  title="Mất kết nối Cloud Firestore · Bấm để thử lại"
+                  className="min-h-[38px] min-w-[38px] rounded-full bg-rose-500/90 hover:bg-rose-600 text-white inline-flex items-center justify-center transition-colors"
                 >
-                  <CloudOff className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden sm:inline">Lỗi Cloud</span>
+                  <CloudOff className="w-4 h-4 shrink-0" />
                 </button>
               ) : (
                 <div
+                  role="status"
+                  aria-label={
+                    cloudStatus === 'connecting' || syncing
+                      ? 'Đang đồng bộ Cloud Firestore'
+                      : isCloudEmpty || cloudStatus === 'empty'
+                        ? 'Cloud Firestore sẵn sàng (chưa có dữ liệu)'
+                        : 'Đã kết nối Cloud Firestore'
+                  }
                   title={
                     cloudStatus === 'connecting' || syncing
                       ? 'Đang đồng bộ Cloud Firestore'
-                      : 'Đã kết nối Cloud Firestore'
+                      : isCloudEmpty || cloudStatus === 'empty'
+                        ? 'Cloud Firestore sẵn sàng (chưa có dữ liệu)'
+                        : 'Đã kết nối Cloud Firestore'
                   }
-                  className="min-h-[36px] px-2.5 sm:px-3 py-1 rounded-full bg-white/15 border border-white/25 backdrop-blur-xs text-white text-[11px] font-semibold inline-flex items-center gap-1.5"
+                  className="relative min-h-[38px] min-w-[38px] rounded-full bg-white/15 border border-white/25 backdrop-blur-xs text-white inline-flex items-center justify-center"
                 >
                   {cloudStatus === 'connecting' || syncing ? (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  ) : isCloudEmpty ? (
-                    <CloudUpload className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
+                    <>
+                      <Cloud className="w-4 h-4 animate-pulse shrink-0" />
+                      <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#F59E0B] animate-ping" />
+                    </>
+                  ) : isCloudEmpty || cloudStatus === 'empty' ? (
+                    <CloudUpload className="w-4 h-4 text-[#FBBF24] shrink-0" />
                   ) : (
-                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <>
+                      <Cloud className="w-4 h-4 shrink-0" />
+                      <span className="absolute bottom-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-1 ring-[#0FA9B3]" />
+                    </>
                   )}
-                  <span className="hidden sm:inline whitespace-nowrap">
-                    {cloudStatus === 'connecting' || syncing
-                      ? 'Đang đồng bộ'
-                      : 'Đã kết nối Cloud'}
-                  </span>
                 </div>
               )}
 
@@ -2024,7 +2065,7 @@ export function OverviewPage({
                 Danh sách phòng trống ({vacantRooms.length})
               </h2>
               <p className="text-xs sm:text-sm text-slate-500">
-                Chọn nhanh Quận / Tòa nhà để đội SEO sao chép tin đăng phòng trống lên Zalo, Facebook.
+                Chọn nhanh Quận để đội SEO sao chép tin đăng phòng trống lên Zalo, Facebook.
               </p>
             </div>
 
@@ -2040,40 +2081,6 @@ export function OverviewPage({
                 compact
               />
             )}
-
-            {/* Building Filter Row (auto-narrowed by selected district) */}
-            {buildingsInSelectedDistrict.length > 0 &&
-              (buildings.length > 1 || selectedDistrictFilter !== 'all') && (
-                <div className="flex items-center gap-1 p-1 bg-white border border-[#D9EFF1] rounded-xl overflow-x-auto max-w-full self-start">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedBuildingFilter('all')}
-                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      selectedBuildingFilter === 'all'
-                        ? 'bg-[#0FA9B3] text-white font-semibold'
-                        : 'text-slate-600 hover:text-[#0F292E]'
-                    }`}
-                  >
-                    {selectedDistrictFilter === 'all'
-                      ? 'Tất cả tòa nhà'
-                      : `Tất cả (${buildingsInSelectedDistrict.length})`}
-                  </button>
-                  {buildingsInSelectedDistrict.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => setSelectedBuildingFilter(b.id)}
-                      className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                        selectedBuildingFilter === b.id
-                          ? 'bg-[#0FA9B3] text-white font-semibold'
-                          : 'text-slate-600 hover:text-[#0F292E]'
-                      }`}
-                    >
-                      {b.name.replace('Zin Home — ', '')}
-                    </button>
-                  ))}
-                </div>
-              )}
           </div>
 
           {vacantRooms.length === 0 ? (
@@ -2112,84 +2119,155 @@ export function OverviewPage({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
-              {vacantRooms.map((room) => {
-                const bld = buildingMap.get(room.buildingId);
-                const isCopied = copiedRoomId === room.id;
-                const imgFailed = failedImages[room.id] || !room.imageUrl;
-                const district = bld ? getEffectiveBuildingDistrict(bld) : '';
-                const bldShort = bld?.name.replace('Zin Home — ', '') || 'Zin Home';
-                const locationLine = district ? `${district} · ${bldShort}` : bldShort;
-
+            <div className="space-y-4">
+              {vacantBuildingGroups.map((group) => {
+                const bldShort = group.buildingName.replace('Zin Home — ', '') || 'Zin Home';
                 return (
-                  <article
-                    key={room.id}
-                    className="zin-card overflow-hidden flex flex-col min-w-0"
+                  <div
+                    key={group.buildingId}
+                    className="zin-card p-3.5 sm:p-4 space-y-3"
                   >
-                    {/* Compact Rounded Room Photo */}
-                    <div className="h-28 sm:h-36 w-full bg-slate-100 overflow-hidden relative shrink-0">
-                      {!imgFailed ? (
-                        <img
-                          src={room.imageUrl}
-                          alt={`Phòng ${room.code} - ${bldShort}`}
-                          referrerPolicy="no-referrer"
-                          onError={() =>
-                            setFailedImages((prev) => ({ ...prev, [room.id]: true }))
-                          }
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="w-full h-full bg-gradient-to-br from-[#E6F7F8] to-[#F4FAFB] flex flex-col items-center justify-center gap-1 text-slate-400">
-                          <Building2 className="w-6 h-6 text-[#0FA9B3]/60" />
-                          <span className="text-[11px] font-semibold text-slate-500">
-                            {room.code}
-                          </span>
+                    {/* Building Header: Name, Full Address & Vacant Room Count */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-[#E8F4F5]">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-[#E6F7F8] border border-[#B2E5E8] text-[#0FA9B3] flex items-center justify-center shrink-0 mt-0.5">
+                          <Building2 className="w-4 h-4" />
                         </div>
-                      )}
-                      {room.area > 0 && (
-                        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#0F292E]/75 backdrop-blur-xs text-white text-[10px] font-semibold tabular-nums">
-                          {room.area} m²
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Compact Card Body */}
-                    <div className="p-2.5 sm:p-3.5 flex-1 flex flex-col justify-between gap-2 min-w-0">
-                      <div className="min-w-0 space-y-0.5">
-                        <h3 className="text-xs sm:text-sm font-bold text-[#0F292E] truncate">
-                          Phòng {room.code}
-                        </h3>
-                        <p className="text-[11px] sm:text-xs text-slate-500 truncate">
-                          {locationLine}
-                        </p>
-                        <p className="text-sm sm:text-base font-bold text-[#0FA9B3] tabular-nums pt-0.5 truncate">
-                          {formatVND(room.rentPrice)}
-                        </p>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <h3 className="text-sm sm:text-base font-bold text-[#0F292E] leading-snug">
+                              {group.buildingName}
+                            </h3>
+                            {group.district && (
+                              <span className="px-1.5 py-0.5 rounded-md bg-[#F4FAFB] border border-[#D9EFF1] text-[10px] font-semibold text-[#0B8A93]">
+                                {group.district}
+                              </span>
+                            )}
+                          </div>
+                          {group.address && (
+                            <p className="text-xs text-slate-500 flex items-start gap-1 leading-relaxed">
+                              <MapPin className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0 mt-0.5" />
+                              <span>{group.address}</span>
+                            </p>
+                          )}
+                        </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleCopyListing(room)}
-                        className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                          isCopied
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-[#0FA9B3] hover:bg-[#0B8A93] text-white'
-                        }`}
-                      >
-                        {isCopied ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 shrink-0" />
-                            <span>Đã copy</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5 shrink-0" />
-                            <span>Copy tin</span>
-                          </>
+                      <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pl-11 sm:pl-0">
+                        <span className="px-2.5 py-1 rounded-lg bg-[#FEF3C7]/75 border border-[#F59E0B]/35 text-[#B45309] text-xs font-bold tabular-nums whitespace-nowrap">
+                          {group.rooms.length} phòng trống
+                        </span>
+
+                        {group.rooms.length > 2 && (
+                          <div className="hidden sm:flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => scrollVacantSlider(group.buildingId, -1)}
+                              aria-label={`Trượt trái danh sách phòng trống ${bldShort}`}
+                              className="w-7 h-7 rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-600 hover:text-[#0F292E] flex items-center justify-center transition-colors"
+                            >
+                              <ChevronLeft className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => scrollVacantSlider(group.buildingId, 1)}
+                              aria-label={`Trượt phải danh sách phòng trống ${bldShort}`}
+                              className="w-7 h-7 rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-600 hover:text-[#0F292E] flex items-center justify-center transition-colors"
+                            >
+                              <ChevronRight className="w-4 h-4" />
+                            </button>
+                          </div>
                         )}
-                      </button>
+                      </div>
                     </div>
-                  </article>
+
+                    {/* Horizontal Slide Strip of Vacant Room Thumbnails */}
+                    <div
+                      ref={(el) => {
+                        vacantSliderRefs.current[group.buildingId] = el;
+                      }}
+                      className="flex overflow-x-auto snap-x snap-mandatory gap-3 pb-2 -mx-1 px-1"
+                    >
+                      {group.rooms.map((room) => {
+                        const isCopied = copiedRoomId === room.id;
+                        const imgFailed = failedImages[room.id] || !room.imageUrl;
+                        const locationLine = group.district
+                          ? `${group.district} · ${bldShort}`
+                          : bldShort;
+
+                        return (
+                          <article
+                            key={room.id}
+                            className="w-[178px] sm:w-[216px] shrink-0 snap-start rounded-2xl border border-[#D9EFF1] bg-white overflow-hidden flex flex-col"
+                          >
+                            {/* Compact Rounded Room Photo */}
+                            <div className="h-28 sm:h-36 w-full bg-slate-100 overflow-hidden relative shrink-0">
+                              {!imgFailed ? (
+                                <img
+                                  src={room.imageUrl}
+                                  alt={`Phòng ${room.code} - ${bldShort}`}
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setFailedImages((prev) => ({ ...prev, [room.id]: true }))
+                                  }
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <div className="w-full h-full bg-gradient-to-br from-[#E6F7F8] to-[#F4FAFB] flex flex-col items-center justify-center gap-1 text-slate-400">
+                                  <Building2 className="w-6 h-6 text-[#0FA9B3]/60" />
+                                  <span className="text-[11px] font-semibold text-slate-500">
+                                    {room.code}
+                                  </span>
+                                </div>
+                              )}
+                              {room.area > 0 && (
+                                <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#0F292E]/75 backdrop-blur-xs text-white text-[10px] font-semibold tabular-nums">
+                                  {room.area} m²
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Compact Card Body */}
+                            <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-2 min-w-0">
+                              <div className="min-w-0 space-y-0.5">
+                                <h4 className="text-xs sm:text-sm font-bold text-[#0F292E] truncate">
+                                  Phòng {room.code}
+                                </h4>
+                                <p className="text-[11px] sm:text-xs text-slate-500 truncate">
+                                  {locationLine}
+                                </p>
+                                <p className="text-sm sm:text-base font-bold text-[#0FA9B3] tabular-nums pt-0.5 truncate">
+                                  {formatVND(room.rentPrice)}
+                                </p>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleCopyListing(room)}
+                                className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                                  isCopied
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-[#0FA9B3] hover:bg-[#0B8A93] text-white'
+                                }`}
+                              >
+                                {isCopied ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Đã copy</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Copy tin</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </div>
                 );
               })}
             </div>

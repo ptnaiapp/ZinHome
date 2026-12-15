@@ -1,24 +1,28 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
+  ArrowUpDown,
   Bike,
   Building2,
   CalendarClock,
   Check,
   Copy,
-  Edit3,
-  LayoutGrid,
-  List,
+  FileText,
+  GripVertical,
+  Info,
+  Layers,
   MapPin,
-  Phone,
   Plus,
   Settings2,
   Trash2,
-  Users,
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
+  BuildingFloorConfig,
+  FloorFeatureBlock,
+  FloorFeatureType,
   NavTab,
   ROOM_PAYMENT_META,
   ROOM_STATUS_META,
@@ -30,18 +34,19 @@ import {
   formatBuildingWaterDefaultLabel,
   formatVND,
   getContractExpiryInfo,
+  getDefaultFloorLabel,
   getEffectiveBuildingDistrict,
-  getEffectiveOccupants,
+  getEffectiveBuildingFloors,
+  getEffectiveFloorFeatures,
   getEffectiveVehicleCount,
   getResidenceWarning,
   getRoomBillingDueInfo,
-  getRoomPaymentStatus,
   normalizeBillingDay,
+  parseFloorNameInput,
 } from '../types';
 import { ROOM_PRESET_IMAGES } from '../data/sampleData';
 import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
-import { RoomsExcelTable } from '../components/RoomsExcelTable';
-import { BuildingDetailModal } from '../components/BuildingDetailModal';
+import { BuildingDetailModal, BuildingDetailTab } from '../components/BuildingDetailModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import {
   loadPersistedNavState,
@@ -56,15 +61,140 @@ type RoomFilterOption =
   | 'payment_overdue'
   | 'contract_expiring'
   | 'residence_expiring';
-type RoomViewMode = 'cards' | 'rows';
+
+type SortDropMode = 'insert' | 'swap';
 
 interface RoomsPageProps {
   onNavigate?: (tab: NavTab) => void;
   initialRoomId?: string | null;
   initialRoomModalTab?: RoomModalTab | null;
   initialBuildingId?: string | null;
-  initialViewMode?: RoomViewMode | null;
   onConsumeInitial?: () => void;
+}
+
+interface DragState {
+  kind: 'room' | 'feature';
+  itemId: string;
+  sourceFloor: number;
+  featureSnapshot?: FloorFeatureBlock;
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+  offsetX: number;
+  offsetY: number;
+  width: number;
+  height: number;
+  active: boolean;
+}
+
+type DropTarget =
+  | {
+      type: 'item';
+      kind: 'room' | 'feature';
+      itemId: string;
+      floor: number;
+      position: 'before' | 'after';
+    }
+  | { type: 'floor'; floor: number };
+
+type FloorInlineItem =
+  | { kind: 'room'; room: Room; sortOrder: number }
+  | { kind: 'feature'; feature: FloorFeatureBlock; sortOrder: number };
+
+interface TileVisualState {
+  cardClass: string;
+  statusLabel: string;
+  statusTextClass: string;
+  dotClass: string;
+  subText: string;
+}
+
+function formatCompactRent(price: number): string {
+  const val = Math.max(0, Math.round(Number(price) || 0));
+  if (val >= 1_000_000) {
+    const millions = Math.floor(val / 1_000_000);
+    const hundredK = Math.round((val % 1_000_000) / 100_000);
+    if (hundredK >= 10) return `${millions + 1}TR`;
+    if (hundredK === 0) return `${millions}TR`;
+    return `${millions}TR${hundredK}`;
+  }
+  if (val >= 1_000) {
+    return `${Math.round(val / 1_000)}K`;
+  }
+  return '0đ';
+}
+
+function getFloorPlanTileVisual(room: Room): TileVisualState {
+  const dueInfo = getRoomBillingDueInfo(room);
+  const contractInfo = getContractExpiryInfo(room);
+
+  if (room.status === 'vacant') {
+    return {
+      cardClass:
+        'border-2 border-emerald-500 bg-emerald-50/75 hover:bg-emerald-100/75',
+      statusLabel: 'Trống',
+      statusTextClass: 'text-emerald-700',
+      dotClass: 'bg-emerald-500',
+      subText: `${room.area} m²`,
+    };
+  }
+
+  if (room.status === 'maintenance') {
+    return {
+      cardClass: 'border-2 border-slate-300 bg-slate-100/85 hover:bg-slate-200/70',
+      statusLabel: 'Bảo trì',
+      statusTextClass: 'text-slate-600',
+      dotClass: 'bg-slate-400',
+      subText: `${room.area} m²`,
+    };
+  }
+
+  const tenantDisplay = room.tenantName.trim() || 'Đang ở';
+
+  if (dueInfo?.state === 'overdue') {
+    const overdueDays = dueInfo.daysLeft < 0 ? Math.abs(dueInfo.daysLeft) : 0;
+    return {
+      cardClass: 'border-2 border-rose-500 bg-rose-50/85 hover:bg-rose-100/70',
+      statusLabel: overdueDays > 0 ? `Trễ ${overdueDays} ngày` : 'Quá hạn',
+      statusTextClass: 'text-rose-700',
+      dotClass: 'bg-rose-600',
+      subText: tenantDisplay,
+    };
+  }
+
+  if (room.status === 'expiring' || contractInfo?.isWarning) {
+    return {
+      cardClass: 'border-2 border-[#F59E0B] bg-amber-50/80 hover:bg-amber-100/70',
+      statusLabel:
+        dueInfo?.state === 'paid'
+          ? 'Sắp trống'
+          : dueInfo?.state === 'due_soon' || dueInfo?.state === 'upcoming'
+            ? 'Sắp thu'
+            : 'Sắp trống',
+      statusTextClass: 'text-amber-700',
+      dotClass: 'bg-[#F59E0B]',
+      subText: tenantDisplay,
+    };
+  }
+
+  if (dueInfo?.state === 'paid') {
+    return {
+      cardClass: 'border-2 border-[#0FA9B3] bg-[#E6F7F8]/80 hover:bg-[#D1F2F4]/80',
+      statusLabel: 'Đã thu',
+      statusTextClass: 'text-[#0B8A93]',
+      dotClass: 'bg-[#0FA9B3]',
+      subText: tenantDisplay,
+    };
+  }
+
+  return {
+    cardClass: 'border-2 border-[#F59E0B] bg-amber-50/75 hover:bg-amber-100/65',
+    statusLabel: 'Sắp thu',
+    statusTextClass: 'text-amber-700',
+    dotClass: 'bg-[#F59E0B]',
+    subText: tenantDisplay,
+  };
 }
 
 export function RoomsPage({
@@ -72,24 +202,25 @@ export function RoomsPage({
   initialRoomId,
   initialRoomModalTab,
   initialBuildingId,
-  initialViewMode,
   onConsumeInitial,
 }: RoomsPageProps) {
   const {
     buildings,
     rooms,
     activePermissions,
+    saveBuildingFloors,
     saveRoom,
     deleteRoom,
-    updateRoomPaymentStatus,
+    reorderRoomsLayout,
     showToast,
   } = useStore();
 
   const canViewBuildings = activePermissions.buildings.view;
+  const canEditBuilding = activePermissions.buildings.edit;
   const canCreateRoom = activePermissions.rooms.create;
   const canEditRoom = activePermissions.rooms.edit;
   const canDeleteRoom = activePermissions.rooms.delete;
-  const canUpdatePayment = activePermissions.rooms.updatePayment;
+  const canManageFloors = canEditRoom || canEditBuilding;
 
   const [selectedDistrict, setSelectedDistrict] = useState<string>(
     () => loadPersistedNavState().roomsDistrict || 'all'
@@ -100,20 +231,39 @@ export function RoomsPage({
   const [statusFilter, setStatusFilter] = useState<RoomFilterOption>(
     () => (loadPersistedNavState().roomsStatus as RoomFilterOption) || 'all'
   );
-  const [viewMode, setViewMode] = useState<RoomViewMode>(
-    () => loadPersistedNavState().roomsView || 'cards'
-  );
-  const [billingMonth, setBillingMonth] = useState<string>(
-    () => loadPersistedNavState().roomsMonth
-  );
+
+  const [isSortMode, setIsSortMode] = useState(false);
+  const [sortDropMode, setSortDropMode] = useState<SortDropMode>('insert');
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [copiedPolicy, setCopiedPolicy] = useState(false);
+
+  const [showAddFloorModal, setShowAddFloorModal] = useState(false);
+  const [floorNameInput, setFloorNameInput] = useState('');
+  const [floorNumberInput, setFloorNumberInput] = useState('2');
+  const [floorPendingDelete, setFloorPendingDelete] = useState<{
+    floor: number;
+    label: string;
+    rooms: Room[];
+  } | null>(null);
+  const [deleteTargetFloor, setDeleteTargetFloor] = useState<string>('');
+  const [isDeletingFloor, setIsDeletingFloor] = useState(false);
+
+  const dragStateRef = useRef<DragState | null>(null);
+  const dropTargetRef = useRef<DropTarget | null>(null);
+  const sortDropModeRef = useRef<SortDropMode>(sortDropMode);
+  const holdTimerRef = useRef<number | null>(null);
+  const schematicScrollRef = useRef<HTMLDivElement | null>(null);
+  dragStateRef.current = dragState;
+  dropTargetRef.current = dropTarget;
+  sortDropModeRef.current = sortDropMode;
 
   const [activeRoomModal, setActiveRoomModal] = useState<{
     roomId: string;
     tab: RoomModalTab;
   } | null>(null);
   const [roomPendingDelete, setRoomPendingDelete] = useState<Room | null>(null);
-  const [copiedPhoneRoomId, setCopiedPhoneRoomId] = useState<string | null>(null);
-  const [showBuildingConfig, setShowBuildingConfig] = useState(false);
+  const [buildingConfigTab, setBuildingConfigTab] = useState<BuildingDetailTab | null>(null);
 
   const buildingsInDistrict = useMemo(() => {
     if (selectedDistrict === 'all') return buildings;
@@ -123,7 +273,6 @@ export function RoomsPage({
     return buildings.filter((b) => getEffectiveBuildingDistrict(b) === selectedDistrict);
   }, [buildings, selectedDistrict]);
 
-  // Keep selected building valid when buildings list or district filter changes
   useEffect(() => {
     if (
       buildingsInDistrict.length > 0 &&
@@ -137,24 +286,13 @@ export function RoomsPage({
     updatePersistedNavState({
       roomsDistrict: selectedDistrict,
       roomsBuilding: selectedBuildingId,
-      roomsView: viewMode,
       roomsStatus: statusFilter,
-      roomsMonth: billingMonth,
     });
-  }, [selectedDistrict, selectedBuildingId, viewMode, statusFilter, billingMonth]);
+  }, [selectedDistrict, selectedBuildingId, statusFilter]);
 
   useEffect(() => {
-    if (
-      !initialRoomId &&
-      !initialRoomModalTab &&
-      !initialBuildingId &&
-      !initialViewMode
-    ) {
+    if (!initialRoomId && !initialRoomModalTab && !initialBuildingId) {
       return;
-    }
-
-    if (initialViewMode) {
-      handleChangeViewMode(initialViewMode);
     }
 
     if (initialRoomId) {
@@ -163,6 +301,7 @@ export function RoomsPage({
         setSelectedDistrict('all');
         setSelectedBuildingId(targetRoom.buildingId);
         setStatusFilter('all');
+        setIsSortMode(false);
         setActiveRoomModal({
           roomId: targetRoom.id,
           tab: initialRoomModalTab || 'edit',
@@ -177,20 +316,14 @@ export function RoomsPage({
     }
 
     onConsumeInitial?.();
-  }, [
-    initialRoomId,
-    initialRoomModalTab,
-    initialBuildingId,
-    initialViewMode,
-    rooms,
-    buildings,
-    onConsumeInitial,
-  ]);
+  }, [initialRoomId, initialRoomModalTab, initialBuildingId, rooms, buildings, onConsumeInitial]);
 
-  const handleChangeViewMode = (mode: RoomViewMode) => {
-    setViewMode(mode);
-    updatePersistedNavState({ roomsView: mode });
-  };
+  useEffect(() => {
+    setDragState(null);
+    setDropTarget(null);
+    setShowAddFloorModal(false);
+    setFloorPendingDelete(null);
+  }, [selectedBuildingId]);
 
   // Add Room modal state
   const [showAddRoom, setShowAddRoom] = useState(false);
@@ -227,13 +360,17 @@ export function RoomsPage({
     if (!activeBuilding) return [];
     return rooms
       .filter((r) => r.buildingId === activeBuilding.id)
-      .sort((a, b) =>
-        a.code.localeCompare(b.code, 'vi', { numeric: true, sensitivity: 'base' })
-      );
+      .sort((a, b) => {
+        if (a.floor !== b.floor) return a.floor - b.floor;
+        const aOrder = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+        const bOrder = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+        if (aOrder !== bOrder) return aOrder - bOrder;
+        return a.code.localeCompare(b.code, 'vi', { numeric: true, sensitivity: 'base' });
+      });
   }, [rooms, activeBuilding]);
 
   const filteredRooms = useMemo(() => {
-    if (statusFilter === 'all') return buildingRooms;
+    if (isSortMode || statusFilter === 'all') return buildingRooms;
     if (statusFilter === 'payment_paid') {
       return buildingRooms.filter((r) => getRoomBillingDueInfo(r)?.state === 'paid');
     }
@@ -253,7 +390,7 @@ export function RoomsPage({
       return buildingRooms.filter((r) => Boolean(getResidenceWarning(r)));
     }
     return buildingRooms.filter((r) => r.status === statusFilter);
-  }, [buildingRooms, statusFilter]);
+  }, [buildingRooms, statusFilter, isSortMode]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<RoomFilterOption, number> = {
@@ -283,6 +420,849 @@ export function RoomsPage({
     });
     return counts;
   }, [buildingRooms]);
+
+  const buildingFloorConfigs = useMemo<BuildingFloorConfig[]>(() => {
+    if (!activeBuilding) return [];
+    return getEffectiveBuildingFloors(activeBuilding, buildingRooms);
+  }, [activeBuilding, buildingRooms]);
+
+  // Group rooms & architectural features by floor sorted DESCENDING (Highest floor -> Lầu 1 -> TRỆT)
+  const floorSections = useMemo(() => {
+    const roomsByFloor = new Map<number, Room[]>();
+    filteredRooms.forEach((r) => {
+      const f = Math.max(0, Math.round(Number(r.floor) || 0));
+      const arr = roomsByFloor.get(f) || [];
+      arr.push(r);
+      roomsByFloor.set(f, arr);
+    });
+
+    const floorConfigMap = new Map<number, BuildingFloorConfig>(
+      buildingFloorConfigs.map((cfg) => [cfg.floor, cfg])
+    );
+
+    const floorSet = new Set<number>(roomsByFloor.keys());
+    if (statusFilter === 'all' || isSortMode) {
+      buildingFloorConfigs.forEach((cfg) => floorSet.add(cfg.floor));
+    }
+
+    const allByFloorStats = new Map<number, { total: number; occupied: number; vacant: number }>();
+    buildingRooms.forEach((r) => {
+      const f = Math.max(0, Math.round(Number(r.floor) || 0));
+      const cur = allByFloorStats.get(f) || { total: 0, occupied: 0, vacant: 0 };
+      cur.total += 1;
+      if (r.status === 'vacant') cur.vacant += 1;
+      if (r.status === 'occupied' || r.status === 'expiring') cur.occupied += 1;
+      allByFloorStats.set(f, cur);
+    });
+
+    return Array.from(floorSet)
+      .sort((a, b) => b - a) // Highest floor on top -> TRỆT (0) at bottom
+      .map((floor) => {
+        const floorRooms = roomsByFloor.get(floor) || [];
+        const cfg = floorConfigMap.get(floor) || {
+          floor,
+          name: getDefaultFloorLabel(floor),
+        };
+        const stats = allByFloorStats.get(floor) || { total: 0, occupied: 0, vacant: 0 };
+        const features = getEffectiveFloorFeatures(cfg, floorRooms.length);
+        const inlineFeatures = features.filter((ft) => ft.placement !== 'strip');
+        const stripFeatures = features.filter((ft) => ft.placement === 'strip');
+
+        const inlineItems: FloorInlineItem[] = [
+          ...floorRooms.map((room, idx) => ({
+            kind: 'room' as const,
+            room,
+            sortOrder: typeof room.sortOrder === 'number' ? room.sortOrder : idx,
+          })),
+          ...inlineFeatures.map((feature) => ({
+            kind: 'feature' as const,
+            feature,
+            sortOrder: feature.sortOrder,
+          })),
+        ].sort((a, b) => {
+          if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+          if (a.kind !== b.kind) return a.kind === 'feature' ? -1 : 1;
+          return 0;
+        });
+
+        return {
+          floor,
+          label: cfg.name,
+          rooms: floorRooms,
+          inlineItems,
+          stripFeatures,
+          stats,
+        };
+      });
+  }, [filteredRooms, buildingRooms, buildingFloorConfigs, statusFilter, isSortMode]);
+
+  const maxFloorNumber = useMemo(() => {
+    if (buildingFloorConfigs.length === 0) return Math.max(1, activeBuilding?.totalFloors || 1);
+    return Math.max(...buildingFloorConfigs.map((s) => s.floor));
+  }, [buildingFloorConfigs, activeBuilding]);
+
+  const hasGroundFloor = useMemo(
+    () => buildingFloorConfigs.some((s) => s.floor === 0),
+    [buildingFloorConfigs]
+  );
+
+  const buildingStats = useMemo(() => {
+    let totalVehicles = 0;
+    let minRent = Number.MAX_SAFE_INTEGER;
+    let maxRent = 0;
+    const depositValues: number[] = [];
+
+    buildingRooms.forEach((r) => {
+      totalVehicles += getEffectiveVehicleCount(r);
+      if (r.rentPrice > 0) {
+        if (r.rentPrice < minRent) minRent = r.rentPrice;
+        if (r.rentPrice > maxRent) maxRent = r.rentPrice;
+      }
+      if (r.depositAmount && r.depositAmount > 0) {
+        depositValues.push(r.depositAmount);
+      }
+    });
+
+    return {
+      totalVehicles,
+      minRent: minRent === Number.MAX_SAFE_INTEGER ? 0 : minRent,
+      maxRent,
+      minDeposit: depositValues.length > 0 ? Math.min(...depositValues) : 0,
+      maxDeposit: depositValues.length > 0 ? Math.max(...depositValues) : 0,
+    };
+  }, [buildingRooms]);
+
+  const commitLayoutDrop = useCallback(
+    async (dragged: DragState, target: DropTarget, mode: SortDropMode) => {
+      if (!activeBuilding) return;
+
+      const sourceFloor = Math.max(0, Math.round(Number(dragged.sourceFloor) || 0));
+      const targetFloor = Math.max(0, Math.round(Number(target.floor) || 0));
+
+      const floorRoomsMap = new Map<number, Room[]>();
+      buildingRooms.forEach((r) => {
+        const f = Math.max(0, Math.round(Number(r.floor) || 0));
+        const list = floorRoomsMap.get(f) || [];
+        list.push(r);
+        floorRoomsMap.set(f, list);
+      });
+
+      const floorCfgMap = new Map<number, BuildingFloorConfig>(
+        buildingFloorConfigs.map((cfg) => [cfg.floor, cfg])
+      );
+
+      const buildFloorState = (fl: number) => {
+        const fRooms = floorRoomsMap.get(fl) || [];
+        const cfg = floorCfgMap.get(fl) || { floor: fl, name: getDefaultFloorLabel(fl) };
+        const features = getEffectiveFloorFeatures(cfg, fRooms.length);
+        const inlineFeatures = features.filter((ft) => ft.placement !== 'strip');
+        const stripFeatures = features.filter((ft) => ft.placement === 'strip');
+        const inline: FloorInlineItem[] = [
+          ...fRooms.map((room, idx) => ({
+            kind: 'room' as const,
+            room,
+            sortOrder: typeof room.sortOrder === 'number' ? room.sortOrder : idx,
+          })),
+          ...inlineFeatures.map((feature) => ({
+            kind: 'feature' as const,
+            feature,
+            sortOrder: feature.sortOrder,
+          })),
+        ].sort((a, b) => {
+          if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+          if (a.kind !== b.kind) return a.kind === 'feature' ? -1 : 1;
+          return 0;
+        });
+
+        return { inline, strip: [...stripFeatures] };
+      };
+
+      const stateByFloor = new Map<number, { inline: FloorInlineItem[]; strip: FloorFeatureBlock[] }>();
+      stateByFloor.set(sourceFloor, buildFloorState(sourceFloor));
+      if (targetFloor !== sourceFloor) {
+        stateByFloor.set(targetFloor, buildFloorState(targetFloor));
+      }
+
+      const srcState = stateByFloor.get(sourceFloor)!;
+      const tgtState = stateByFloor.get(targetFloor)!;
+
+      // Swap mode when dropped onto another inline or strip item
+      if (mode === 'swap' && target.type === 'item') {
+        if (dragged.itemId === target.itemId && dragged.kind === target.kind) return;
+
+        const srcInlineIdx = srcState.inline.findIndex(
+          (it) =>
+            it.kind === dragged.kind &&
+            (it.kind === 'room' ? it.room.id : it.feature.id) === dragged.itemId
+        );
+        const srcStripIdx =
+          srcInlineIdx === -1 && dragged.kind === 'feature'
+            ? srcState.strip.findIndex((ft) => ft.id === dragged.itemId)
+            : -1;
+
+        const tgtInlineIdx = tgtState.inline.findIndex(
+          (it) =>
+            it.kind === target.kind &&
+            (it.kind === 'room' ? it.room.id : it.feature.id) === target.itemId
+        );
+        const tgtStripIdx =
+          tgtInlineIdx === -1 && target.kind === 'feature'
+            ? tgtState.strip.findIndex((ft) => ft.id === target.itemId)
+            : -1;
+
+        if ((srcInlineIdx === -1 && srcStripIdx === -1) || (tgtInlineIdx === -1 && tgtStripIdx === -1)) {
+          return;
+        }
+
+        if (srcInlineIdx !== -1 && tgtInlineIdx !== -1) {
+          const srcEntry = srcState.inline[srcInlineIdx];
+          const tgtEntry = tgtState.inline[tgtInlineIdx];
+          srcState.inline[srcInlineIdx] =
+            tgtEntry.kind === 'room'
+              ? { ...tgtEntry, room: { ...tgtEntry.room, floor: sourceFloor } }
+              : tgtEntry;
+          tgtState.inline[tgtInlineIdx] =
+            srcEntry.kind === 'room'
+              ? { ...srcEntry, room: { ...srcEntry.room, floor: targetFloor } }
+              : srcEntry;
+        } else if (srcStripIdx !== -1 && tgtStripIdx !== -1) {
+          const srcFt = srcState.strip[srcStripIdx];
+          const tgtFt = tgtState.strip[tgtStripIdx];
+          srcState.strip[srcStripIdx] = tgtFt;
+          tgtState.strip[tgtStripIdx] = srcFt;
+        } else {
+          // One inline item & one strip feature: exchange floors cleanly
+          const srcIsStrip = srcStripIdx !== -1;
+          if (srcIsStrip) {
+            const [srcFt] = srcState.strip.splice(srcStripIdx, 1);
+            const [tgtEntry] = tgtState.inline.splice(tgtInlineIdx, 1);
+            tgtState.inline.splice(tgtInlineIdx, 0, {
+              kind: 'feature',
+              feature: { ...srcFt, placement: 'inline' },
+              sortOrder: tgtEntry.sortOrder,
+            });
+            if (tgtEntry.kind === 'feature') {
+              srcState.strip.splice(srcStripIdx, 0, {
+                ...tgtEntry.feature,
+                placement: tgtEntry.feature.type === 'hallway' ? 'strip' : 'inline',
+              });
+            } else {
+              srcState.inline.push({
+                kind: 'room',
+                room: { ...tgtEntry.room, floor: sourceFloor },
+                sortOrder: srcState.inline.length,
+              });
+            }
+          } else {
+            const [tgtFt] = tgtState.strip.splice(tgtStripIdx, 1);
+            const [srcEntry] = srcState.inline.splice(srcInlineIdx, 1);
+            srcState.inline.splice(srcInlineIdx, 0, {
+              kind: 'feature',
+              feature: { ...tgtFt, placement: 'inline' },
+              sortOrder: srcEntry.sortOrder,
+            });
+            if (srcEntry.kind === 'feature') {
+              tgtState.strip.splice(tgtStripIdx, 0, {
+                ...srcEntry.feature,
+                placement: srcEntry.feature.type === 'hallway' ? 'strip' : 'inline',
+              });
+            } else {
+              tgtState.inline.push({
+                kind: 'room',
+                room: { ...srcEntry.room, floor: targetFloor },
+                sortOrder: tgtState.inline.length,
+              });
+            }
+          }
+        }
+      } else {
+        // Insert / transfer mode
+        let movedEntry: FloorInlineItem | null = null;
+        const srcInlineIdx = srcState.inline.findIndex(
+          (it) =>
+            it.kind === dragged.kind &&
+            (it.kind === 'room' ? it.room.id : it.feature.id) === dragged.itemId
+        );
+        if (srcInlineIdx !== -1) {
+          movedEntry = srcState.inline.splice(srcInlineIdx, 1)[0];
+        } else if (dragged.kind === 'feature') {
+          const srcStripIdx = srcState.strip.findIndex((ft) => ft.id === dragged.itemId);
+          if (srcStripIdx !== -1) {
+            const [ft] = srcState.strip.splice(srcStripIdx, 1);
+            movedEntry = { kind: 'feature', feature: ft, sortOrder: 0 };
+          }
+        }
+        if (!movedEntry) return;
+
+        if (movedEntry.kind === 'room') {
+          movedEntry = {
+            kind: 'room',
+            room: { ...movedEntry.room, floor: targetFloor },
+            sortOrder: 0,
+          };
+        }
+
+        const droppingHallwayAsStrip =
+          movedEntry.kind === 'feature' &&
+          movedEntry.feature.type === 'hallway' &&
+          target.type === 'floor';
+
+        if (droppingHallwayAsStrip && movedEntry.kind === 'feature') {
+          tgtState.strip.push({ ...movedEntry.feature, placement: 'strip' });
+        } else {
+          if (movedEntry.kind === 'feature') {
+            movedEntry = {
+              kind: 'feature',
+              feature: { ...movedEntry.feature, placement: 'inline' },
+              sortOrder: 0,
+            };
+          }
+
+          if (target.type === 'item') {
+            const targetIdx = tgtState.inline.findIndex(
+              (it) =>
+                it.kind === target.kind &&
+                (it.kind === 'room' ? it.room.id : it.feature.id) === target.itemId
+            );
+            if (targetIdx === -1) {
+              tgtState.inline.push(movedEntry);
+            } else {
+              const insertIdx = target.position === 'after' ? targetIdx + 1 : targetIdx;
+              tgtState.inline.splice(insertIdx, 0, movedEntry);
+            }
+          } else {
+            tgtState.inline.push(movedEntry);
+          }
+        }
+      }
+
+      const affectedFloors =
+        sourceFloor === targetFloor ? [sourceFloor] : [sourceFloor, targetFloor];
+      const roomUpdates: Array<{ roomId: string; floor: number; sortOrder: number }> = [];
+      const updatedFloorFeatures = new Map<number, FloorFeatureBlock[]>();
+
+      affectedFloors.forEach((fl) => {
+        const st = stateByFloor.get(fl)!;
+        const featuresOnFloor: FloorFeatureBlock[] = [];
+        st.inline.forEach((it, idx) => {
+          if (it.kind === 'room') {
+            roomUpdates.push({ roomId: it.room.id, floor: fl, sortOrder: idx });
+          } else {
+            featuresOnFloor.push({ ...it.feature, sortOrder: idx, placement: 'inline' });
+          }
+        });
+        st.strip.forEach((ft, sIdx) => {
+          featuresOnFloor.push({
+            ...ft,
+            sortOrder: st.inline.length + sIdx,
+            placement: 'strip',
+          });
+        });
+        updatedFloorFeatures.set(fl, featuresOnFloor);
+      });
+
+      const nextBuildingFloors: BuildingFloorConfig[] = buildingFloorConfigs.map((cfg) => {
+        if (!updatedFloorFeatures.has(cfg.floor)) return cfg;
+        return {
+          ...cfg,
+          features: updatedFloorFeatures.get(cfg.floor)!,
+        };
+      });
+
+      affectedFloors.forEach((fl) => {
+        if (!nextBuildingFloors.some((cfg) => cfg.floor === fl)) {
+          nextBuildingFloors.push({
+            floor: fl,
+            name: getDefaultFloorLabel(fl),
+            features: updatedFloorFeatures.get(fl) || [],
+          });
+        }
+      });
+
+      if (roomUpdates.length > 0) {
+        await reorderRoomsLayout(roomUpdates);
+      }
+      await saveBuildingFloors(
+        activeBuilding.id,
+        nextBuildingFloors.sort((a, b) => a.floor - b.floor),
+        dragged.kind === 'feature'
+          ? 'Đã cập nhật vị trí khối tiện ích trên sơ đồ'
+          : undefined
+      );
+    },
+    [activeBuilding, buildingRooms, buildingFloorConfigs, reorderRoomsLayout, saveBuildingFloors]
+  );
+
+  // Global pointer & touch drag listeners when dragging starts
+  const isDragging = dragState !== null;
+  useEffect(() => {
+    if (!isDragging) return;
+
+    const updateDropTargetAtPoint = (
+      clientX: number,
+      clientY: number,
+      dragged: DragState
+    ) => {
+      const el = document.elementFromPoint(clientX, clientY);
+      const itemEl = el?.closest('[data-drag-item-id]') as HTMLElement | null;
+      if (itemEl) {
+        const targetItemId = itemEl.getAttribute('data-drag-item-id') || '';
+        const targetKind: 'room' | 'feature' =
+          itemEl.getAttribute('data-drag-kind') === 'feature' ? 'feature' : 'room';
+        const targetFloor = Number(itemEl.getAttribute('data-floor'));
+        const targetPlacement = itemEl.getAttribute('data-feature-placement');
+
+        if (targetItemId === dragged.itemId && targetKind === dragged.kind) {
+          dropTargetRef.current = null;
+          setDropTarget(null);
+          return;
+        }
+
+        if (targetItemId && !Number.isNaN(targetFloor)) {
+          if (targetPlacement === 'strip') {
+            if (sortDropModeRef.current === 'swap' || dragged.kind === 'feature') {
+              const nextDrop: DropTarget =
+                sortDropModeRef.current === 'swap'
+                  ? {
+                      type: 'item',
+                      kind: targetKind,
+                      itemId: targetItemId,
+                      floor: targetFloor,
+                      position: 'after',
+                    }
+                  : { type: 'floor', floor: targetFloor };
+              dropTargetRef.current = nextDrop;
+              setDropTarget(nextDrop);
+              return;
+            }
+          } else {
+            const rect = itemEl.getBoundingClientRect();
+            const position: 'before' | 'after' =
+              clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+            const nextDrop: DropTarget = {
+              type: 'item',
+              kind: targetKind,
+              itemId: targetItemId,
+              floor: targetFloor,
+              position,
+            };
+            dropTargetRef.current = nextDrop;
+            setDropTarget(nextDrop);
+            return;
+          }
+        }
+      }
+
+      const floorEl = el?.closest('[data-floor-drop]') as HTMLElement | null;
+      if (floorEl) {
+        const targetFloor = Number(floorEl.getAttribute('data-floor-drop'));
+        if (!Number.isNaN(targetFloor)) {
+          const nextDrop: DropTarget = { type: 'floor', floor: targetFloor };
+          dropTargetRef.current = nextDrop;
+          setDropTarget(nextDrop);
+          return;
+        }
+      }
+
+      dropTargetRef.current = null;
+      setDropTarget(null);
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      const current = dragStateRef.current;
+      if (!current) return;
+
+      if (e.pointerType !== 'mouse' && e.cancelable) {
+        e.preventDefault();
+      }
+
+      const dist = Math.hypot(e.clientX - current.startX, e.clientY - current.startY);
+      const nextActive = current.active || dist >= 4;
+
+      if (nextActive) {
+        if (holdTimerRef.current !== null) {
+          window.clearTimeout(holdTimerRef.current);
+          holdTimerRef.current = null;
+        }
+
+        // Vertical window auto-scroll near top/bottom edges
+        if (e.clientY < 88) {
+          window.scrollBy({ top: -14, behavior: 'auto' });
+        } else if (e.clientY > window.innerHeight - 88) {
+          window.scrollBy({ top: 14, behavior: 'auto' });
+        }
+
+        // Horizontal auto-scroll inside schematic container on narrow mobile screens
+        const scroller = schematicScrollRef.current;
+        if (scroller && scroller.scrollWidth > scroller.clientWidth) {
+          const scRect = scroller.getBoundingClientRect();
+          if (e.clientX < scRect.left + 44) {
+            scroller.scrollLeft = Math.max(0, scroller.scrollLeft - 12);
+          } else if (e.clientX > scRect.right - 44) {
+            scroller.scrollLeft = Math.min(
+              scroller.scrollWidth - scroller.clientWidth,
+              scroller.scrollLeft + 12
+            );
+          }
+        }
+
+        updateDropTargetAtPoint(e.clientX, e.clientY, current);
+      }
+
+      const updated: DragState = {
+        ...current,
+        currentX: e.clientX,
+        currentY: e.clientY,
+        active: nextActive,
+      };
+      dragStateRef.current = updated;
+      setDragState(updated);
+    };
+
+    // Prevent iOS Safari / Android Chrome from hijacking touch drag as page scroll
+    const handleTouchMovePreventScroll = (e: TouchEvent) => {
+      if (dragStateRef.current && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+
+    const handlePointerEnd = () => {
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      const current = dragStateRef.current;
+      const target = dropTargetRef.current;
+      if (current?.active && target) {
+        void commitLayoutDrop(current, target, sortDropModeRef.current);
+      }
+      dragStateRef.current = null;
+      dropTargetRef.current = null;
+      setDragState(null);
+      setDropTarget(null);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: false });
+    window.addEventListener('touchmove', handleTouchMovePreventScroll, { passive: false });
+    window.addEventListener('pointerup', handlePointerEnd);
+    window.addEventListener('pointercancel', handlePointerEnd);
+
+    return () => {
+      if (holdTimerRef.current !== null) {
+        window.clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('touchmove', handleTouchMovePreventScroll);
+      window.removeEventListener('pointerup', handlePointerEnd);
+      window.removeEventListener('pointercancel', handlePointerEnd);
+    };
+  }, [isDragging, commitLayoutDrop]);
+
+  const handleToggleSortMode = () => {
+    if (!canManageFloors) return;
+    setIsSortMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setStatusFilter('all');
+      } else {
+        setDragState(null);
+        setDropTarget(null);
+      }
+      return next;
+    });
+  };
+
+  const handleQuickAddFloor = async (floorNum: number, floorName: string) => {
+    if (!activeBuilding || !canManageFloors) return;
+    const existing = buildingFloorConfigs.find((f) => f.floor === floorNum);
+    const nextFloors = existing
+      ? buildingFloorConfigs.map((f) =>
+          f.floor === floorNum ? { ...f, name: floorName } : f
+        )
+      : [...buildingFloorConfigs, { floor: floorNum, name: floorName }].sort(
+          (a, b) => a.floor - b.floor
+        );
+    await saveBuildingFloors(
+      activeBuilding.id,
+      nextFloors,
+      `Đã thêm ${floorName} vào ${activeBuilding.name}`
+    );
+  };
+
+  const handleOpenAddFloorModal = () => {
+    const nextNum = maxFloorNumber + 1;
+    setFloorNameInput(getDefaultFloorLabel(nextNum));
+    setFloorNumberInput(String(nextNum));
+    setShowAddFloorModal(true);
+  };
+
+  const handleFloorNameChange = (value: string) => {
+    setFloorNameInput(value);
+    const parsed = parseFloorNameInput(value, buildingFloorConfigs);
+    setFloorNumberInput(String(parsed.floor));
+  };
+
+  const handleSubmitAddFloor = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBuilding || !canManageFloors) return;
+    const trimmed = floorNameInput.trim();
+    const parsedFromName = parseFloorNameInput(trimmed, buildingFloorConfigs);
+    const resolvedFloor =
+      floorNumberInput.trim() !== '' && !Number.isNaN(Number(floorNumberInput))
+        ? Math.min(99, Math.max(0, Math.round(Number(floorNumberInput))))
+        : parsedFromName.floor;
+    const resolvedName = trimmed || getDefaultFloorLabel(resolvedFloor);
+
+    await handleQuickAddFloor(resolvedFloor, resolvedName);
+    setShowAddFloorModal(false);
+  };
+
+  const handleOpenDeleteFloorModal = (floorNum: number, floorLabel: string) => {
+    if (!activeBuilding || !canManageFloors) return;
+    const roomsOnFloor = buildingRooms.filter(
+      (r) => Math.max(0, Math.round(Number(r.floor) || 0)) === floorNum
+    );
+    const remaining = buildingFloorConfigs.filter((f) => f.floor !== floorNum);
+    setFloorPendingDelete({
+      floor: floorNum,
+      label: floorLabel,
+      rooms: roomsOnFloor,
+    });
+    setDeleteTargetFloor(remaining.length > 0 ? String(remaining[0].floor) : '');
+  };
+
+  const handleConfirmDeleteFloor = async () => {
+    if (!activeBuilding || !canManageFloors || !floorPendingDelete) return;
+    const remainingFloors = buildingFloorConfigs.filter(
+      (f) => f.floor !== floorPendingDelete.floor
+    );
+    if (remainingFloors.length === 0) {
+      showToast('Tòa nhà cần ít nhất 1 tầng. Hãy thêm tầng mới trước khi xóa tầng này.');
+      return;
+    }
+
+    setIsDeletingFloor(true);
+    try {
+      if (floorPendingDelete.rooms.length > 0) {
+        const destFloorNum = Number(deleteTargetFloor);
+        if (
+          deleteTargetFloor === '' ||
+          Number.isNaN(destFloorNum) ||
+          destFloorNum === floorPendingDelete.floor
+        ) {
+          showToast('Vui lòng chọn tầng nhận phòng trước khi xóa tầng.');
+          setIsDeletingFloor(false);
+          return;
+        }
+        const existingDestRooms = buildingRooms.filter(
+          (r) => Math.max(0, Math.round(Number(r.floor) || 0)) === destFloorNum
+        );
+        const startOrder = existingDestRooms.length;
+        const updates = floorPendingDelete.rooms.map((rm, idx) => ({
+          roomId: rm.id,
+          floor: destFloorNum,
+          sortOrder: startOrder + idx,
+        }));
+        await reorderRoomsLayout(updates);
+        const destLabel =
+          remainingFloors.find((f) => f.floor === destFloorNum)?.name ||
+          getDefaultFloorLabel(destFloorNum);
+        await saveBuildingFloors(
+          activeBuilding.id,
+          remainingFloors,
+          `Đã chuyển ${floorPendingDelete.rooms.length} phòng sang ${destLabel} và xóa ${floorPendingDelete.label}`
+        );
+      } else {
+        await saveBuildingFloors(
+          activeBuilding.id,
+          remainingFloors,
+          `Đã xóa ${floorPendingDelete.label} khỏi ${activeBuilding.name}`
+        );
+      }
+      setFloorPendingDelete(null);
+    } finally {
+      setIsDeletingFloor(false);
+    }
+  };
+
+  const handleAddFloorFeature = async (
+    floorNum: number,
+    featureType: FloorFeatureType
+  ) => {
+    if (!activeBuilding || !canManageFloors) return;
+    const roomsCount = buildingRooms.filter(
+      (r) => Math.max(0, Math.round(Number(r.floor) || 0)) === floorNum
+    ).length;
+    const floorCfg = buildingFloorConfigs.find((f) => f.floor === floorNum) || {
+      floor: floorNum,
+      name: getDefaultFloorLabel(floorNum),
+    };
+    const currentFeatures = getEffectiveFloorFeatures(floorCfg, roomsCount);
+    const hasStripHallway = currentFeatures.some(
+      (ft) => ft.type === 'hallway' && ft.placement === 'strip'
+    );
+    const nextPlacement: 'inline' | 'strip' =
+      featureType === 'hallway' && !hasStripHallway ? 'strip' : 'inline';
+    const maxOrder = Math.max(
+      roomsCount,
+      ...currentFeatures.map((ft) => ft.sortOrder + 1),
+      0
+    );
+    const newFeature: FloorFeatureBlock = {
+      id: createSafeId(featureType === 'hallway' ? 'hall' : 'stair'),
+      type: featureType,
+      label: featureType === 'hallway' ? 'HÀNH LANG' : 'Thang bộ · Thang máy',
+      sortOrder: maxOrder,
+      placement: nextPlacement,
+    };
+
+    const nextFeatures = [...currentFeatures, newFeature];
+    const nextFloors = buildingFloorConfigs.some((f) => f.floor === floorNum)
+      ? buildingFloorConfigs.map((f) =>
+          f.floor === floorNum ? { ...f, features: nextFeatures } : f
+        )
+      : [
+          ...buildingFloorConfigs,
+          { floor: floorNum, name: getDefaultFloorLabel(floorNum), features: nextFeatures },
+        ].sort((a, b) => a.floor - b.floor);
+
+    await saveBuildingFloors(
+      activeBuilding.id,
+      nextFloors,
+      featureType === 'hallway'
+        ? `Đã thêm Hành lang vào ${floorCfg.name}`
+        : `Đã thêm Thang bộ / Thang máy vào ${floorCfg.name}`
+    );
+  };
+
+  const handleDeleteFloorFeature = async (floorNum: number, featureId: string) => {
+    if (!activeBuilding || !canManageFloors) return;
+    const roomsCount = buildingRooms.filter(
+      (r) => Math.max(0, Math.round(Number(r.floor) || 0)) === floorNum
+    ).length;
+    const floorCfg = buildingFloorConfigs.find((f) => f.floor === floorNum) || {
+      floor: floorNum,
+      name: getDefaultFloorLabel(floorNum),
+    };
+    const currentFeatures = getEffectiveFloorFeatures(floorCfg, roomsCount);
+    const nextFeatures = currentFeatures.filter((ft) => ft.id !== featureId);
+
+    const nextFloors = buildingFloorConfigs.some((f) => f.floor === floorNum)
+      ? buildingFloorConfigs.map((f) =>
+          f.floor === floorNum ? { ...f, features: nextFeatures } : f
+        )
+      : [
+          ...buildingFloorConfigs,
+          { floor: floorNum, name: getDefaultFloorLabel(floorNum), features: nextFeatures },
+        ].sort((a, b) => a.floor - b.floor);
+
+    await saveBuildingFloors(
+      activeBuilding.id,
+      nextFloors,
+      `Đã xóa khối tiện ích khỏi ${floorCfg.name}`
+    );
+  };
+
+  const handleDragItemPointerDown = (
+    e: React.PointerEvent<HTMLDivElement>,
+    kind: 'room' | 'feature',
+    itemId: string,
+    floor: number,
+    featureSnapshot?: FloorFeatureBlock
+  ) => {
+    if (!isSortMode || !canManageFloors) return;
+    if (kind === 'room' && !canEditRoom) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    if (e.pointerType !== 'mouse' && e.cancelable) {
+      e.preventDefault();
+    }
+
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore on browsers where pointer capture is unavailable
+    }
+
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const initial: DragState = {
+      kind,
+      itemId,
+      sourceFloor: Math.max(0, Math.round(Number(floor) || 0)),
+      featureSnapshot,
+      startX: e.clientX,
+      startY: e.clientY,
+      currentX: e.clientX,
+      currentY: e.clientY,
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+      width: rect.width,
+      height: rect.height,
+      active: false,
+    };
+    dragStateRef.current = initial;
+    setDragState(initial);
+
+    // Subtle lift-up on touch-and-hold (160ms) so mobile users get immediate drag feedback
+    holdTimerRef.current = window.setTimeout(() => {
+      const cur = dragStateRef.current;
+      if (!cur || cur.itemId !== itemId || cur.kind !== kind || cur.active) return;
+      const lifted: DragState = { ...cur, active: true };
+      dragStateRef.current = lifted;
+      setDragState(lifted);
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(12);
+        } catch {
+          // Ignore vibration errors
+        }
+      }
+    }, 160);
+  };
+
+  const handleCopyBuildingPolicy = async () => {
+    if (!activeBuilding) return;
+    const vacantRooms = buildingRooms.filter((r) => r.status === 'vacant');
+    const lines = [
+      `THÔNG TIN TÒA NHÀ: ${activeBuilding.name}`,
+      `Địa chỉ: ${activeBuilding.address}`,
+      `--------------------------------`,
+      `• Điện: ${formatVND(activeBuilding.defaultElecPrice)}/kWh`,
+      `• Nước: ${formatBuildingWaterDefaultLabel(activeBuilding)}`,
+      `• Phí dịch vụ/quản lý: ${formatVND(activeBuilding.defaultServiceFee)}/phòng`,
+      `• Gửi xe: ${formatVND(
+        activeBuilding.vehicleFee ?? activeBuilding.defaultParkingFee
+      )}/xe${
+        (activeBuilding.freeVehiclesPerRoom ?? 0) > 0
+          ? ` (miễn ${activeBuilding.freeVehiclesPerRoom} xe/phòng)`
+          : ''
+      }`,
+      vacantRooms.length > 0
+        ? `• Phòng đang trống (${vacantRooms.length}): ${vacantRooms
+            .map((r) => `${r.code} (${formatCompactRent(r.rentPrice)} - ${r.area}m²)`)
+            .join(', ')}`
+        : `• Tình trạng: Hiện tại hết phòng trống`,
+      activeBuilding.operationNote ? `--------------------------------\nTiện ích: ${activeBuilding.operationNote}` : null,
+      activeBuilding.houseRules ? `--------------------------------\n${activeBuilding.houseRules}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    try {
+      await navigator.clipboard.writeText(lines);
+      setCopiedPolicy(true);
+      showToast(`Đã sao chép bảng phí & quy định ${activeBuilding.name}`);
+      setTimeout(() => setCopiedPolicy(false), 2200);
+    } catch {
+      showToast('Không thể sao chép vào bộ nhớ tạm');
+    }
+  };
 
   const handleOpenAddModal = () => {
     setRCode('');
@@ -365,13 +1345,28 @@ export function RoomsPage({
         ? Math.max(0, Number(rCustomWaterPrice) || 0)
         : undefined;
 
+    const targetFloor =
+      rFloor.trim() !== '' && !Number.isNaN(Number(rFloor))
+        ? Math.max(0, Math.round(Number(rFloor)))
+        : 1;
+    const sameFloorRooms = buildingRooms.filter((r) => r.floor === targetFloor);
+    const nextSortOrder =
+      sameFloorRooms.length > 0
+        ? Math.max(
+            ...sameFloorRooms.map((r, idx) =>
+              typeof r.sortOrder === 'number' ? r.sortOrder : idx
+            )
+          ) + 1
+        : 0;
+
     await saveRoom(
       {
         id: createSafeId('rm'),
         ownerId: '',
         buildingId: activeBuilding.id,
         code: rCode.trim(),
-        floor: Math.max(0, Number(rFloor) || 1),
+        floor: targetFloor,
+        sortOrder: nextSortOrder,
         area: Math.max(1, Number(rArea) || 20),
         occupants: occupantsCount,
         vehicleCount: vehiclesCount,
@@ -405,28 +1400,6 @@ export function RoomsPage({
     setShowAddRoom(false);
   };
 
-  const handleCopyPhone = async (e: React.MouseEvent, room: Room) => {
-    e.stopPropagation();
-    if (!room.tenantPhone) return;
-    try {
-      await navigator.clipboard.writeText(room.tenantPhone);
-      setCopiedPhoneRoomId(room.id);
-      showToast(`Đã sao chép SĐT phòng ${room.code}: ${room.tenantPhone}`);
-      setTimeout(() => {
-        setCopiedPhoneRoomId((prev) => (prev === room.id ? null : prev));
-      }, 2000);
-    } catch {
-      showToast('Không thể sao chép vào bộ nhớ tạm');
-    }
-  };
-
-  const handleCyclePayment = async (e: React.MouseEvent, room: Room) => {
-    e.stopPropagation();
-    const currentStatus = getRoomPaymentStatus(room);
-    const nextStatus = ROOM_PAYMENT_META[currentStatus].next;
-    await updateRoomPaymentStatus(room.id, nextStatus);
-  };
-
   const handleConfirmDeleteRoom = async () => {
     if (!roomPendingDelete) return;
     await deleteRoom(roomPendingDelete.id);
@@ -441,47 +1414,242 @@ export function RoomsPage({
     return rooms.find((r) => r.id === activeRoomModal.roomId) || null;
   }, [activeRoomModal, rooms]);
 
-  return (
-    <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
-            Sơ đồ phòng
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Theo dõi tình trạng phòng, thành viên, biển số xe, hạn hợp đồng và đổi nhanh trạng thái thu tiền 1 chạm.
-          </p>
+  const draggingRoom = useMemo(() => {
+    if (!dragState?.active || dragState.kind !== 'room') return null;
+    return buildingRooms.find((r) => r.id === dragState.itemId) || null;
+  }, [dragState, buildingRooms]);
+
+  const draggingFeature = useMemo(() => {
+    if (!dragState?.active || dragState.kind !== 'feature') return null;
+    return dragState.featureSnapshot || null;
+  }, [dragState]);
+
+  const renderRoomTile = (room: Room, floor: number) => {
+    const visual = getFloorPlanTileVisual(room);
+    const isBeingDragged =
+      Boolean(dragState?.active) &&
+      dragState?.kind === 'room' &&
+      dragState?.itemId === room.id;
+    const isDropTarget =
+      Boolean(dragState?.active) &&
+      dropTarget?.type === 'item' &&
+      dropTarget.kind === 'room' &&
+      dropTarget.itemId === room.id;
+    const dropPosition = isDropTarget ? dropTarget.position : null;
+    const isSwapHighlight = isDropTarget && sortDropMode === 'swap';
+
+    return (
+      <div
+        key={room.id}
+        data-drag-item-id={room.id}
+        data-drag-kind="room"
+        data-floor={floor}
+        role={isSortMode ? undefined : 'button'}
+        tabIndex={isSortMode ? -1 : 0}
+        onPointerDown={(e) => handleDragItemPointerDown(e, 'room', room.id, floor)}
+        onContextMenu={(e) => {
+          if (isSortMode) e.preventDefault();
+        }}
+        onClick={() => {
+          if (isSortMode) return;
+          setActiveRoomModal({ roomId: room.id, tab: 'edit' });
+        }}
+        onKeyDown={(e) => {
+          if (isSortMode) return;
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setActiveRoomModal({ roomId: room.id, tab: 'edit' });
+          }
+        }}
+        aria-label={
+          isSortMode ? `Kéo thả phòng ${room.code}` : `Mở chi tiết phòng ${room.code}`
+        }
+        className={`relative flex-1 min-w-[104px] min-h-[82px] rounded-xl px-2.5 py-2 flex flex-col justify-between gap-1 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3] ${
+          visual.cardClass
+        } ${
+          isSortMode
+            ? 'cursor-grab active:cursor-grabbing touch-none select-none ring-1 ring-[#F59E0B]/40'
+            : 'cursor-pointer'
+        } ${isBeingDragged ? 'opacity-30 scale-[0.97] border-dashed' : ''} ${
+          isSwapHighlight
+            ? 'ring-2 ring-[#F59E0B] bg-amber-100/60'
+            : isDropTarget
+              ? 'ring-2 ring-[#0FA9B3]'
+              : ''
+        }`}
+      >
+        {!isSwapHighlight && dropPosition === 'before' && (
+          <span
+            aria-hidden="true"
+            className="absolute -left-1.5 top-1.5 bottom-1.5 w-1 rounded-full bg-[#0FA9B3] z-10 pointer-events-none"
+          />
+        )}
+        {!isSwapHighlight && dropPosition === 'after' && (
+          <span
+            aria-hidden="true"
+            className="absolute -right-1.5 top-1.5 bottom-1.5 w-1 rounded-full bg-[#0FA9B3] z-10 pointer-events-none"
+          />
+        )}
+
+        {/* Row 1: Room Code + Grip / Status dot */}
+        <div
+          className={`flex items-center justify-between gap-1 min-w-0 ${
+            isSortMode ? 'pointer-events-none' : ''
+          }`}
+        >
+          <span className="text-sm font-extrabold text-[#0F292E] leading-tight truncate">
+            {room.code}
+          </span>
+          {isSortMode ? (
+            <GripVertical className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+          ) : (
+            <span className={`w-2 h-2 rounded-full shrink-0 ${visual.dotClass}`} />
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {canViewBuildings && (activeBuilding || onNavigate) && (
-            <button
-              type="button"
-              onClick={() => {
-                if (activeBuilding) {
-                  setShowBuildingConfig(true);
-                } else if (onNavigate) {
-                  onNavigate('buildings');
-                }
-              }}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-            >
-              <Settings2 className="w-4 h-4 text-[#0FA9B3]" />
-              <span>Giá & Hồ sơ tòa nhà</span>
-            </button>
-          )}
-          {activeBuilding && canCreateRoom && (
-            <button
-              type="button"
-              onClick={handleOpenAddModal}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Thêm phòng</span>
-            </button>
+        {/* Row 2: Compact Rent + Short Status */}
+        <div
+          className={`flex items-baseline justify-between gap-1 min-w-0 tabular-nums ${
+            isSortMode ? 'pointer-events-none' : ''
+          }`}
+        >
+          <span className="text-xs font-extrabold text-[#0F292E] whitespace-nowrap">
+            {formatCompactRent(room.rentPrice)}
+          </span>
+          <span
+            className={`text-[10px] font-bold truncate ${visual.statusTextClass}`}
+          >
+            {visual.statusLabel}
+          </span>
+        </div>
+
+        {/* Row 3: Tenant Name or Area */}
+        <p
+          className={`text-[11px] font-medium text-slate-600 truncate leading-tight ${
+            isSortMode ? 'pointer-events-none' : ''
+          }`}
+        >
+          {visual.subText}
+        </p>
+      </div>
+    );
+  };
+
+  const renderInlineFeatureBlock = (feature: FloorFeatureBlock, floor: number) => {
+    const isBeingDragged =
+      Boolean(dragState?.active) &&
+      dragState?.kind === 'feature' &&
+      dragState?.itemId === feature.id;
+    const isDropTarget =
+      Boolean(dragState?.active) &&
+      dropTarget?.type === 'item' &&
+      dropTarget.kind === 'feature' &&
+      dropTarget.itemId === feature.id;
+    const dropPosition = isDropTarget ? dropTarget.position : null;
+    const isSwapHighlight = isDropTarget && sortDropMode === 'swap';
+    const isHallway = feature.type === 'hallway';
+
+    return (
+      <div
+        key={feature.id}
+        data-drag-item-id={feature.id}
+        data-drag-kind="feature"
+        data-floor={floor}
+        data-feature-placement="inline"
+        onPointerDown={(e) =>
+          handleDragItemPointerDown(e, 'feature', feature.id, floor, feature)
+        }
+        onContextMenu={(e) => {
+          if (isSortMode) e.preventDefault();
+        }}
+        onClick={() => {
+          if (!isSortMode && canManageFloors) {
+            setIsSortMode(true);
+            setStatusFilter('all');
+            showToast('Đã bật Sắp xếp sơ đồ — kéo thả hoặc bấm × để xóa khối tiện ích');
+          }
+        }}
+        className={`relative w-[84px] sm:w-[94px] min-h-[82px] shrink-0 rounded-xl border border-dashed px-1.5 py-2 flex flex-col items-center justify-center text-center gap-1 transition-all ${
+          isHallway
+            ? 'border-[#0FA9B3]/60 bg-[#E6F7F8]/55'
+            : 'border-[#B2E5E8] bg-[#F4FAFB]/95'
+        } ${
+          isSortMode
+            ? 'cursor-grab active:cursor-grabbing touch-none select-none ring-1 ring-[#F59E0B]/45'
+            : canManageFloors
+              ? 'cursor-pointer hover:border-[#0FA9B3]'
+              : ''
+        } ${isBeingDragged ? 'opacity-30 scale-[0.97]' : ''} ${
+          isSwapHighlight
+            ? 'ring-2 ring-[#F59E0B] bg-amber-100/60'
+            : isDropTarget
+              ? 'ring-2 ring-[#0FA9B3]'
+              : ''
+        }`}
+      >
+        {!isSwapHighlight && dropPosition === 'before' && (
+          <span
+            aria-hidden="true"
+            className="absolute -left-1.5 top-1.5 bottom-1.5 w-1 rounded-full bg-[#0FA9B3] z-10 pointer-events-none"
+          />
+        )}
+        {!isSwapHighlight && dropPosition === 'after' && (
+          <span
+            aria-hidden="true"
+            className="absolute -right-1.5 top-1.5 bottom-1.5 w-1 rounded-full bg-[#0FA9B3] z-10 pointer-events-none"
+          />
+        )}
+
+        {isSortMode && canManageFloors && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              void handleDeleteFloorFeature(floor, feature.id);
+            }}
+            title="Xóa khối này"
+            aria-label={`Xóa ${feature.label || (isHallway ? 'Hành lang' : 'Thang bộ / Thang máy')}`}
+            className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-white border border-rose-300 text-rose-600 hover:bg-rose-600 hover:text-white flex items-center justify-center shadow-xs z-20 transition-colors"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        )}
+
+        <div
+          className={`w-6 h-6 rounded-md bg-white border border-[#D9EFF1] flex items-center justify-center ${
+            isSortMode ? 'text-[#F59E0B] pointer-events-none' : 'text-[#0FA9B3]'
+          }`}
+        >
+          {isSortMode ? (
+            <GripVertical className="w-3.5 h-3.5" />
+          ) : isHallway ? (
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+          ) : (
+            <ArrowUpDown className="w-3.5 h-3.5" />
           )}
         </div>
+        <span
+          className={`text-[10px] font-bold leading-tight ${
+            isHallway ? 'text-[#0B8A93] uppercase tracking-wider' : 'text-slate-600'
+          } ${isSortMode ? 'pointer-events-none' : ''}`}
+        >
+          {feature.label || (isHallway ? 'HÀNH LANG' : 'Thang bộ · Thang máy')}
+        </span>
+      </div>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Header */}
+      <div>
+        <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
+          Sơ đồ phòng
+        </h1>
+        <p className="text-sm text-slate-500 mt-1">
+          Mặt cắt sơ đồ kiến trúc từng tầng — theo dõi trạng thái phòng, hành lang, thang máy và chính sách tòa nhà.
+        </p>
       </div>
 
       {/* District Quick Filter + Building Selector Tabs */}
@@ -504,7 +1672,7 @@ export function RoomsPage({
                     key={bld.id}
                     type="button"
                     onClick={() => setSelectedBuildingId(bld.id)}
-                      className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                    className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
                       active
                         ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
                         : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
@@ -532,7 +1700,8 @@ export function RoomsPage({
           <div className="zin-card p-8 text-center space-y-3">
             <MapPin className="w-9 h-9 text-[#0FA9B3] mx-auto" />
             <h2 className="text-base font-bold text-[#0F292E]">
-              Chưa có tòa nhà nào tại {selectedDistrict === '__unassigned__' ? 'nhóm khác' : selectedDistrict}
+              Chưa có tòa nhà nào tại{' '}
+              {selectedDistrict === '__unassigned__' ? 'nhóm khác' : selectedDistrict}
             </h2>
             <p className="text-sm text-slate-500">
               Chọn quận khác hoặc bấm nút bên dưới để xem lại toàn bộ tòa nhà và sơ đồ phòng.
@@ -565,397 +1734,710 @@ export function RoomsPage({
         )
       ) : (
         <>
-          {/* Active Building Info Strip + View Switcher */}
+          {/* Active Building Toolbar Strip + Sort Layout Toggle */}
           <div className="zin-card px-4 py-3 sm:px-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 min-w-0">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 min-w-0">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-[#0F292E] min-w-0">
                 <MapPin className="w-4 h-4 text-[#0FA9B3] shrink-0" />
                 {getEffectiveBuildingDistrict(activeBuilding) && (
-                  <span className="px-2 py-0.5 rounded-md bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-xs font-bold whitespace-nowrap shrink-0">
-                    {getEffectiveBuildingDistrict(activeBuilding)}
+                  <span className="text-xs font-bold text-[#0B8A93] whitespace-nowrap shrink-0">
+                    {getEffectiveBuildingDistrict(activeBuilding)} ·
                   </span>
                 )}
                 <span className="truncate">{activeBuilding.address}</span>
               </div>
-              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 tabular-nums">
-                <span>Điện {formatVND(activeBuilding.defaultElecPrice)}/kWh</span>
-                <span aria-hidden="true">·</span>
-                <span>Nước {formatBuildingWaterDefaultLabel(activeBuilding)}</span>
-                <span aria-hidden="true">·</span>
-                <span>Sinh hoạt {formatVND(activeBuilding.defaultServiceFee)}</span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Xe {formatVND(activeBuilding.vehicleFee ?? activeBuilding.defaultParkingFee)}/chiếc
-                  {(activeBuilding.freeVehiclesPerRoom ?? 0) > 0
-                    ? ` (miễn ${activeBuilding.freeVehiclesPerRoom} xe/phòng)`
-                    : ''}
-                </span>
+              <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
+                {buildingRooms.length} phòng · {statusCounts.occupied + statusCounts.expiring} đang ở ·{' '}
+                {statusCounts.vacant} trống
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 w-full lg:w-auto">
+              {(canCreateRoom || canManageFloors) && (
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                  {canCreateRoom && (
+                    <button
+                      type="button"
+                      onClick={handleOpenAddModal}
+                      className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-4 h-4 shrink-0" />
+                      <span>Thêm phòng</span>
+                    </button>
+                  )}
+
+                  {canManageFloors && (
+                    <button
+                      type="button"
+                      onClick={handleToggleSortMode}
+                      aria-pressed={isSortMode}
+                      className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                        isSortMode
+                          ? 'bg-[#F59E0B] border-[#F59E0B] text-white hover:bg-amber-600'
+                          : 'bg-[#F4FAFB] border-[#B2E5E8] text-[#0B8A93] hover:bg-[#E6F7F8]'
+                      }`}
+                    >
+                      {isSortMode ? (
+                        <>
+                          <Check className="w-4 h-4 shrink-0" />
+                          <span>Xong sắp xếp</span>
+                        </>
+                      ) : (
+                        <>
+                          <ArrowUpDown className="w-4 h-4 shrink-0" />
+                          <span>Sắp xếp sơ đồ</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {canViewBuildings && (activeBuilding || onNavigate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeBuilding) {
+                      setBuildingConfigTab('info');
+                    } else if (onNavigate) {
+                      onNavigate('buildings');
+                    }
+                  }}
+                  className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-white border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Settings2 className="w-4 h-4 text-[#0FA9B3] shrink-0" />
+                  <span>Giá & Hồ sơ tòa nhà</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Sort Mode Controls Banner */}
+          {isSortMode && (
+            <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 text-xs sm:text-sm">
+              <div className="flex items-start sm:items-center gap-2 min-w-0">
+                <GripVertical className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5 sm:mt-0" />
+                <div className="space-y-0.5">
+                  <span>
+                    <strong>Đang bật Sắp xếp sơ đồ:</strong> Chạm giữ và kéo phòng, thang máy hoặc hành lang để đổi vị trí hoặc chuyển tầng; dùng nút trên từng tầng để thêm/xóa khối tiện ích.
+                  </span>
+                  {dragState?.active && (draggingRoom || draggingFeature) && (
+                    <p className="text-[11px] font-bold text-[#0B8A93]">
+                      {draggingRoom
+                        ? `Đang kéo phòng ${draggingRoom.code}`
+                        : `Đang kéo ${
+                            draggingFeature?.label ||
+                            (draggingFeature?.type === 'hallway'
+                              ? 'Hành lang'
+                              : 'Thang bộ · Thang máy')
+                          }`}
+                      {dropTarget
+                        ? ` → thả vào ${
+                            buildingFloorConfigs.find((f) => f.floor === dropTarget.floor)
+                              ?.name || getDefaultFloorLabel(dropTarget.floor)
+                          }`
+                        : ' — di chuyển tới vị trí hoặc tầng mong muốn'}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div
+                  role="group"
+                  aria-label="Kiểu kéo thả"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-white border border-amber-300"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSortDropMode('insert')}
+                    className={`min-h-[30px] px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                      sortDropMode === 'insert'
+                        ? 'bg-[#0FA9B3] text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Chèn & chuyển tầng
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSortDropMode('swap')}
+                    className={`min-h-[30px] px-2.5 py-1 rounded-md text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                      sortDropMode === 'swap'
+                        ? 'bg-[#F59E0B] text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <ArrowLeftRight className="w-3 h-3" />
+                    <span>Hoán đổi 2 ô</span>
+                  </button>
+                </div>
+
+                {!hasGroundFloor && (
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickAddFloor(0, 'Trệt')}
+                    className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-xs font-semibold whitespace-nowrap"
+                  >
+                    + Thêm TRỆT
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextFloor = maxFloorNumber + 1;
+                    void handleQuickAddFloor(nextFloor, getDefaultFloorLabel(nextFloor));
+                  }}
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 text-amber-900 text-xs font-semibold whitespace-nowrap"
+                >
+                  + Thêm Lầu {maxFloorNumber + 1}
+                </button>
               </div>
             </div>
+          )}
 
-            {/* View Switcher: Dạng ô vs Dạng dòng */}
-            <div
-              role="group"
-              aria-label="Chế độ hiển thị danh sách phòng"
-              className="inline-flex items-center p-1 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] self-start lg:self-auto shrink-0"
-            >
-              <button
-                type="button"
-                onClick={() => handleChangeViewMode('cards')}
-                aria-pressed={viewMode === 'cards'}
-                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                  viewMode === 'cards'
-                    ? 'bg-[#0FA9B3] text-white'
-                    : 'text-slate-600 hover:text-[#0F292E]'
-                }`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                <span>Dạng ô</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleChangeViewMode('rows')}
-                aria-pressed={viewMode === 'rows'}
-                className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                  viewMode === 'rows'
-                    ? 'bg-[#0FA9B3] text-white'
-                    : 'text-slate-600 hover:text-[#0F292E]'
-                }`}
-              >
-                <List className="w-3.5 h-3.5" />
-                <span>Dạng dòng</span>
-              </button>
-            </div>
-          </div>
+          {/* Status Filter Strip */}
+          {!isSortMode && (
+            <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto pb-1">
+              {(
+                [
+                  { id: 'all', label: `Tất cả (${statusCounts.all})`, dot: 'bg-slate-400' },
+                  { id: 'vacant', label: `Trống (${statusCounts.vacant})`, dot: 'bg-emerald-500' },
+                  { id: 'occupied', label: `Đang ở (${statusCounts.occupied})`, dot: 'bg-[#0FA9B3]' },
+                  { id: 'payment_paid', label: `Đã thu (${statusCounts.payment_paid})`, dot: 'bg-[#0FA9B3]' },
+                  { id: 'payment_due', label: `Sắp thu (${statusCounts.payment_due})`, dot: 'bg-[#F59E0B]' },
+                  { id: 'payment_overdue', label: `Quá hạn (${statusCounts.payment_overdue})`, dot: 'bg-rose-600' },
+                  { id: 'maintenance', label: `Bảo trì (${statusCounts.maintenance})`, dot: 'bg-slate-500' },
+                  { id: 'expiring', label: `Sắp trống (${statusCounts.expiring})`, dot: 'bg-[#F59E0B]' },
+                ] as const
+              ).map((f) => {
+                const active = statusFilter === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setStatusFilter(f.id)}
+                    className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                      active
+                        ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                        : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${f.dot}`} />
+                    <span>{f.label}</span>
+                  </button>
+                );
+              })}
 
-          {/* Single-Row Consolidated Status Filter & Color Legend Bar */}
-          <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto pb-1">
-            {(
-              [
-                { id: 'all', label: `Tất cả (${statusCounts.all})`, dot: 'bg-slate-400' },
-                { id: 'vacant', label: `Trống (${statusCounts.vacant})`, dot: 'bg-emerald-500' },
-                { id: 'occupied', label: `Đang ở (${statusCounts.occupied})`, dot: 'bg-sky-600' },
-                { id: 'payment_paid', label: `Đã thu (${statusCounts.payment_paid})`, dot: 'bg-emerald-600' },
-                { id: 'payment_due', label: `Sắp tới kỳ (${statusCounts.payment_due})`, dot: 'bg-amber-500' },
-                { id: 'payment_overdue', label: `Quá hạn / Nợ (${statusCounts.payment_overdue})`, dot: 'bg-rose-600' },
-                { id: 'maintenance', label: `Bảo trì (${statusCounts.maintenance})`, dot: 'bg-rose-500' },
-                { id: 'expiring', label: `Sắp hết hạn (${statusCounts.expiring})`, dot: 'bg-orange-500' },
-              ] as const
-            ).map((f) => {
-              const active = statusFilter === f.id;
-              return (
+              {statusCounts.contract_expiring > 0 && (
                 <button
-                  key={f.id}
                   type="button"
-                  onClick={() => setStatusFilter(f.id)}
-                  className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                    active
-                      ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
-                      : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
+                  onClick={() => setStatusFilter('contract_expiring')}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    statusFilter === 'contract_expiring'
+                      ? 'bg-orange-600 border-orange-600 text-white'
+                      : 'bg-orange-50 border-orange-300 text-orange-800 hover:bg-orange-100'
                   }`}
                 >
-                  <span className={`w-2 h-2 rounded-full shrink-0 ${f.dot}`} />
-                  <span>{f.label}</span>
+                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <span>HĐ ≤30n ({statusCounts.contract_expiring})</span>
                 </button>
-              );
-            })}
+              )}
 
-            {statusCounts.contract_expiring > 0 && (
-              <button
-                type="button"
-                onClick={() => setStatusFilter('contract_expiring')}
-                className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                  statusFilter === 'contract_expiring'
-                    ? 'bg-orange-600 border-orange-600 text-white'
-                    : 'bg-orange-50 border-orange-300 text-orange-800 hover:bg-orange-100'
-                }`}
-              >
-                <AlertTriangle className="w-3 h-3 shrink-0" />
-                <span>HĐ ≤30n ({statusCounts.contract_expiring})</span>
-              </button>
-            )}
-
-            {statusCounts.residence_expiring > 0 && (
-              <button
-                type="button"
-                onClick={() => setStatusFilter('residence_expiring')}
-                className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
-                  statusFilter === 'residence_expiring'
-                    ? 'bg-amber-600 border-amber-600 text-white'
-                    : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
-                }`}
-              >
-                <CalendarClock className="w-3 h-3 shrink-0" />
-                <span>Tạm trú ({statusCounts.residence_expiring})</span>
-              </button>
-            )}
-          </div>
-
-          {/* Room List / Grid */}
-          {filteredRooms.length === 0 ? (
-            <div className="zin-card p-8 text-center space-y-3">
-              <p className="text-sm text-slate-500">
-                Không có phòng nào phù hợp với bộ lọc hiện tại trong {activeBuilding.name}.
-              </p>
+              {statusCounts.residence_expiring > 0 && (
                 <button
-                type="button"
-                onClick={() => setStatusFilter('all')}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
-              >
-                Xem tất cả phòng
-              </button>
+                  type="button"
+                  onClick={() => setStatusFilter('residence_expiring')}
+                  className={`min-h-[34px] px-2.5 py-1 rounded-full border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    statusFilter === 'residence_expiring'
+                      ? 'bg-amber-600 border-amber-600 text-white'
+                      : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                  }`}
+                >
+                  <CalendarClock className="w-3 h-3 shrink-0" />
+                  <span>Tạm trú ({statusCounts.residence_expiring})</span>
+                </button>
+              )}
             </div>
-          ) : viewMode === 'cards' ? (
-            /* DẠNG Ô (LƯỚI THẺ CHI TIẾT) */
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-              {filteredRooms.map((room) => {
-                const statusMeta = ROOM_STATUS_META[room.status];
-                const contractInfo = getContractExpiryInfo(room);
-                const resWarning = getResidenceWarning(room);
-                const dueInfo = getRoomBillingDueInfo(room);
-                const occupants = getEffectiveOccupants(room);
-                const vehicles = getEffectiveVehicleCount(room);
-                const paymentStatus = getRoomPaymentStatus(room);
-                const paymentMeta = ROOM_PAYMENT_META[paymentStatus];
-                const isOccupiedLike =
-                  room.status === 'occupied' || room.status === 'expiring';
-                const hasContractWarning = Boolean(contractInfo?.isWarning);
-                const isBillingOverdue = dueInfo?.state === 'overdue';
-                const isBillingDueSoon = dueInfo?.state === 'due_soon';
+          )}
 
-                const cardSurfaceClass =
-                  isBillingOverdue || contractInfo?.isOverdue
-                    ? 'border-2 border-rose-500 bg-rose-50/90 hover:bg-rose-50'
-                    : isBillingDueSoon || hasContractWarning
-                      ? 'border-2 border-amber-500 bg-amber-50/90 hover:bg-amber-50'
-                      : `border ${statusMeta.cardBorder} ${statusMeta.cardBg}`;
-
-                return (
-                  <div
-                    key={room.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setActiveRoomModal({ roomId: room.id, tab: 'edit' })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setActiveRoomModal({ roomId: room.id, tab: 'edit' });
-                      }
-                    }}
-                    className={`rounded-[14px] p-4 transition-all flex flex-col justify-between gap-3 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3] ${cardSurfaceClass}`}
+          {/* Main Architectural Floor Plan (Left) + Building Policy Panel (Right) */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+            {/* Left: Building Cross-Section Schematic + Color Legend */}
+            <div className="xl:col-span-8 space-y-3 min-w-0">
+              {floorSections.length === 0 ? (
+                <div className="zin-card p-8 text-center space-y-3">
+                  <p className="text-sm text-slate-500">
+                    Không có phòng nào phù hợp với bộ lọc hiện tại trong {activeBuilding.name}.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setStatusFilter('all')}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
                   >
-                    {/* Top Row: Code + Area + Status */}
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-baseline gap-1.5 flex-wrap">
-                            <span className="text-lg font-bold text-[#0F292E] leading-tight">
-                              {room.code}
-                            </span>
-                            <span className="text-xs font-medium text-slate-600 tabular-nums">
-                              · {room.area} m²
-                            </span>
-                          </div>
-                          <p className="text-sm font-bold text-[#0FA9B3] tabular-nums mt-0.5">
-                            {formatVND(room.rentPrice)}/tháng
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          <span
-                            className={`text-xs font-semibold inline-flex items-center gap-1.5 ${statusMeta.textColor} whitespace-nowrap`}
-                          >
-                            <span className={`w-2 h-2 rounded-full ${statusMeta.indicatorColor}`} />
-                            {statusMeta.label}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Billing Due Soon / Overdue Alert Banner */}
-                      {(isBillingDueSoon || isBillingOverdue) && dueInfo && (
-                        <div
-                          className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 ${
-                            isBillingOverdue
-                              ? 'bg-rose-600 border-rose-700 text-white'
-                              : 'bg-amber-500 border-amber-600 text-white'
-                          }`}
-                        >
-                          <CalendarClock className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{dueInfo.label}</span>
-                        </div>
-                      )}
-
-                      {/* Contract <= 30 days alert banner */}
-                      {hasContractWarning && contractInfo && (
-                        <div
-                          className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1.5 ${
-                            contractInfo.isOverdue
-                              ? 'bg-rose-600 border-rose-700 text-white'
-                              : 'bg-orange-500 border-orange-600 text-white'
-                          }`}
-                        >
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{contractInfo.label}</span>
-                        </div>
-                      )}
-
-                      {/* Temporary residence expiry warning if any */}
-                      {resWarning && (
-                        <div
-                          className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 ${
-                            resWarning.isExpired
-                              ? 'bg-rose-100 border-rose-300 text-rose-800'
-                              : 'bg-amber-100 border-amber-300 text-amber-900'
-                          }`}
-                        >
-                          <CalendarClock className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{resWarning.label}</span>
-                        </div>
-                      )}
-
-                      {/* Tenant & Phone */}
-                      <div className="pt-1 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <p className="text-sm font-semibold text-[#0F292E] truncate">
-                            {room.tenantName || 'Chưa có khách thuê'}
-                          </p>
-                          <span className="text-[11px] text-slate-500 shrink-0 tabular-nums">
-                            Tầng {room.floor}
-                          </span>
-                        </div>
-
-                        {room.tenantPhone ? (
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-medium text-slate-700 tabular-nums truncate">
-                              {room.tenantPhone}
-                            </span>
-                            <div className="flex items-center gap-1 shrink-0">
-                              <a
-                                href={`tel:${room.tenantPhone.replace(/\s+/g, '')}`}
-                                onClick={(e) => e.stopPropagation()}
-                                title={`Gọi ${room.tenantPhone}`}
-                                aria-label={`Gọi ${room.tenantName || room.code}`}
-                                className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-white border border-[#D9EFF1] hover:border-[#0FA9B3] text-[#0FA9B3] inline-flex items-center justify-center transition-colors"
-                              >
-                                <Phone className="w-3.5 h-3.5" />
-                              </a>
-                              <button
-                                type="button"
-                                onClick={(e) => handleCopyPhone(e, room)}
-                                title="Sao chép SĐT"
-                                aria-label={`Sao chép số điện thoại phòng ${room.code}`}
-                                className="min-h-[32px] min-w-[32px] px-2 rounded-lg bg-white border border-[#D9EFF1] hover:border-[#B2E5E8] text-slate-600 inline-flex items-center justify-center transition-colors"
-                              >
-                                {copiedPhoneRoomId === room.id ? (
-                                  <Check className="w-3.5 h-3.5 text-[#0FA9B3]" />
-                                ) : (
-                                  <Copy className="w-3.5 h-3.5" />
-                                )}
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <p className="text-xs text-slate-400">Chưa có SĐT liên hệ</p>
-                        )}
-                      </div>
-
-                      {/* Occupants, Vehicles, Billing Day & Contract Countdown */}
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-700 pt-1 tabular-nums">
-                        <span className="inline-flex items-center gap-1 font-medium">
-                          <Users className="w-3.5 h-3.5 text-slate-400" />
-                          {occupants} người
-                        </span>
-                        <span className="inline-flex items-center gap-1 font-medium">
-                          <Bike className="w-3.5 h-3.5 text-slate-400" />
-                          {vehicles} xe
-                        </span>
-                        {dueInfo && (
-                          <span className="inline-flex items-center gap-1 text-slate-600">
-                            Thu ngày {dueInfo.effectiveDay}
-                          </span>
-                        )}
-                        {contractInfo && !hasContractWarning && (
-                          <span className="inline-flex items-center gap-1 text-slate-600">
-                            <CalendarClock className="w-3.5 h-3.5 text-slate-400" />
-                            HĐ: {contractInfo.shortLabel}
-                          </span>
-                        )}
-                      </div>
+                    Xem tất cả phòng
+                  </button>
+                </div>
+              ) : (
+                <div className="rounded-2xl border-2 border-[#0FA9B3]/40 bg-white overflow-hidden">
+                  {/* Architectural Roof / Elevation Header */}
+                  <div className="bg-[#0F292E] text-white px-4 py-2.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Building2 className="w-4 h-4 text-[#0FA9B3] shrink-0" />
+                      <span className="text-xs sm:text-sm font-bold tracking-wide uppercase truncate">
+                        Mặt bằng tầng — {activeBuilding.name}
+                      </span>
                     </div>
+                    <span className="text-[11px] font-semibold text-[#B2E5E8] whitespace-nowrap shrink-0 tabular-nums">
+                      {floorSections.length} tầng · {buildingRooms.length} phòng
+                    </span>
+                  </div>
 
-                    {/* Footer: 1-tap 3-color Payment Button + Edit/Delete */}
-                    <div className="pt-2.5 border-t border-black/10 flex items-center justify-between gap-2">
-                      {isOccupiedLike || room.isPaidThisMonth ? (
-                        canUpdatePayment ? (
-                          <button
-                            type="button"
-                            onClick={(e) => handleCyclePayment(e, room)}
-                            title="Bấm để chuyển nhanh: Sắp tới kỳ thu → Đã thu → Nợ / Chưa thu"
-                            className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${paymentMeta.btnClass}`}
-                          >
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${paymentMeta.dotClass}`} />
-                            <span>{paymentMeta.label}</span>
-                          </button>
-                        ) : (
-                          <span
-                            className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap ${paymentMeta.btnClass}`}
-                          >
-                            <span className={`w-2 h-2 rounded-full shrink-0 ${paymentMeta.dotClass}`} />
-                            <span>{paymentMeta.label}</span>
-                          </span>
-                        )
-                      ) : (
-                        <span className="text-xs font-medium text-slate-500">
-                          {room.status === 'maintenance' ? 'Đang sửa chữa' : 'Sẵn sàng cho thuê'}
-                        </span>
+                  {/* Horizontally scrollable cross-section on narrow mobile screens */}
+                  <div ref={schematicScrollRef} className="overflow-x-auto">
+                    <div className="min-w-[540px] divide-y-2 divide-[#D9EFF1]">
+                      {floorSections.map(
+                        ({ floor, label, rooms: floorRooms, inlineItems, stripFeatures, stats }) => {
+                          const isFloorHovered =
+                            Boolean(dragState?.active) && dropTarget?.floor === floor;
+
+                          return (
+                            <div
+                              key={floor}
+                              data-floor-drop={floor}
+                              className={`flex items-stretch transition-colors ${
+                                isFloorHovered
+                                  ? 'bg-[#E6F7F8] ring-2 ring-inset ring-[#0FA9B3]'
+                                  : 'bg-white'
+                              }`}
+                            >
+                              {/* Left Column: Floor Label + Safe Delete Floor button */}
+                              <div
+                                className={`w-24 sm:w-28 shrink-0 border-r-2 border-[#D9EFF1] px-2 py-2.5 flex flex-col items-center justify-center text-center gap-1 transition-colors ${
+                                  isFloorHovered
+                                    ? 'bg-[#0FA9B3] text-white'
+                                    : floor === 0
+                                      ? 'bg-amber-50/70'
+                                      : 'bg-[#F4FAFB]'
+                                }`}
+                              >
+                                <span
+                                  className={`text-xs sm:text-sm font-extrabold uppercase tracking-wide ${
+                                    isFloorHovered
+                                      ? 'text-white'
+                                      : floor === 0
+                                        ? 'text-amber-800'
+                                        : 'text-[#0F292E]'
+                                  }`}
+                                >
+                                  {label}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-semibold tabular-nums leading-tight ${
+                                    isFloorHovered ? 'text-[#E6F7F8]' : 'text-slate-500'
+                                  }`}
+                                >
+                                  {stats.total} phòng
+                                  {stats.vacant > 0 ? ` · ${stats.vacant} trống` : ''}
+                                </span>
+
+                                {canManageFloors && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleOpenDeleteFloorModal(floor, label);
+                                    }}
+                                    title={`Xóa ${label}`}
+                                    className={`mt-0.5 px-2 py-0.5 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                                      isFloorHovered
+                                        ? 'border-white/50 bg-white/15 text-white hover:bg-white/25'
+                                        : 'border-rose-200 bg-white/90 text-rose-600 hover:bg-rose-50 hover:border-rose-300'
+                                    }`}
+                                  >
+                                    <Trash2 className="w-2.5 h-2.5 shrink-0" />
+                                    <span>Xóa tầng</span>
+                                  </button>
+                                )}
+                              </div>
+
+                              {/* Right Area: Ordered Rooms + Draggable Stairs/Hallway + Strip Hallways */}
+                              <div className="flex-1 p-2.5 flex flex-col justify-between gap-2 min-w-0">
+                                {floorRooms.length === 0 && inlineItems.length <= 1 ? (
+                                  <div className="flex items-stretch gap-2">
+                                    <div
+                                      className={`flex-1 min-h-[76px] rounded-xl border-2 border-dashed flex items-center justify-center text-xs font-semibold px-3 text-center ${
+                                        isFloorHovered
+                                          ? 'border-[#0FA9B3] bg-white text-[#0B8A93]'
+                                          : 'border-[#D9EFF1] bg-[#F4FAFB]/60 text-slate-400'
+                                      }`}
+                                    >
+                                      {isSortMode
+                                        ? `Kéo thả phòng vào ${label}`
+                                        : `Trống — kéo phòng hoặc thêm phòng vào ${label}`}
+                                    </div>
+                                    {inlineItems.map((item) =>
+                                      item.kind === 'room'
+                                        ? renderRoomTile(item.room, floor)
+                                        : renderInlineFeatureBlock(item.feature, floor)
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="flex items-stretch gap-2 flex-wrap sm:flex-nowrap min-w-0">
+                                    {inlineItems.map((item) =>
+                                      item.kind === 'room'
+                                        ? renderRoomTile(item.room, floor)
+                                        : renderInlineFeatureBlock(item.feature, floor)
+                                    )}
+                                  </div>
+                                )}
+
+                                {/* Corridor Strips (HÀNH LANG - draggable & deletable in sort mode) */}
+                                {stripFeatures.map((stripFt) => {
+                                  const isStripDragged =
+                                    Boolean(dragState?.active) &&
+                                    dragState?.kind === 'feature' &&
+                                    dragState?.itemId === stripFt.id;
+                                  const isStripSwapTarget =
+                                    Boolean(dragState?.active) &&
+                                    dropTarget?.type === 'item' &&
+                                    dropTarget.kind === 'feature' &&
+                                    dropTarget.itemId === stripFt.id;
+
+                                  return (
+                                    <div
+                                      key={stripFt.id}
+                                      data-drag-item-id={stripFt.id}
+                                      data-drag-kind="feature"
+                                      data-floor={floor}
+                                      data-feature-placement="strip"
+                                      onPointerDown={(e) =>
+                                        handleDragItemPointerDown(
+                                          e,
+                                          'feature',
+                                          stripFt.id,
+                                          floor,
+                                          stripFt
+                                        )
+                                      }
+                                      onContextMenu={(e) => {
+                                        if (isSortMode) e.preventDefault();
+                                      }}
+                                      onClick={() => {
+                                        if (!isSortMode && canManageFloors) {
+                                          setIsSortMode(true);
+                                          setStatusFilter('all');
+                                          showToast(
+                                            'Đã bật Sắp xếp sơ đồ — kéo thả hoặc bấm × để xóa Hành lang'
+                                          );
+                                        }
+                                      }}
+                                      className={`relative h-6 rounded-md border border-dashed px-3 flex items-center justify-between text-[10px] font-bold tracking-[0.2em] transition-all ${
+                                        isSortMode
+                                          ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0B8A93] cursor-grab active:cursor-grabbing touch-none select-none'
+                                          : 'bg-[#F4FAFB] border-[#B2E5E8] text-[#0B8A93]/85 select-none'
+                                      } ${isStripDragged ? 'opacity-30' : ''} ${
+                                        isStripSwapTarget ? 'ring-2 ring-[#F59E0B] bg-amber-100/70' : ''
+                                      }`}
+                                    >
+                                      <span className="inline-flex items-center gap-1 pointer-events-none">
+                                        {isSortMode && (
+                                          <GripVertical className="w-3 h-3 text-[#F59E0B]" />
+                                        )}
+                                        <span aria-hidden="true">•••</span>
+                                      </span>
+                                      <span className="pointer-events-none uppercase">
+                                        {stripFt.label || 'HÀNH LANG'}
+                                      </span>
+                                      <div className="flex items-center gap-1.5">
+                                        <span aria-hidden="true" className="pointer-events-none">
+                                          •••
+                                        </span>
+                                        {isSortMode && canManageFloors && (
+                                          <button
+                                            type="button"
+                                            onPointerDown={(e) => e.stopPropagation()}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              void handleDeleteFloorFeature(floor, stripFt.id);
+                                            }}
+                                            title="Xóa hành lang"
+                                            aria-label="Xóa hành lang"
+                                            className="w-4 h-4 rounded bg-white border border-rose-300 text-rose-600 hover:bg-rose-600 hover:text-white inline-flex items-center justify-center transition-colors"
+                                          >
+                                            <X className="w-2.5 h-2.5" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+
+                                {/* Quick Add Stairs/Elevator or Hallway buttons on each floor in sort mode */}
+                                {isSortMode && canManageFloors && (
+                                  <div className="flex flex-wrap items-center justify-end gap-1.5 pt-0.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleAddFloorFeature(floor, 'stairs_elevator')
+                                      }
+                                      className="px-2 py-1 rounded-md border border-[#B2E5E8] bg-[#F4FAFB] hover:bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-semibold inline-flex items-center gap-1 transition-colors"
+                                    >
+                                      <Plus className="w-2.5 h-2.5" />
+                                      <span>Thang bộ/máy</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleAddFloorFeature(floor, 'hallway')}
+                                      className="px-2 py-1 rounded-md border border-[#B2E5E8] bg-[#F4FAFB] hover:bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-semibold inline-flex items-center gap-1 transition-colors"
+                                    >
+                                      <Plus className="w-2.5 h-2.5" />
+                                      <span>Hành lang</span>
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        }
                       )}
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setActiveRoomModal({ roomId: room.id, tab: 'edit' });
-                          }}
-                          title={canEditRoom ? 'Chi tiết & Sửa phòng' : 'Xem chi tiết phòng'}
-                          aria-label={canEditRoom ? `Sửa phòng ${room.code}` : `Xem phòng ${room.code}`}
-                          className="min-h-[36px] min-w-[36px] px-2 rounded-lg bg-white/90 border border-slate-200 hover:bg-white text-slate-700 inline-flex items-center justify-center transition-colors"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        {canDeleteRoom && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setRoomPendingDelete(room);
-                            }}
-                            title="Xóa phòng"
-                            aria-label={`Xóa phòng ${room.code}`}
-                            className="min-h-[36px] min-w-[36px] px-2 rounded-lg bg-white/90 border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-500 inline-flex items-center justify-center transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                      {/* Basement Footer Band: HẦM XE */}
+                      <div className="bg-[#0F292E] text-white px-4 py-2.5 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-lg bg-[#0FA9B3]/20 text-[#0FA9B3] flex items-center justify-center shrink-0">
+                            <Bike className="w-4 h-4" />
+                          </div>
+                          <span className="text-xs sm:text-sm font-extrabold tracking-[0.18em] uppercase">
+                            HẦM XE
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 text-[11px] sm:text-xs text-[#D9EFF1] tabular-nums">
+                          <span>{buildingStats.totalVehicles} xe đang gửi</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {(activeBuilding.freeVehiclesPerRoom ?? 0) > 0
+                              ? `Miễn ${activeBuilding.freeVehiclesPerRoom} xe/phòng · `
+                              : ''}
+                            {formatVND(
+                              activeBuilding.vehicleFee ?? activeBuilding.defaultParkingFee
+                            )}
+                            /xe
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>
-                );
-              })}
+                </div>
+              )}
+
+              {/* Color Legend Strip directly underneath the architectural floor plan */}
+              <div className="zin-card px-4 py-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+                <span className="font-bold text-[#0F292E]">Ký hiệu màu sắc:</span>
+                <div className="inline-flex items-center gap-2">
+                  <span className="w-4 h-4 rounded-md bg-emerald-50 border-2 border-emerald-500 shrink-0" />
+                  <span className="font-semibold text-slate-700">Còn trống</span>
+                </div>
+                <div className="inline-flex items-center gap-2">
+                  <span className="w-4 h-4 rounded-md bg-amber-50 border-2 border-[#F59E0B] shrink-0" />
+                  <span className="font-semibold text-slate-700">Sắp trống / Sắp tới kỳ thu</span>
+                </div>
+                <div className="inline-flex items-center gap-2">
+                  <span className="w-4 h-4 rounded-md bg-[#E6F7F8] border-2 border-[#0FA9B3] shrink-0" />
+                  <span className="font-semibold text-slate-700">Đang ở / Đã thu</span>
+                </div>
+                <div className="inline-flex items-center gap-2">
+                  <span className="w-4 h-4 rounded-md bg-rose-50 border-2 border-rose-500 shrink-0" />
+                  <span className="font-semibold text-slate-700">Quá hạn thu tiền</span>
+                </div>
+                <div className="inline-flex items-center gap-2">
+                  <span className="w-4 h-4 rounded-md bg-slate-100 border-2 border-slate-300 shrink-0" />
+                  <span className="font-semibold text-slate-700">Đang bảo trì</span>
+                </div>
+              </div>
             </div>
-          ) : (
-            /* DẠNG DÒNG (BẢNG NHẬP LIỆU NHANH KIỂU EXCEL) */
-            <RoomsExcelTable
-              rooms={filteredRooms}
-              building={activeBuilding}
-              billingMonth={billingMonth}
-              onChangeBillingMonth={setBillingMonth}
-              onOpenRoomDetail={(roomId) =>
-                setActiveRoomModal({ roomId, tab: 'edit' })
-              }
-            />
-          )}
+
+            {/* Right / Bottom Panel: Building Service Fees, Utilities & House Rules */}
+            <aside className="xl:col-span-4 zin-card p-4 sm:p-5 space-y-4">
+              <div className="flex items-start justify-between gap-2 pb-3 border-b border-[#E8F4F5]">
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-[#0F292E] leading-snug">
+                    Phí dịch vụ & Quy định tòa nhà
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
+                    {activeBuilding.name}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCopyBuildingPolicy}
+                    title="Sao chép nhanh thông tin & phí dịch vụ cho Sale/Khách"
+                    className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-[#F4FAFB] hover:bg-[#E6F7F8] text-[#0B8A93] text-xs font-semibold inline-flex items-center gap-1 transition-colors"
+                  >
+                    {copiedPolicy ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedPolicy ? 'Đã chép' : 'Copy'}</span>
+                  </button>
+                  {canViewBuildings && (
+                    <button
+                      type="button"
+                      onClick={() => setBuildingConfigTab('info')}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                    >
+                      Sửa
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Service Fees Summary Table */}
+              <div className="space-y-2">
+                <h3 className="text-xs font-bold text-[#0B8A93] flex items-center gap-1.5">
+                  <Info className="w-3.5 h-3.5" />
+                  <span>Bảng phí dịch vụ chuẩn</span>
+                </h3>
+                <div className="rounded-xl border border-[#D9EFF1] divide-y divide-[#E8F4F5] bg-[#F4FAFB]/50 text-xs sm:text-[13px]">
+                  <div className="px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="text-slate-600">Giá điện</span>
+                    <span className="font-bold text-[#0F292E] tabular-nums">
+                      {formatVND(activeBuilding.defaultElecPrice)} / kWh
+                    </span>
+                  </div>
+                  <div className="px-3 py-2 flex items-start justify-between gap-2">
+                    <span className="text-slate-600 shrink-0">Giá nước mặc định</span>
+                    <div className="text-right tabular-nums">
+                      <p className="font-bold text-[#0F292E]">
+                        {formatBuildingWaterDefaultLabel(activeBuilding)}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {formatVND(activeBuilding.defaultWaterPrice)}/m³ · Khoán{' '}
+                        {formatVND(activeBuilding.waterPerPersonPrice)}/ng
+                      </p>
+                    </div>
+                  </div>
+                  <div className="px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="text-slate-600">Phí quản lý / sinh hoạt</span>
+                    <span className="font-bold text-[#0F292E] tabular-nums">
+                      {formatVND(activeBuilding.defaultServiceFee)} / phòng
+                    </span>
+                  </div>
+                  <div className="px-3 py-2 flex items-start justify-between gap-2">
+                    <span className="text-slate-600 shrink-0">Phí gửi xe</span>
+                    <div className="text-right tabular-nums">
+                      <p className="font-bold text-[#0F292E]">
+                        {formatVND(
+                          activeBuilding.vehicleFee ?? activeBuilding.defaultParkingFee
+                        )}{' '}
+                        / xe
+                      </p>
+                      {(activeBuilding.freeVehiclesPerRoom ?? 0) > 0 && (
+                        <p className="text-[11px] text-[#0B8A93] font-semibold">
+                          Miễn phí {activeBuilding.freeVehiclesPerRoom} xe/phòng
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  {buildingStats.maxRent > 0 && (
+                    <div className="px-3 py-2 flex items-center justify-between gap-2">
+                      <span className="text-slate-600">Khung giá thuê phòng</span>
+                      <span className="font-bold text-[#0FA9B3] tabular-nums">
+                        {buildingStats.minRent === buildingStats.maxRent
+                          ? formatVND(buildingStats.minRent)
+                          : `${formatCompactRent(buildingStats.minRent)} – ${formatCompactRent(
+                              buildingStats.maxRent
+                            )}`}
+                      </span>
+                    </div>
+                  )}
+                  {buildingStats.maxDeposit > 0 && (
+                    <div className="px-3 py-2 flex items-center justify-between gap-2">
+                      <span className="text-slate-600">Tiền cọc hiện hành</span>
+                      <span className="font-bold text-[#0F292E] tabular-nums">
+                        {buildingStats.minDeposit === buildingStats.maxDeposit
+                          ? formatVND(buildingStats.minDeposit)
+                          : `${formatCompactRent(buildingStats.minDeposit)} – ${formatCompactRent(
+                              buildingStats.maxDeposit
+                            )}`}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Deposit & House Rules */}
+              <div className="space-y-1.5">
+                <h3 className="text-xs font-bold text-[#0B8A93] flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Quy định & Nội quy tòa nhà</span>
+                </h3>
+                <div className="rounded-xl border border-[#D9EFF1] bg-white p-3 max-h-56 overflow-y-auto text-xs text-slate-700 whitespace-pre-line leading-relaxed">
+                  {activeBuilding.houseRules?.trim() ||
+                    'Chưa có nội quy tòa nhà. Bấm "Sửa" để cập nhật quy định cọc & nội quy.'}
+                </div>
+              </div>
+            </aside>
+          </div>
         </>
+      )}
+
+      {/* Floating Drag Ghost Preview */}
+      {dragState?.active && draggingRoom && (() => {
+        const ghostVisual = getFloorPlanTileVisual(draggingRoom);
+        return (
+          <div
+            aria-hidden="true"
+            style={{
+              left: dragState.currentX - dragState.offsetX,
+              top: dragState.currentY - dragState.offsetY,
+              width: dragState.width,
+              minHeight: dragState.height,
+            }}
+            className={`fixed z-50 pointer-events-none rounded-xl px-2.5 py-2 flex flex-col justify-between gap-1 shadow-2xl scale-[1.04] opacity-95 ${ghostVisual.cardClass}`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-sm font-extrabold text-[#0F292E] truncate">
+                {draggingRoom.code}
+              </span>
+              <GripVertical className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+            </div>
+            <div className="flex items-baseline justify-between gap-1 tabular-nums">
+              <span className="text-xs font-extrabold text-[#0F292E]">
+                {formatCompactRent(draggingRoom.rentPrice)}
+              </span>
+              <span className={`text-[10px] font-bold ${ghostVisual.statusTextClass}`}>
+                {ghostVisual.statusLabel}
+              </span>
+            </div>
+            <p className="text-[11px] font-medium text-slate-600 truncate">
+              {ghostVisual.subText}
+            </p>
+          </div>
+        );
+      })()}
+
+      {dragState?.active && draggingFeature && (
+        <div
+          aria-hidden="true"
+          style={{
+            left: dragState.currentX - dragState.offsetX,
+            top: dragState.currentY - dragState.offsetY,
+            width: dragState.width,
+            minHeight: dragState.height,
+          }}
+          className="fixed z-50 pointer-events-none rounded-xl border-2 border-[#0FA9B3] bg-[#E6F7F8] px-2.5 py-2 flex flex-col items-center justify-center gap-1 shadow-2xl scale-[1.03] opacity-95 text-center"
+        >
+          <GripVertical className="w-4 h-4 text-[#F59E0B]" />
+          <span className="text-[11px] font-bold text-[#0F292E]">
+            {draggingFeature.label ||
+              (draggingFeature.type === 'hallway' ? 'HÀNH LANG' : 'Thang bộ · Thang máy')}
+          </span>
+        </div>
       )}
 
       {/* Add Room Modal */}
@@ -1009,14 +2491,37 @@ export function RoomsPage({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Tầng</label>
-                  <input
-                    type="number"
-                    min={0}
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tầng
+                  </label>
+                  <select
                     value={rFloor}
                     onChange={(e) => setRFloor(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                  />
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
+                  >
+                    {(() => {
+                      const floorMap = new Map(
+                        buildingFloorConfigs.map((cfg) => [cfg.floor, cfg.name])
+                      );
+                      if (!floorMap.has(0)) {
+                        floorMap.set(0, 'Trệt');
+                      }
+                      const currentNum =
+                        rFloor.trim() !== '' && !Number.isNaN(Number(rFloor))
+                          ? Math.max(0, Math.round(Number(rFloor)))
+                          : 1;
+                      if (!floorMap.has(currentNum)) {
+                        floorMap.set(currentNum, getDefaultFloorLabel(currentNum));
+                      }
+                      return Array.from(floorMap.entries())
+                        .sort((a, b) => a[0] - b[0])
+                        .map(([num, name]) => (
+                          <option key={num} value={String(num)}>
+                            {name} (Tầng {num})
+                          </option>
+                        ));
+                    })()}
+                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1185,29 +2690,29 @@ export function RoomsPage({
                 <div className="col-span-2 p-3 rounded-xl bg-slate-50 border border-[#D9EFF1] space-y-2.5">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Cách tính nước của phòng
+                      Cách tính nước
                     </label>
                     <select
                       value={rWaterMode}
                       onChange={(e) => setRWaterMode(e.target.value as RoomWaterBillingMode)}
                       className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                     >
+                      <option value="meter">Theo khối (m³)</option>
+                      <option value="per_person">Khoán theo người</option>
+                      <option value="fixed_monthly">Khoán cố định / tháng</option>
                       <option value="building_default">
                         Theo mặc định tòa nhà ({formatBuildingWaterDefaultLabel(activeBuilding)})
                       </option>
-                      <option value="meter">Theo đồng hồ (m³)</option>
-                      <option value="per_person">Khoán theo người (đ/người/tháng)</option>
-                      <option value="fixed_monthly">Khoán cố định / tháng (đ/tháng)</option>
                     </select>
                   </div>
                   {rWaterMode !== 'building_default' && (
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {rWaterMode === 'meter'
-                          ? 'Đơn giá nước riêng (đ/m³)'
-                          : rWaterMode === 'per_person'
-                            ? 'Đơn giá khoán riêng (đ/người/tháng)'
-                            : 'Mức khoán cố định riêng (đ/tháng)'}
+                        {rWaterMode === 'fixed_monthly'
+                          ? 'Mức nước khoán (VNĐ/tháng)'
+                          : rWaterMode === 'meter'
+                            ? 'Đơn giá nước riêng (đ/m³)'
+                            : 'Đơn giá khoán riêng (đ/người/tháng)'}
                       </label>
                       <input
                         type="number"
@@ -1321,14 +2826,290 @@ export function RoomsPage({
         />
       )}
 
+      {/* Add / Manage Floors Modal */}
+      {showAddFloorModal && canManageFloors && activeBuilding && (
+        <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl max-h-[90vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-[#D9EFF1] flex items-center justify-between">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
+                  <Layers className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-[#0F292E]">Thêm & Quản lý tầng</h2>
+                  <p className="text-xs text-slate-500 truncate">{activeBuilding.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddFloorModal(false)}
+                aria-label="Đóng hộp thoại thêm tầng"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitAddFloor} className="p-5 overflow-y-auto space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tên tầng mới *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={floorNameInput}
+                    onChange={(e) => handleFloorNameChange(e.target.value)}
+                    placeholder="VD: Trệt, Lầu 1, Lầu 2, Lầu 3..."
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Thứ tự (0 = Trệt)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={99}
+                    value={floorNumberInput}
+                    onChange={(e) => setFloorNumberInput(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-[11px] font-semibold text-slate-500">
+                  Chọn nhanh tên tầng:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { floor: 0, name: 'Trệt' },
+                    { floor: 1, name: 'Lầu 1' },
+                    { floor: 2, name: 'Lầu 2' },
+                    { floor: 3, name: 'Lầu 3' },
+                    { floor: 4, name: 'Lầu 4' },
+                    { floor: 5, name: 'Lầu 5' },
+                    { floor: maxFloorNumber + 1, name: 'Sân thượng' },
+                  ].map((preset) => (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      onClick={() => {
+                        setFloorNameInput(preset.name);
+                        setFloorNumberInput(String(preset.floor));
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-[#F4FAFB] hover:bg-[#E6F7F8] text-[#0B8A93] text-xs font-semibold transition-colors"
+                    >
+                      {preset.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-xs font-semibold text-slate-700">
+                  Các tầng hiện có ({buildingFloorConfigs.length} tầng)
+                </span>
+                <div className="rounded-xl border border-[#D9EFF1] divide-y divide-[#E8F4F5] max-h-48 overflow-y-auto">
+                  {[...buildingFloorConfigs]
+                    .sort((a, b) => b.floor - a.floor)
+                    .map((cfg) => {
+                      const countOnFloor = buildingRooms.filter(
+                        (r) => Math.max(0, Math.round(Number(r.floor) || 0)) === cfg.floor
+                      ).length;
+                      return (
+                        <div
+                          key={cfg.floor}
+                          className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-bold text-[#0F292E] truncate">{cfg.name}</span>
+                            <span className="text-slate-400 tabular-nums">
+                              (Tầng {cfg.floor})
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-semibold text-slate-600 tabular-nums">
+                              {countOnFloor} phòng
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowAddFloorModal(false);
+                                handleOpenDeleteFloorModal(cfg.floor, cfg.name);
+                              }}
+                              title={`Xóa ${cfg.name}`}
+                              className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddFloorModal(false)}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Lưu tầng</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Safe Delete Floor Modal */}
+      {floorPendingDelete && canManageFloors && activeBuilding && (() => {
+        const remainingFloors = buildingFloorConfigs
+          .filter((f) => f.floor !== floorPendingDelete.floor)
+          .sort((a, b) => b.floor - a.floor);
+        const hasRoomsOnFloor = floorPendingDelete.rooms.length > 0;
+        const canMoveAndDelete = remainingFloors.length > 0;
+
+        return (
+          <div className="fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+            <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl p-5 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                    <Trash2 className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-base font-bold text-[#0F292E]">
+                      Xóa {floorPendingDelete.label}?
+                    </h2>
+                    <p className="text-xs text-slate-500 truncate">{activeBuilding.name}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFloorPendingDelete(null)}
+                  className="min-h-[38px] min-w-[38px] rounded-xl text-slate-500 hover:bg-slate-100 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {!canMoveAndDelete ? (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2 leading-relaxed">
+                  <p>
+                    <strong>Không thể xóa tầng duy nhất:</strong> Tòa nhà phải có ít nhất 1 tầng.
+                    {hasRoomsOnFloor
+                      ? ` Tầng này hiện còn ${floorPendingDelete.rooms.length} phòng.`
+                      : ''}{' '}
+                    Hãy bấm <strong>+ Thêm tầng</strong> để tạo tầng khác trước khi xóa{' '}
+                    <strong>{floorPendingDelete.label}</strong>.
+                  </p>
+                </div>
+              ) : hasRoomsOnFloor ? (
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2 leading-relaxed">
+                    <p>
+                      <strong>{floorPendingDelete.label}</strong> hiện đang có{' '}
+                      <strong className="tabular-nums">
+                        {floorPendingDelete.rooms.length} phòng
+                      </strong>
+                      . Vui lòng chọn tầng đích để chuyển toàn bộ các phòng sang trước khi xóa tầng:
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {floorPendingDelete.rooms.map((rm) => (
+                        <span
+                          key={rm.id}
+                          className="px-2 py-0.5 rounded-md bg-white border border-amber-300 font-bold text-[#0F292E]"
+                        >
+                          {rm.code}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      Chuyển toàn bộ {floorPendingDelete.rooms.length} phòng sang tầng *
+                    </label>
+                    <select
+                      value={deleteTargetFloor}
+                      onChange={(e) => setDeleteTargetFloor(e.target.value)}
+                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm font-medium focus:outline-none focus:border-[#0FA9B3]"
+                    >
+                      {remainingFloors.map((cfg) => (
+                        <option key={cfg.floor} value={String(cfg.floor)}>
+                          {cfg.name} (Tầng {cfg.floor})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  Tầng <strong>{floorPendingDelete.label}</strong> hiện chưa có phòng nào. Xác nhận xóa tầng này khỏi sơ đồ tòa nhà trên Cloud Firestore?
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setFloorPendingDelete(null)}
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700 hover:bg-[#F4FAFB]"
+                >
+                  Hủy
+                </button>
+                {!canMoveAndDelete ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFloorPendingDelete(null);
+                      handleOpenAddFloorModal();
+                    }}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Thêm tầng mới</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isDeletingFloor}
+                    onClick={() => void handleConfirmDeleteFloor()}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold"
+                  >
+                    {isDeletingFloor
+                      ? 'Đang xử lý...'
+                      : hasRoomsOnFloor
+                        ? `Chuyển ${floorPendingDelete.rooms.length} phòng & Xóa tầng`
+                        : 'Xác nhận xóa tầng'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Building Pricing & Profile Modal */}
-      {showBuildingConfig && activeBuilding && (
+      {buildingConfigTab && activeBuilding && (
         <BuildingDetailModal
           building={activeBuilding}
           roomCount={buildingRooms.length}
           vacantCount={statusCounts.vacant}
-          initialTab="info"
-          onClose={() => setShowBuildingConfig(false)}
+          initialTab={buildingConfigTab}
+          onClose={() => setBuildingConfigTab(null)}
         />
       )}
     </div>

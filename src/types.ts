@@ -122,6 +122,22 @@ export interface PcccItem {
   note: string;
 }
 
+export type FloorFeatureType = 'stairs_elevator' | 'hallway';
+
+export interface FloorFeatureBlock {
+  id: string;
+  type: FloorFeatureType;
+  label?: string;
+  sortOrder: number;
+  placement?: 'inline' | 'strip';
+}
+
+export interface BuildingFloorConfig {
+  floor: number;
+  name: string;
+  features?: FloorFeatureBlock[];
+}
+
 export interface Building {
   id: string;
   ownerId: string;
@@ -129,6 +145,7 @@ export interface Building {
   address: string;
   district?: string;
   totalFloors: number;
+  floors?: BuildingFloorConfig[];
   operationNote: string;
   defaultElecPrice: number;
   waterMode: WaterMode;
@@ -158,6 +175,7 @@ export interface Room {
   buildingId: string;
   code: string;
   floor: number;
+  sortOrder?: number;
   area: number;
   occupants: number;
   vehicleCount: number;
@@ -1259,3 +1277,161 @@ export function normalizeLicensePlate(raw?: string | null): string {
   return (raw || '').trim().toUpperCase();
 }
 
+export function getDefaultFloorLabel(floor: number): string {
+  const n = Math.max(0, Math.round(Number(floor) || 0));
+  return n === 0 ? 'Trệt' : `Lầu ${n}`;
+}
+
+export function normalizeFloorFeatures(
+  rawFeatures?: FloorFeatureBlock[] | null
+): FloorFeatureBlock[] | undefined {
+  if (!Array.isArray(rawFeatures)) return undefined;
+  const seenIds = new Set<string>();
+  const cleaned: FloorFeatureBlock[] = [];
+  rawFeatures.forEach((f, idx) => {
+    if (!f || typeof f !== 'object') return;
+    const type: FloorFeatureType =
+      f.type === 'hallway' ? 'hallway' : 'stairs_elevator';
+    const rawId = String(f.id || '').trim().slice(0, 64) || `feat_${type}_${idx}`;
+    if (seenIds.has(rawId)) return;
+    seenIds.add(rawId);
+    const sortOrder =
+      typeof f.sortOrder === 'number' && !Number.isNaN(f.sortOrder)
+        ? Math.max(0, Math.round(f.sortOrder))
+        : idx;
+    const label =
+      typeof f.label === 'string' && f.label.trim()
+        ? f.label.trim().slice(0, 48)
+        : undefined;
+    const placement: 'inline' | 'strip' =
+      f.placement === 'inline' || f.placement === 'strip'
+        ? f.placement
+        : type === 'hallway'
+          ? 'strip'
+          : 'inline';
+    const block: FloorFeatureBlock = {
+      id: rawId,
+      type,
+      sortOrder,
+      placement,
+    };
+    if (label) block.label = label;
+    cleaned.push(block);
+  });
+  return cleaned.sort((a, b) => a.sortOrder - b.sortOrder);
+}
+
+export function getDefaultFloorFeatures(
+  floor: number,
+  roomCount: number
+): FloorFeatureBlock[] {
+  const safeCount = Math.max(0, roomCount);
+  const mid = Math.ceil(safeCount / 2);
+  return [
+    {
+      id: `default_stairs_${floor}`,
+      type: 'stairs_elevator',
+      label: 'Thang bộ · Thang máy',
+      sortOrder: mid,
+      placement: 'inline',
+    },
+    {
+      id: `default_hallway_${floor}`,
+      type: 'hallway',
+      label: 'HÀNH LANG',
+      sortOrder: safeCount + 10,
+      placement: 'strip',
+    },
+  ];
+}
+
+export function getEffectiveFloorFeatures(
+  floorCfg: Pick<BuildingFloorConfig, 'floor' | 'features'>,
+  roomCount: number
+): FloorFeatureBlock[] {
+  if (Array.isArray(floorCfg.features)) {
+    return [...floorCfg.features].sort((a, b) => a.sortOrder - b.sortOrder);
+  }
+  return getDefaultFloorFeatures(floorCfg.floor, roomCount);
+}
+
+export function normalizeBuildingFloors(
+  rawFloors?: BuildingFloorConfig[] | null
+): BuildingFloorConfig[] {
+  if (!Array.isArray(rawFloors) || rawFloors.length === 0) return [];
+  const byFloor = new Map<number, BuildingFloorConfig>();
+  rawFloors.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const rawNum = Number(item.floor);
+    if (Number.isNaN(rawNum) || rawNum < 0) return;
+    const floor = Math.min(99, Math.max(0, Math.round(rawNum)));
+    const cleanName = String(item.name || '').trim().slice(0, 48) || getDefaultFloorLabel(floor);
+    const normalizedFeatures = normalizeFloorFeatures(item.features);
+    const entry: BuildingFloorConfig = { floor, name: cleanName };
+    if (normalizedFeatures !== undefined) {
+      entry.features = normalizedFeatures;
+    }
+    byFloor.set(floor, entry);
+  });
+  return Array.from(byFloor.values()).sort((a, b) => a.floor - b.floor);
+}
+
+export function getEffectiveBuildingFloors(
+  building?: Pick<Building, 'floors' | 'totalFloors'> | null,
+  rooms: Array<Pick<Room, 'floor'>> = []
+): BuildingFloorConfig[] {
+  const byFloor = new Map<number, BuildingFloorConfig>();
+  const saved = normalizeBuildingFloors(building?.floors);
+
+  if (saved.length > 0) {
+    saved.forEach((f) => byFloor.set(f.floor, f));
+  } else {
+    const configuredTotal = Math.max(1, Math.min(50, Math.round(Number(building?.totalFloors) || 1)));
+    for (let f = 1; f <= configuredTotal; f += 1) {
+      byFloor.set(f, { floor: f, name: getDefaultFloorLabel(f) });
+    }
+  }
+
+  rooms.forEach((r) => {
+    const rawF = Number(r.floor);
+    const f = Number.isNaN(rawF) ? 1 : Math.max(0, Math.round(rawF));
+    if (!byFloor.has(f)) {
+      byFloor.set(f, { floor: f, name: getDefaultFloorLabel(f) });
+    }
+  });
+
+  return Array.from(byFloor.values()).sort((a, b) => a.floor - b.floor);
+}
+
+export function parseFloorNameInput(
+  rawName: string,
+  existingFloors: BuildingFloorConfig[] = []
+): { floor: number; name: string } {
+  const trimmed = (rawName || '').trim().slice(0, 48);
+  const folded = foldVietnameseText(trimmed);
+
+  if (!trimmed) {
+    const maxExisting = existingFloors.reduce((mx, item) => Math.max(mx, item.floor), 0);
+    const nextFloor = maxExisting + 1;
+    return { floor: nextFloor, name: getDefaultFloorLabel(nextFloor) };
+  }
+
+  if (/^(?:tang\s*)?tret$|^t0$|^floor\s*0$|^0$/.test(folded)) {
+    return { floor: 0, name: trimmed === '0' ? 'Trệt' : trimmed };
+  }
+
+  const numInLabel = folded.match(/(?:lau|tang|floor|l|t|f)\s*(\d+)/);
+  if (numInLabel) {
+    const num = Math.min(99, Math.max(0, Number(numInLabel[1])));
+    return { floor: num, name: trimmed };
+  }
+
+  const pureNum = folded.match(/^(\d+)$/);
+  if (pureNum) {
+    const num = Math.min(99, Math.max(0, Number(pureNum[1])));
+    return { floor: num, name: getDefaultFloorLabel(num) };
+  }
+
+  const maxExisting = existingFloors.reduce((mx, item) => Math.max(mx, item.floor), 0);
+  return { floor: Math.min(99, maxExisting + 1), name: trimmed };
+}

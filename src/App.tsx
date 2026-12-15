@@ -29,7 +29,6 @@ function MainAppContent() {
   const [targetResidenceRoomId, setTargetResidenceRoomId] = useState<string | null>(null);
   const [targetRoomId, setTargetRoomId] = useState<string | null>(null);
   const [targetRoomTab, setTargetRoomTab] = useState<RoomModalTab | null>(null);
-  const [targetRoomsViewMode, setTargetRoomsViewMode] = useState<'cards' | 'rows' | null>(null);
   const [targetRoomsBuildingId, setTargetRoomsBuildingId] = useState<string | null>(null);
   const [targetTenantsVehicleOnly, setTargetTenantsVehicleOnly] = useState(false);
   const [targetAddBuilding, setTargetAddBuilding] = useState(false);
@@ -236,11 +235,9 @@ function MainAppContent() {
               initialRoomId={targetRoomId}
               initialRoomModalTab={targetRoomTab}
               initialBuildingId={targetRoomsBuildingId}
-              initialViewMode={targetRoomsViewMode}
               onConsumeInitial={() => {
                 setTargetRoomId(null);
                 setTargetRoomTab(null);
-                setTargetRoomsViewMode(null);
                 setTargetRoomsBuildingId(null);
               }}
             />

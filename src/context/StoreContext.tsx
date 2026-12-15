@@ -28,6 +28,7 @@ import {
   ArchiveDocument,
   AssetItem,
   Building,
+  BuildingFloorConfig,
   CloudSyncStatus,
   Expense,
   LIMITS,
@@ -48,6 +49,7 @@ import {
   inferHcmcDistrict,
   normalizeAccountPermissions,
   normalizeBillingDay,
+  normalizeBuildingFloors,
   normalizeBuildingWaterMode,
   normalizeHcmcDistrict,
   normalizeRoomWaterBillingMode,
@@ -220,6 +222,11 @@ interface StoreContextValue extends WorkspaceData {
   deleteAccount: (accountId: string) => Promise<void>;
 
   saveBuilding: (building: Building, isNew: boolean) => Promise<void>;
+  saveBuildingFloors: (
+    buildingId: string,
+    floors: BuildingFloorConfig[],
+    toastLabel?: string
+  ) => Promise<void>;
   deleteBuilding: (buildingId: string) => Promise<void>;
 
   saveRoom: (room: Room, isNew: boolean) => Promise<void>;
@@ -245,9 +252,15 @@ interface StoreContextValue extends WorkspaceData {
       members?: RoomMember[];
       tenantName?: string;
       tenantPhone?: string;
+      waterBillingMode?: RoomWaterBillingMode;
+      waterBillingType?: RoomWaterBillingMode;
+      customWaterPrice?: number | null;
     }
   ) => Promise<void>;
   deleteRoom: (roomId: string) => Promise<void>;
+  reorderRoomsLayout: (
+    updates: Array<{ roomId: string; floor: number; sortOrder: number }>
+  ) => Promise<void>;
   batchUpdateRoomBilling: (
     updates: BatchRoomBillingUpdate[],
     monthKey?: string,
@@ -355,6 +368,9 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
     address: resolvedAddress,
     district: rawDistrict,
     totalFloors: Math.max(1, Number(b.totalFloors) || fallback?.totalFloors || 3),
+    floors: normalizeBuildingFloors(
+      Array.isArray(b.floors) ? b.floors : fallback?.floors
+    ),
     operationNote: b.operationNote ?? fallback?.operationNote ?? '',
     defaultElecPrice: Number(b.defaultElecPrice) || fallback?.defaultElecPrice || 3800,
     waterMode: normalizeBuildingWaterMode(b.waterMode ?? fallback?.waterMode),
@@ -449,9 +465,17 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
         ? Math.max(0, Number(r.vehicleCount) || 0)
         : fallback?.vehicleCount ?? 0;
 
+  const normalizedFloor =
+    r.floor !== undefined && r.floor !== null && !Number.isNaN(Number(r.floor))
+      ? Math.max(0, Math.round(Number(r.floor)))
+      : fallback?.floor !== undefined && !Number.isNaN(Number(fallback.floor))
+        ? Math.max(0, Math.round(Number(fallback.floor)))
+        : 1;
+
   return {
     ...(fallback as Room),
     ...(r as Room),
+    floor: normalizedFloor,
     ownerId: r.ownerId || fallback?.ownerId || DEFAULT_OWNER_ID,
     status,
     occupants,
@@ -494,6 +518,12 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
       r.elecCostOverride !== undefined && r.elecCostOverride !== null
         ? Math.max(0, Number(r.elecCostOverride) || 0)
         : fallback?.elecCostOverride,
+    sortOrder:
+      typeof r.sortOrder === 'number' && !Number.isNaN(r.sortOrder)
+        ? Math.max(0, Math.round(r.sortOrder))
+        : typeof fallback?.sortOrder === 'number' && !Number.isNaN(fallback.sortOrder)
+          ? Math.max(0, Math.round(fallback.sortOrder))
+          : undefined,
     members,
     isPaidThisMonth: paymentStatus === 'paid',
   };
@@ -1590,13 +1620,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         LIMITS.DISTRICT_MAX
       );
 
+      const cleanFloors = normalizeBuildingFloors(building.floors);
+      const computedTotalFloors = Math.min(
+        100,
+        Math.max(1, Number(building.totalFloors) || 1, cleanFloors.length)
+      );
+
       const clean: Building = stripUndefined({
         id: building.id,
         ownerId: building.ownerId || DEFAULT_OWNER_ID,
         name: trimmedName,
         address: trimmedAddress,
         district: resolvedDistrict,
-        totalFloors: Math.min(100, Math.max(1, Number(building.totalFloors) || 1)),
+        totalFloors: computedTotalFloors,
+        floors: cleanFloors,
         operationNote: clampStr((building.operationNote || '').trim(), LIMITS.OP_NOTE_MAX),
         defaultElecPrice: Math.max(0, Number(building.defaultElecPrice) || 0),
         waterMode: normalizeBuildingWaterMode(building.waterMode),
@@ -1657,6 +1694,51 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [beginWrite, endWrite, checkPayloadSize, showToast]
+  );
+
+  const saveBuildingFloors = useCallback(
+    async (
+      buildingId: string,
+      floors: BuildingFloorConfig[],
+      toastLabel?: string
+    ) => {
+      const target = data.buildings.find((b) => b.id === buildingId);
+      if (!target) return;
+
+      const cleanFloors = normalizeBuildingFloors(floors).slice(0, 50);
+      const nextTotalFloors = Math.min(
+        100,
+        Math.max(1, cleanFloors.length || target.totalFloors || 1)
+      );
+
+      setData((prev) => ({
+        ...prev,
+        buildings: prev.buildings.map((b) =>
+          b.id === buildingId
+            ? { ...b, floors: cleanFloors, totalFloors: nextTotalFloors }
+            : b
+        ),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.buildings, buildingId),
+          stripUndefined({
+            ...target,
+            floors: cleanFloors,
+            totalFloors: nextTotalFloors,
+            _updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+        endWrite();
+        showToast(toastLabel || 'Đã lưu danh sách tầng tòa nhà lên Cloud');
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [data.buildings, beginWrite, endWrite, showToast]
   );
 
   const deleteBuilding = useCallback(
@@ -1820,11 +1902,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ? Math.max(0, Number(room.elecCostOverride) || 0)
           : undefined;
 
+      const cleanFloor =
+        room.floor !== undefined &&
+        room.floor !== null &&
+        String(room.floor).trim() !== '' &&
+        !Number.isNaN(Number(room.floor))
+          ? Math.max(0, Math.round(Number(room.floor)))
+          : 1;
+      const rawSortOrder =
+        room.sortOrder !== undefined && !Number.isNaN(Number(room.sortOrder))
+          ? Math.max(0, Math.round(Number(room.sortOrder)))
+          : previousRoom && previousRoom.floor === cleanFloor
+            ? previousRoom.sortOrder
+            : undefined;
+
       const cleanDraft: Room = {
         ...room,
         ownerId: room.ownerId || DEFAULT_OWNER_ID,
         code: clampStr(room.code.trim(), LIMITS.CODE_MAX),
-        floor: Math.max(0, Number(room.floor) || 1),
+        floor: cleanFloor,
+        sortOrder: rawSortOrder,
         area: Math.max(1, Number(room.area) || 1),
         occupants: cleanOccupants,
         vehicleCount: cleanVehicles,
@@ -1856,6 +1953,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         isPaidThisMonth: isPaid,
         paidAmount: cleanPaidAmount,
       };
+      if (rawSortOrder === undefined) {
+        delete cleanDraft.sortOrder;
+      }
       if (cleanCustomWaterPrice === undefined) {
         delete cleanDraft.customWaterPrice;
       }
@@ -2174,8 +2274,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         vehicleCount?: number;
         paymentStatus?: RoomPaymentStatus;
         members?: RoomMember[];
-        tenantName?: string;
+      tenantName?: string;
         tenantPhone?: string;
+        waterBillingMode?: RoomWaterBillingMode;
+        waterBillingType?: RoomWaterBillingMode;
+        customWaterPrice?: number | null;
       }
     ) => {
       const existingRoom = data.rooms.find((r) => r.id === roomId);
@@ -2202,6 +2305,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         isPaidThisMonth: isPaid,
         paidAmount: isPaid ? Math.max(0, Number(billing.paidAmount) || 0) : 0,
       };
+      if (billing.waterBillingType !== undefined || billing.waterBillingMode !== undefined) {
+        const normalizedMode = normalizeRoomWaterBillingMode(
+          billing.waterBillingType ?? billing.waterBillingMode
+        );
+        cleanBilling.waterBillingMode = normalizedMode;
+        cleanBilling.waterBillingType = normalizedMode;
+        if (normalizedMode === 'building_default') {
+          cleanBilling.customWaterPrice = undefined;
+        }
+      }
+      if (billing.customWaterPrice !== undefined) {
+        cleanBilling.customWaterPrice =
+          billing.customWaterPrice === null ||
+          cleanBilling.waterBillingMode === 'building_default'
+            ? undefined
+            : Math.max(0, Number(billing.customWaterPrice) || 0);
+      }
       if (billing.members !== undefined) {
         const cleanMembers = billing.members.slice(0, 20).map((m) => ({
           id: clampStr(m.id || `mem_${Date.now()}`, 64),
@@ -2266,7 +2386,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setData((prev) => ({
         ...prev,
         rooms: prev.rooms.map((r) =>
-          r.id === roomId ? { ...r, ...cleanBilling } : r
+          r.id === roomId ? (mergedRoom ?? stripUndefined({ ...r, ...cleanBilling })) : r
         ),
         invoices: invoice
           ? prev.invoices.some((inv) => inv.id === invoice.id)
@@ -2287,8 +2407,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             {
               ...mergedRoom,
               _updatedAt: serverTimestamp(),
-            },
-            { merge: true }
+            }
           );
         } else {
           batch.update(
@@ -2367,6 +2486,60 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [data.invoices, data.residences, data.assets, data.roomHistories, beginWrite, endWrite, showToast]
+  );
+
+  const reorderRoomsLayout = useCallback(
+    async (updates: Array<{ roomId: string; floor: number; sortOrder: number }>) => {
+      if (updates.length === 0) return;
+      const roomsMap = new Map(data.rooms.map((r) => [r.id, r]));
+      const changedRooms: Room[] = [];
+
+      updates.forEach((upd) => {
+        const existing = roomsMap.get(upd.roomId);
+        if (!existing) return;
+        const cleanFloor = Math.max(0, Math.round(Number(upd.floor) || 0));
+        const cleanOrder = Math.max(0, Math.round(Number(upd.sortOrder) || 0));
+        if (existing.floor === cleanFloor && existing.sortOrder === cleanOrder) {
+          return;
+        }
+        changedRooms.push(
+          stripUndefined({
+            ...existing,
+            floor: cleanFloor,
+            sortOrder: cleanOrder,
+          })
+        );
+      });
+
+      if (changedRooms.length === 0) return;
+
+      const changedById = new Map(changedRooms.map((r) => [r.id, r]));
+      setData((prev) => ({
+        ...prev,
+        rooms: prev.rooms.map((r) => changedById.get(r.id) || r),
+      }));
+
+      beginWrite();
+      try {
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < changedRooms.length; i += CHUNK_SIZE) {
+          const chunk = changedRooms.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          chunk.forEach((rm) => {
+            batch.set(doc(db, FIRESTORE_COLLECTIONS.rooms, rm.id), {
+              ...rm,
+              _updatedAt: serverTimestamp(),
+            });
+          });
+          await batch.commit();
+        }
+        endWrite();
+        showToast('Đã lưu vị trí sơ đồ phòng lên Cloud');
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [data.rooms, beginWrite, endWrite, showToast]
   );
 
   const checkoutRoom = useCallback(
@@ -3451,6 +3624,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         toggleAccountStatus,
         deleteAccount,
         saveBuilding,
+        saveBuildingFloors,
         deleteBuilding,
         saveRoom,
         updateRoomStatus,
@@ -3458,6 +3632,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateRoomResidenceExpiry,
         updateRoomBilling,
         deleteRoom,
+        reorderRoomsLayout,
         batchUpdateRoomBilling,
         checkoutRoom,
         addRoomHistory,

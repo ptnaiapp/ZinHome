@@ -24,7 +24,6 @@ import {
 } from '../types';
 import {
   BUILDING_EXTERIOR_SAMPLE,
-  BUILDING_FLOORPLAN_SAMPLE,
   DEFAULT_HOUSE_RULES,
   ROOM_PRESET_IMAGES,
 } from '../data/sampleData';
@@ -199,7 +198,7 @@ export function BuildingsPage({
       vehicleFee: Math.max(0, Number(bParking) || 0),
       images: [BUILDING_EXTERIOR_SAMPLE, ROOM_PRESET_IMAGES[0].url],
       coverImageIndex: 0,
-      floorPlanImage: BUILDING_FLOORPLAN_SAMPLE,
+      floorPlanImage: '',
       floorPlanNote: '',
       landlordName: bLandlordName.trim(),
       landlordPhone: bLandlordPhone.trim(),

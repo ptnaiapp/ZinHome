@@ -39,6 +39,8 @@ import {
   formatBuildingWaterDefaultLabel,
   formatVND,
   getContractExpiryInfo,
+  getDefaultFloorLabel,
+  getEffectiveBuildingFloors,
   getResidenceWarning,
   getRoomBillingDueInfo,
   getRoomPaymentStatus,
@@ -445,6 +447,9 @@ export function RoomActionModal({
       elecNew: Math.max(0, Number(elecNew) || 0),
       waterOld: Math.max(0, Number(waterOld) || 0),
       waterNew: Math.max(0, Number(waterNew) || 0),
+      waterBillingMode,
+      waterBillingType: waterBillingMode,
+      customWaterPrice: parsedCustomWaterPrice ?? null,
       serviceFee: Math.max(0, Number(serviceFee) || 0),
       parkingFee: Math.max(0, Number(parkingFee) || 0),
       paymentStatus: nextPaymentStatus,
@@ -459,10 +464,14 @@ export function RoomActionModal({
     const nextOccupants = syncedCounts.occupants;
     const nextVehicles = syncedCounts.vehicles;
     const nextParkingFee = Math.max(0, Number(parkingFee) || 0);
+    const parsedFloor =
+      floor.trim() !== '' && !Number.isNaN(Number(floor))
+        ? Math.max(0, Math.round(Number(floor)))
+        : 1;
     const provisionalRoom: Room = {
       ...room,
       code: code.trim(),
-      floor: Math.max(0, Number(floor) || 1),
+      floor: parsedFloor,
       area: Math.max(1, Number(area) || 1),
       occupants: nextOccupants,
       vehicleCount: nextVehicles,
@@ -1010,9 +1019,10 @@ export function RoomActionModal({
                 )}
               </div>
 
-              {/* Room & Contract Fields */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
+              {/* Room & Contract Fields (Paired 2-column compact layout) */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* 1. Số phòng * — Trạng thái phòng */}
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Số phòng *
                   </label>
@@ -1025,7 +1035,7 @@ export function RoomActionModal({
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Trạng thái phòng
                   </label>
@@ -1042,18 +1052,40 @@ export function RoomActionModal({
                     ))}
                   </select>
                 </div>
-                <div>
+
+                {/* 2. Tầng — Diện tích (m²) */}
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Tầng</label>
-                  <input
-                    type="number"
-                    min={0}
+                  <select
                     disabled={!canEditRoom}
                     value={floor}
                     onChange={(e) => setFloor(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                  />
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
+                  >
+                    {(() => {
+                      const baseFloors = getEffectiveBuildingFloors(building, [room]);
+                      const floorMap = new Map(baseFloors.map((f) => [f.floor, f.name]));
+                      if (!floorMap.has(0)) {
+                        floorMap.set(0, 'Trệt');
+                      }
+                      const currentNum =
+                        floor.trim() !== '' && !Number.isNaN(Number(floor))
+                          ? Math.max(0, Math.round(Number(floor)))
+                          : 1;
+                      if (!floorMap.has(currentNum)) {
+                        floorMap.set(currentNum, getDefaultFloorLabel(currentNum));
+                      }
+                      return Array.from(floorMap.entries())
+                        .sort((a, b) => a[0] - b[0])
+                        .map(([num, name]) => (
+                          <option key={num} value={String(num)}>
+                            {name} (Tầng {num})
+                          </option>
+                        ));
+                    })()}
+                  </select>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Diện tích (m²)
                   </label>
@@ -1066,7 +1098,9 @@ export function RoomActionModal({
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
+
+                {/* 3. Giá thuê (VNĐ/tháng) — Tiền cọc hiện tại (VNĐ) */}
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Giá thuê (VNĐ/tháng)
                   </label>
@@ -1080,22 +1114,7 @@ export function RoomActionModal({
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Ngày thu tiền định kỳ hàng tháng (1–31)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={31}
-                    disabled={!canEditRoom}
-                    value={billingDay}
-                    onChange={(e) => setBillingDay(e.target.value)}
-                    placeholder="VD: 5, 10, 15"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Tiền cọc hiện tại (VNĐ)
                   </label>
@@ -1110,85 +1129,87 @@ export function RoomActionModal({
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
+
+                {/* 4. Ngày thu tiền hàng tháng (1–31) — Cách tính nước */}
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Số người ở & Số xe hiện tại
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-slate-50 text-sm text-slate-800 flex items-center justify-between tabular-nums">
-                      <span>
-                        {syncedCounts.occupants} người · {syncedCounts.vehicles} xe
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('members')}
-                      className="min-h-[42px] px-3 py-2 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8] hover:bg-[#D1F2F4] text-[#0B8A93] text-xs font-semibold whitespace-nowrap"
-                    >
-                      {canEditMembers ? 'Sửa thành viên' : 'Xem thành viên'}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Ngày bắt đầu hợp đồng
+                    Ngày thu tiền hàng tháng (1–31)
                   </label>
                   <input
-                    type="date"
+                    type="number"
+                    min={1}
+                    max={31}
                     disabled={!canEditRoom}
-                    value={contractStart}
-                    onChange={(e) => setContractStart(e.target.value)}
+                    value={billingDay}
+                    onChange={(e) => setBillingDay(e.target.value)}
+                    placeholder="VD: 5, 10, 15"
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      Ngày kết thúc hợp đồng
-                    </label>
-                    {draftContractInfo && (
-                      <span
-                        className={`text-[11px] font-bold tabular-nums ${
-                          draftContractInfo.isWarning
-                            ? 'text-orange-700'
-                            : 'text-[#0FA9B3]'
-                        }`}
-                      >
-                        {draftContractInfo.shortLabel}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="date"
-                      disabled={!canEditRoom}
-                      value={contractEnd}
-                      onChange={(e) => setContractEnd(e.target.value)}
-                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                    />
-                    {canEditRoom && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleExtendContractMonths(6)}
-                          title="Gia hạn thêm 6 tháng"
-                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
-                        >
-                          +6T
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleExtendContractMonths(12)}
-                          title="Gia hạn thêm 12 tháng"
-                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
-                        >
-                          +12T
-                        </button>
-                      </>
-                    )}
-                  </div>
+                <div className="min-w-0">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Cách tính nước
+                  </label>
+                  <select
+                    disabled={!canEditRoom}
+                    value={waterBillingMode}
+                    onChange={(e) =>
+                      setWaterBillingMode(e.target.value as RoomWaterBillingMode)
+                    }
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
+                  >
+                    <option value="meter">Theo khối (m³)</option>
+                    <option value="per_person">Khoán theo người</option>
+                    <option value="fixed_monthly">Khoán cố định / tháng</option>
+                    <option value="building_default">
+                      Theo mặc định tòa nhà ({formatBuildingWaterDefaultLabel(building)})
+                    </option>
+                  </select>
                 </div>
-                <div>
+
+                {/* Conditional water price override when custom water mode is chosen */}
+                {waterBillingMode !== 'building_default' && (
+                  <div className="sm:col-span-2 p-3 rounded-xl bg-[#F4FAFB] border border-[#B2E5E8] grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                    <div className="min-w-0">
+                      <label className="block text-xs font-semibold text-[#0B8A93] mb-1">
+                        {waterBillingMode === 'fixed_monthly'
+                          ? 'Mức nước khoán (VNĐ/tháng)'
+                          : waterBillingMode === 'meter'
+                            ? 'Đơn giá nước riêng (đ/m³)'
+                            : 'Đơn giá khoán riêng (đ/người/tháng)'}
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={waterBillingMode === 'meter' ? 1000 : 10000}
+                        disabled={!canEditRoom}
+                        value={customWaterPrice}
+                        onChange={(e) => setCustomWaterPrice(e.target.value)}
+                        placeholder={`Trống = dùng giá tòa nhà (${formatVND(
+                          waterBillingMode === 'meter'
+                            ? building.defaultWaterPrice
+                            : waterBillingMode === 'per_person'
+                              ? building.waterPerPersonPrice
+                              : building.waterPerRoomPrice ?? 150000
+                        )})`}
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#B2E5E8] bg-white disabled:bg-slate-50 text-sm font-semibold tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                      />
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Áp dụng tự động tại trang <strong className="text-[#0F292E]">Chốt điện nước</strong>:{' '}
+                      <span className="font-bold text-[#0B8A93] tabular-nums">
+                        {resolvedWaterConfig.mode === 'meter'
+                          ? `${formatVND(resolvedWaterConfig.unitPrice)}/m³`
+                          : resolvedWaterConfig.mode === 'per_person'
+                            ? `${formatVND(resolvedWaterConfig.unitPrice)}/người/tháng`
+                            : `${formatVND(resolvedWaterConfig.unitPrice)}/tháng`}
+                      </span>
+                    </p>
+                  </div>
+                )}
+
+                {/* 5. Người thuê đại diện — SĐT người đại diện */}
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Người thuê đại diện
                   </label>
@@ -1201,11 +1222,11 @@ export function RoomActionModal({
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     SĐT người đại diện
                   </label>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <input
                       type="tel"
                       disabled={!canEditRoom}
@@ -1239,14 +1260,77 @@ export function RoomActionModal({
                     )}
                   </div>
                 </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-slate-700">
+
+                {/* 6. Ngày bắt đầu hợp đồng — Ngày kết thúc hợp đồng */}
+                <div className="min-w-0">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Ngày bắt đầu hợp đồng
+                  </label>
+                  <input
+                    type="date"
+                    disabled={!canEditRoom}
+                    value={contractStart}
+                    onChange={(e) => setContractStart(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 truncate">
+                      Ngày kết thúc hợp đồng
+                    </label>
+                    {draftContractInfo && (
+                      <span
+                        className={`text-[11px] font-bold tabular-nums shrink-0 ${
+                          draftContractInfo.isWarning
+                            ? 'text-orange-700'
+                            : 'text-[#0FA9B3]'
+                        }`}
+                      >
+                        {draftContractInfo.shortLabel}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <input
+                      type="date"
+                      disabled={!canEditRoom}
+                      value={contractEnd}
+                      onChange={(e) => setContractEnd(e.target.value)}
+                      className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    />
+                    {canEditRoom && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleExtendContractMonths(6)}
+                          title="Gia hạn thêm 6 tháng"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+                        >
+                          +6T
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleExtendContractMonths(12)}
+                          title="Gia hạn thêm 12 tháng"
+                          className="min-h-[42px] px-2.5 py-2 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0"
+                        >
+                          +12T
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* 7. Hết hạn tạm trú — Chọn ảnh mẫu phòng */}
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 truncate">
                       Hết hạn tạm trú
                     </label>
                     {resWarning && (
                       <span
-                        className={`text-[11px] font-semibold ${
+                        className={`text-[11px] font-semibold shrink-0 ${
                           resWarning.isExpired ? 'text-rose-700' : 'text-amber-700'
                         }`}
                       >
@@ -1254,7 +1338,7 @@ export function RoomActionModal({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <input
                       type="date"
                       disabled={!canEditResExpiry}
@@ -1282,7 +1366,7 @@ export function RoomActionModal({
                     )}
                   </div>
                 </div>
-                <div>
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Chọn ảnh mẫu phòng
                   </label>
@@ -1299,60 +1383,30 @@ export function RoomActionModal({
                     ))}
                   </select>
                 </div>
-                <div className="sm:col-span-2 p-3.5 rounded-xl bg-slate-50 border border-[#D9EFF1] grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Cách tính nước của phòng
-                    </label>
-                    <select
-                      disabled={!canEditRoom}
-                      value={waterBillingMode}
-                      onChange={(e) =>
-                        setWaterBillingMode(e.target.value as RoomWaterBillingMode)
-                      }
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
+
+                {/* Số người ở & Số xe hiện tại */}
+                <div className="sm:col-span-2 min-w-0">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Số người ở & Số xe hiện tại
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-slate-50 text-sm text-slate-800 flex items-center justify-between tabular-nums">
+                      <span>
+                        {syncedCounts.occupants} người · {syncedCounts.vehicles} xe
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('members')}
+                      className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8] hover:bg-[#D1F2F4] text-[#0B8A93] text-xs font-semibold whitespace-nowrap shrink-0"
                     >
-                      <option value="building_default">
-                        Theo mặc định tòa nhà ({formatBuildingWaterDefaultLabel(building)})
-                      </option>
-                      <option value="meter">Theo đồng hồ (m³)</option>
-                      <option value="per_person">Khoán theo người (đ/người/tháng)</option>
-                      <option value="fixed_monthly">Khoán cố định / tháng (đ/tháng)</option>
-                    </select>
+                      {canEditMembers ? 'Sửa thành viên' : 'Xem thành viên'}
+                    </button>
                   </div>
-                  {waterBillingMode !== 'building_default' ? (
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {waterBillingMode === 'meter'
-                          ? 'Đơn giá nước riêng (đ/m³)'
-                          : waterBillingMode === 'per_person'
-                            ? 'Đơn giá khoán riêng (đ/người/tháng)'
-                            : 'Mức khoán cố định riêng (đ/tháng)'}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={waterBillingMode === 'meter' ? 1000 : 10000}
-                        disabled={!canEditRoom}
-                        value={customWaterPrice}
-                        onChange={(e) => setCustomWaterPrice(e.target.value)}
-                        placeholder={`Trống = dùng giá tòa nhà (${formatVND(
-                          waterBillingMode === 'meter'
-                            ? building.defaultWaterPrice
-                            : waterBillingMode === 'per_person'
-                              ? building.waterPerPersonPrice
-                              : building.waterPerRoomPrice ?? 150000
-                        )})`}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                      />
-                    </div>
-                  ) : (
-                    <div className="flex items-center text-xs text-slate-500 leading-relaxed">
-                      Phòng đang áp dụng cách tính & đơn giá nước mặc định của tòa nhà {building.name}. Chọn chế độ riêng nếu phòng này dùng đồng hồ tách biệt hoặc khoán tháng/người.
-                    </div>
-                  )}
                 </div>
-                <div className="sm:col-span-2">
+
+                {/* Mô tả nội thất & ghi chú */}
+                <div className="sm:col-span-2 min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Mô tả nội thất & ghi chú
                   </label>
