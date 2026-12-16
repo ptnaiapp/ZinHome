@@ -51,6 +51,7 @@ import {
   getEffectiveBuildingDistrict,
   getEffectiveOccupants,
   getRoomSeoAvailability,
+  isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
@@ -149,15 +150,15 @@ export function OverviewPage({
   const canViewBuildings = activePermissions.buildings.view;
   const canCreateBuilding = activePermissions.buildings.create;
   const canViewDocuments =
-    activeAccount.role === 'admin' || (activePermissions.documents?.view ?? true);
+    isAdminOrSuperAdmin(activeAccount) || (activePermissions.documents?.view ?? true);
   const canViewSeoPortal =
-    activeAccount.role === 'admin' ||
+    isAdminOrSuperAdmin(activeAccount) ||
     activeAccount.role === 'seo_leader' ||
     activeAccount.role === 'seo' ||
     activeAccount.role === 'viewer' ||
     (activePermissions.seo?.view ?? activeAccount.role !== 'accountant');
   const canManageAccounts =
-    activeAccount.role === 'admin' && activePermissions.accounts.manage;
+    isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage;
 
   const [scopePickerOpen, setScopePickerOpen] = useState(false);
   const [top5Criterion, setTop5Criterion] = useState<Top5Criterion>(
@@ -419,7 +420,11 @@ export function OverviewPage({
 
     const contractAlerts: ContractAlertItem[] = scopedRooms
       .filter((r) => {
-        if (r.status === 'vacant' || r.status === 'maintenance') return false;
+        if (r.status === 'maintenance') return false;
+        if (r.status === 'vacant') {
+          const days = getDaysUntil(r.contractEnd || '');
+          return days !== null && days >= 1 && days <= 30;
+        }
         if (r.status === 'expiring') return true;
         if (!r.contractEnd?.trim()) return true;
         const days = getDaysUntil(r.contractEnd);
@@ -2043,7 +2048,7 @@ export function OverviewPage({
                                     }
                                     className="h-3.5 w-3.5 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3]"
                                   />
-                                  <span>Khách xác nhận gia hạn (Không đẩy SEO)</span>
+                                  <span>Xác nhận gia hạn / Tái ký hợp đồng (Không đẩy SEO)</span>
                                 </label>
 
                                 <label

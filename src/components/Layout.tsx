@@ -24,7 +24,12 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { ACCOUNT_ROLE_META, NavTab, isSeoRestrictedAccount } from '../types';
+import {
+  ACCOUNT_ROLE_META,
+  NavTab,
+  isAdminOrSuperAdmin,
+  isSeoRestrictedAccount,
+} from '../types';
 import { useStore } from '../context/StoreContext';
 import { ZinHomeBrandMark, ZinHomeWhiteIcon } from './ZinHomeBrandMark';
 
@@ -96,19 +101,19 @@ export function Layout({
         return activePermissions.assets.view;
       case 'documents':
         return (
-          activeAccount.role === 'admin' ||
+          isAdminOrSuperAdmin(activeAccount) ||
           (activePermissions.documents?.view ?? true)
         );
       case 'seo_portal':
         return (
-          activeAccount.role === 'admin' ||
+          isAdminOrSuperAdmin(activeAccount) ||
           activeAccount.role === 'seo_leader' ||
           activeAccount.role === 'seo' ||
           activeAccount.role === 'viewer' ||
           (activePermissions.seo?.view ?? activeAccount.role !== 'accountant')
         );
       case 'accounts':
-        return activeAccount.role === 'admin' && activePermissions.accounts.manage;
+        return isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage;
       default:
         return false;
     }
@@ -118,7 +123,7 @@ export function Layout({
 
   const visibleSidebarItems = useMemo(
     () => (isSeoOnlyUser ? [] : SIDEBAR_ITEMS.filter((item) => canViewTab(item.id))),
-    [isSeoOnlyUser, activePermissions, activeAccount.role]
+    [isSeoOnlyUser, activePermissions, activeAccount]
   );
 
   const roleMeta = ACCOUNT_ROLE_META[activeAccount.role];
@@ -404,7 +409,7 @@ export function Layout({
       )}
 
       {/* Main Content Viewport */}
-      <main className={`flex-1 min-w-0 ${isSeoOnlyUser ? 'pb-8' : 'pb-24'} md:pb-10`}>
+      <main className={`flex-1 min-w-0 ${isSeoOnlyUser ? 'pb-28 md:pb-28' : 'pb-24 md:pb-10'}`}>
         <div
           className={
             isOverviewTab
@@ -881,7 +886,7 @@ export function Layout({
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-24 md:bottom-6 right-4 left-4 md:left-auto md:w-auto z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[#0F292E] border border-[#0FA9B3]/30 text-white text-sm font-medium shadow-lg"
+          className={`fixed bottom-24 ${isSeoOnlyUser ? 'md:bottom-24' : 'md:bottom-6'} right-4 left-4 md:left-auto md:w-auto z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[#0F292E] border border-[#0FA9B3]/30 text-white text-sm font-medium shadow-lg`}
         >
           <CheckCircle2 className="w-4 h-4 text-[#F59E0B] shrink-0" />
           <span>{toastMessage}</span>

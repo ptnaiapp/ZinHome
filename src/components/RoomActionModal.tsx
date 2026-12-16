@@ -150,7 +150,9 @@ export function RoomActionModal({
       ? String(room.customWaterPrice)
       : ''
   );
-  const [imageUrl, setImageUrl] = useState(room.imageUrl);
+  const [imageUrl, setImageUrl] = useState(
+    room.imageUrl || ROOM_PRESET_IMAGES[0]?.url || ''
+  );
   const [description, setDescription] = useState(room.description);
   const [seoEnabled, setSeoEnabled] = useState<boolean>(
     room.status === 'vacant' ? room.seoEnabled !== false : false
@@ -162,7 +164,18 @@ export function RoomActionModal({
   const [newTenantDeposited, setNewTenantDeposited] = useState<boolean>(
     Boolean(room.newTenantDeposited)
   );
-  const [seoImages, setSeoImages] = useState<string[]>(() => getRoomSeoImages(room));
+  const [seoImages, setSeoImages] = useState<string[]>(() => {
+    const imgs = getRoomSeoImages(room);
+    if (imgs.length > 0) return imgs;
+    const defaultPreset = ROOM_PRESET_IMAGES[0]?.url || '';
+    return defaultPreset ? [defaultPreset] : [];
+  });
+  const [presetFallbackUrl, setPresetFallbackUrl] = useState<string>(() => {
+    const matched = [room.imageUrl, ...(room.seoImages || [])].find((u) =>
+      ROOM_PRESET_IMAGES.some((p) => p.url === u)
+    );
+    return matched || ROOM_PRESET_IMAGES[0]?.url || '';
+  });
   const [seoUrlInput, setSeoUrlInput] = useState('');
   const [uploadingSeoImages, setUploadingSeoImages] = useState(false);
   const seoPhotoInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -537,6 +550,11 @@ export function RoomActionModal({
 
     const mergedImages = seoImages.length > 0 ? seoImages : imageUrl.trim() ? [imageUrl.trim()] : [];
     const primaryImg = (mergedImages[0] || imageUrl.trim()).trim();
+    const inRenewalWindow30 =
+      Boolean(contractEnd.trim()) &&
+      draftContractDaysLeft !== null &&
+      draftContractDaysLeft >= 1 &&
+      draftContractDaysLeft <= 30;
 
     await saveRoom(
       {
@@ -554,8 +572,8 @@ export function RoomActionModal({
         seoImages: mergedImages.slice(0, 10),
         seoEnabled: status === 'vacant' ? seoEnabled : false,
         seoCommission: seoCommission.trim(),
-        renewalConfirmed: status === 'vacant' ? false : renewalConfirmed,
-        newTenantDeposited: status === 'vacant' ? false : newTenantDeposited,
+        renewalConfirmed: inRenewalWindow30 ? renewalConfirmed : false,
+        newTenantDeposited: status === 'vacant' && !inRenewalWindow30 ? false : newTenantDeposited,
         description: description.trim(),
       },
       false
@@ -1380,8 +1398,8 @@ export function RoomActionModal({
                   </div>
                 </div>
 
-                {/* 2-Milestone Renewal & Deposit Checkboxes (1-30 days remaining) */}
-                {(status === 'occupied' || status === 'expiring') &&
+                {/* 2-Milestone Renewal & Deposit Checkboxes (only visible when contractEnd is set and 1-30 days remaining) */}
+                {Boolean(contractEnd.trim()) &&
                   draftContractDaysLeft !== null &&
                   draftContractDaysLeft >= 1 &&
                   draftContractDaysLeft <= 30 && (
@@ -1431,10 +1449,10 @@ export function RoomActionModal({
                           />
                           <span className="leading-snug">
                             <strong className="block font-bold">
-                              Khách xác nhận gia hạn (Không đẩy SEO)
+                              Xác nhận gia hạn / Tái ký hợp đồng (Không đẩy SEO)
                             </strong>
                             <span className="text-[11px] text-slate-600">
-                              Khóa không đẩy phòng sang Trang thông tin SEO khi đến mốc ≤ 23 ngày.
+                              Khóa không đẩy phòng sang Trang thông tin SEO cho kỳ hợp đồng hiện tại.
                             </span>
                           </span>
                         </label>
@@ -1466,7 +1484,7 @@ export function RoomActionModal({
                     </div>
                   )}
 
-                {/* 7. Hết hạn tạm trú — Chọn ảnh mẫu phòng */}
+                {/* 7. Hết hạn tạm trú — Số người ở & Số xe hiện tại */}
                 <div className="min-w-0">
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <label className="block text-xs font-semibold text-slate-700 truncate">
@@ -1510,33 +1528,8 @@ export function RoomActionModal({
                     )}
                   </div>
                 </div>
-                <div className="min-w-0">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Chọn ảnh mẫu phòng
-                  </label>
-                  <select
-                    disabled={!canEditRoom}
-                    value={imageUrl}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setImageUrl(val);
-                      setSeoImages((prev) => {
-                        const rest = prev.filter((u) => u !== val);
-                        return val ? [val, ...rest].slice(0, 10) : rest;
-                      });
-                    }}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
-                  >
-                    {ROOM_PRESET_IMAGES.map((img) => (
-                      <option key={img.url} value={img.url}>
-                        {img.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
 
-                {/* Số người ở & Số xe hiện tại */}
-                <div className="sm:col-span-2 min-w-0">
+                <div className="min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Số người ở & Số xe hiện tại
                   </label>
@@ -1555,6 +1548,243 @@ export function RoomActionModal({
                     </button>
                   </div>
                 </div>
+
+                {/* 8. Nguồn hình ảnh duy nhất: Hình ảnh phòng · Tự động dùng cho SEO */}
+                {(() => {
+                  const presetUrls = new Set(ROOM_PRESET_IMAGES.map((img) => img.url));
+                  const hasCustomPhoto = seoImages.some((u) => !presetUrls.has(u));
+                  const selectedPresetValue = presetUrls.has(imageUrl)
+                    ? imageUrl
+                    : presetUrls.has(presetFallbackUrl)
+                      ? presetFallbackUrl
+                      : ROOM_PRESET_IMAGES[0]?.url || '';
+                  const buildingPhotoCount = Array.isArray(building.images)
+                    ? building.images.filter((u) => Boolean((u || '').trim())).length
+                    : 0;
+
+                  return (
+                    <div className="sm:col-span-2 rounded-2xl border border-[#B2E5E8] bg-[#F4FAFB]/80 p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <div className="w-8 h-8 rounded-xl bg-[#E6F7F8] border border-[#B2E5E8] text-[#0FA9B3] flex items-center justify-center shrink-0 mt-0.5">
+                            <ImagePlus className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs sm:text-sm font-bold text-[#0F292E]">
+                              Hình ảnh phòng · Tự động dùng cho SEO ({seoImages.length}/10)
+                            </p>
+                            <p className="text-[11px] text-slate-600 leading-relaxed">
+                              Chọn ảnh mẫu hoặc tải ảnh thực tế 1 lần — tự động đồng bộ sang Sơ đồ phòng & Trang thông tin SEO
+                              {buildingPhotoCount > 0
+                                ? ` (tự kèm thêm ${buildingPhotoCount} ảnh tòa nhà).`
+                                : '.'}
+                            </p>
+                          </div>
+                        </div>
+
+                        {canEditRoom && (
+                          <>
+                            <input
+                              ref={seoPhotoInputRef}
+                              type="file"
+                              accept="image/*"
+                              multiple
+                              onChange={async (e) => {
+                                const files = Array.from(e.target.files || []);
+                                e.target.value = '';
+                                if (files.length === 0) return;
+                                setUploadingSeoImages(true);
+                                try {
+                                  const onlyPresetsBefore =
+                                    seoImages.length === 0 ||
+                                    seoImages.every((u) => presetUrls.has(u));
+                                  const working = onlyPresetsBefore ? [] : [...seoImages];
+                                  for (const file of files) {
+                                    if (working.length >= 10) break;
+                                    const compressed = await compressImageFile(file, 145_000);
+                                    if (
+                                      estimateFirestoreDocBytes({
+                                        ...room,
+                                        seoImages: [...working, compressed],
+                                      }) >
+                                      MAX_FIRESTORE_DOC_BYTES - 60_000
+                                    ) {
+                                      showToast(
+                                        'Đã đạt giới hạn dung lượng Firestore cho bộ ảnh — dùng link URL để thêm thêm ảnh HD.'
+                                      );
+                                      break;
+                                    }
+                                    working.push(compressed);
+                                  }
+                                  if (working.length > 0) {
+                                    setSeoImages(working);
+                                    if (onlyPresetsBefore || !imageUrl || presetUrls.has(imageUrl)) {
+                                      setImageUrl(working[0]);
+                                    }
+                                  }
+                                } catch {
+                                  showToast('Không thể đọc ảnh vừa chọn');
+                                } finally {
+                                  setUploadingSeoImages(false);
+                                }
+                              }}
+                              className="hidden"
+                            />
+                            <button
+                              type="button"
+                              disabled={uploadingSeoImages || seoImages.length >= 10}
+                              onClick={() => seoPhotoInputRef.current?.click()}
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>{uploadingSeoImages ? 'Đang nén...' : 'Tải ảnh thực tế'}</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <label className="block text-xs font-semibold text-slate-700">
+                            Ảnh mẫu phòng (tự động dùng khi chưa có ảnh thực tế)
+                          </label>
+                          {hasCustomPhoto && (
+                            <span className="text-[11px] font-semibold text-[#0B8A93]">
+                              Đang ưu tiên ảnh thực tế phòng
+                            </span>
+                          )}
+                        </div>
+                        <select
+                          disabled={!canEditRoom}
+                          value={selectedPresetValue}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPresetFallbackUrl(val);
+                            setImageUrl(val);
+                            setSeoImages((prev) => {
+                              const customOnly = prev.filter((u) => !presetUrls.has(u));
+                              return val ? [val, ...customOnly].slice(0, 10) : customOnly;
+                            });
+                          }}
+                          className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-xs sm:text-sm font-medium focus:outline-none focus:border-[#0FA9B3]"
+                        >
+                          {ROOM_PRESET_IMAGES.map((img) => (
+                            <option key={img.url} value={img.url}>
+                              {img.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {seoImages.length > 0 && (
+                        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                          {seoImages.map((img, idx) => (
+                            <div
+                              key={`${idx}_${img.slice(0, 24)}`}
+                              className={`relative w-22 h-16 rounded-xl overflow-hidden border-2 shrink-0 bg-slate-100 ${
+                                idx === 0 ? 'border-[#0FA9B3]' : 'border-[#D9EFF1]'
+                              }`}
+                            >
+                              <img
+                                src={img}
+                                alt={`Ảnh phòng ${idx + 1}`}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                              {idx === 0 && (
+                                <span className="absolute bottom-0.5 left-0.5 px-1.5 py-0.5 rounded bg-[#0FA9B3]/90 text-white text-[9px] font-bold">
+                                  Ảnh chính
+                                </span>
+                              )}
+                              {canEditRoom && idx !== 0 && (
+                                <button
+                                  type="button"
+                                  title="Đặt làm ảnh chính"
+                                  onClick={() => {
+                                    const picked = seoImages[idx];
+                                    const reordered = [
+                                      picked,
+                                      ...seoImages.filter((_, i) => i !== idx),
+                                    ];
+                                    setSeoImages(reordered);
+                                    setImageUrl(picked);
+                                  }}
+                                  className="absolute top-0.5 left-0.5 w-5 h-5 rounded bg-white/90 text-[#0FA9B3] flex items-center justify-center shadow-xs"
+                                >
+                                  <Star className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                              {canEditRoom && (
+                                <button
+                                  type="button"
+                                  aria-label="Xóa ảnh"
+                                  onClick={() => {
+                                    const next = seoImages.filter((_, i) => i !== idx);
+                                    if (next.length === 0 && !presetUrls.has(img) && selectedPresetValue) {
+                                      setSeoImages([selectedPresetValue]);
+                                      setImageUrl(selectedPresetValue);
+                                    } else {
+                                      setSeoImages(next);
+                                      if (next[0] && imageUrl === img) {
+                                        setImageUrl(next[0]);
+                                      } else if (next.length === 0) {
+                                        setImageUrl('');
+                                      }
+                                    }
+                                  }}
+                                  className="absolute top-0.5 right-0.5 w-5 h-5 rounded bg-white/90 text-rose-600 flex items-center justify-center shadow-xs"
+                                >
+                                  <Trash2 className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {canEditRoom && (
+                        <div className="flex gap-1.5">
+                          <div className="relative flex-1">
+                            <Link2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="url"
+                              value={seoUrlInput}
+                              onChange={(e) => setSeoUrlInput(e.target.value)}
+                              placeholder="Dán link ảnh phòng (https://...)"
+                              className="w-full min-h-[36px] pl-8 pr-2.5 py-1 rounded-xl border border-[#D9EFF1] bg-white text-xs focus:outline-none focus:border-[#0FA9B3]"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const clean = seoUrlInput.trim();
+                              if (!clean) return;
+                              if (!/^https?:\/\//i.test(clean)) {
+                                showToast('Link ảnh cần bắt đầu bằng http:// hoặc https://');
+                                return;
+                              }
+                              const onlyPresetsBefore =
+                                seoImages.length === 0 ||
+                                seoImages.every((u) => presetUrls.has(u));
+                              const base = onlyPresetsBefore ? [] : seoImages;
+                              if (!base.includes(clean)) {
+                                const next = [...base, clean].slice(0, 10);
+                                setSeoImages(next);
+                                if (onlyPresetsBefore || !imageUrl || presetUrls.has(imageUrl)) {
+                                  setImageUrl(clean);
+                                }
+                              }
+                              setSeoUrlInput('');
+                            }}
+                            className="min-h-[36px] px-3 py-1 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                          >
+                            + Link
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Mô tả nội thất & ghi chú */}
                 <div className="sm:col-span-2 min-w-0">
@@ -1582,16 +1812,22 @@ export function RoomActionModal({
                           Mở cho SEO & Nguồn hàng đăng tin
                         </p>
                         <p className="text-[11px] text-slate-600">
-                          {status === 'vacant'
-                            ? seoEnabled
-                              ? 'Phòng đang mở hiển thị trên trang Thông tin SEO.'
-                              : 'Đang tắt — phòng sẽ không hiện cho Đội SEO.'
-                            : draftSeoAvailability.available && draftSeoAvailability.kind === 'expiring_soon'
-                              ? `Tự động đẩy SEO: Sắp trống · Còn ${draftSeoAvailability.daysLeft} ngày (Từ ${draftSeoAvailability.availableFromDisplay}).`
-                              : (status === 'occupied' || status === 'expiring') && renewalConfirmed
-                                ? 'Đã khóa đẩy SEO vì khách xác nhận gia hạn hợp đồng.'
-                                : (status === 'occupied' || status === 'expiring') && newTenantDeposited
-                                  ? 'Đã khóa đẩy SEO vì đã có khách mới đặt cọc giữ chỗ.'
+                          {draftSeoAvailability.available && draftSeoAvailability.kind === 'expiring_soon'
+                            ? `Tự động đẩy SEO: Sắp trống · Còn ${draftSeoAvailability.daysLeft} ngày (Từ ${draftSeoAvailability.availableFromDisplay}).`
+                            : renewalConfirmed &&
+                                draftContractDaysLeft !== null &&
+                                draftContractDaysLeft >= 1 &&
+                                draftContractDaysLeft <= 30
+                              ? 'Đã khóa đẩy SEO vì đã xác nhận gia hạn / tái ký hợp đồng.'
+                              : newTenantDeposited &&
+                                  draftContractDaysLeft !== null &&
+                                  draftContractDaysLeft >= 1 &&
+                                  draftContractDaysLeft <= 30
+                                ? 'Đã khóa đẩy SEO vì đã có khách mới đặt cọc giữ chỗ.'
+                                : status === 'vacant'
+                                  ? seoEnabled
+                                    ? 'Phòng đang mở hiển thị trên trang Thông tin SEO.'
+                                    : 'Đang tắt — phòng sẽ không hiện cho Đội SEO.'
                                   : (status === 'occupied' || status === 'expiring') &&
                                       draftContractDaysLeft !== null &&
                                       draftContractDaysLeft >= 24 &&
@@ -1643,155 +1879,6 @@ export function RoomActionModal({
                       }
                       className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-amber-200 bg-white disabled:bg-slate-50 text-xs sm:text-sm focus:outline-none focus:border-[#F59E0B]"
                     />
-                  </div>
-
-                  {/* Bộ ảnh HD phòng */}
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-[#0F292E] inline-flex items-center gap-1.5">
-                        <ImagePlus className="w-3.5 h-3.5 text-[#0FA9B3]" />
-                        <span>Bộ ảnh HD cho SEO ({seoImages.length}/10)</span>
-                      </span>
-                      {canEditRoom && (
-                        <>
-                          <input
-                            ref={seoPhotoInputRef}
-                            type="file"
-                            accept="image/*"
-                            multiple
-                            onChange={async (e) => {
-                              const files = Array.from(e.target.files || []);
-                              e.target.value = '';
-                              if (files.length === 0) return;
-                              setUploadingSeoImages(true);
-                              try {
-                                const next = [...seoImages];
-                                for (const file of files) {
-                                  if (next.length >= 10) break;
-                                  const compressed = await compressImageFile(file, 145_000);
-                                  if (
-                                    estimateFirestoreDocBytes({
-                                      ...room,
-                                      seoImages: [...next, compressed],
-                                    }) >
-                                    MAX_FIRESTORE_DOC_BYTES - 60_000
-                                  ) {
-                                    showToast(
-                                      'Đã đạt giới hạn dung lượng Firestore cho bộ ảnh — dùng link URL để thêm thêm ảnh HD.'
-                                    );
-                                    break;
-                                  }
-                                  next.push(compressed);
-                                }
-                                setSeoImages(next);
-                                if (next[0]) setImageUrl(next[0]);
-                              } catch {
-                                showToast('Không thể đọc ảnh vừa chọn');
-                              } finally {
-                                setUploadingSeoImages(false);
-                              }
-                            }}
-                            className="hidden"
-                          />
-                          <button
-                            type="button"
-                            disabled={uploadingSeoImages || seoImages.length >= 10}
-                            onClick={() => seoPhotoInputRef.current?.click()}
-                            className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1"
-                          >
-                            <Upload className="w-3 h-3" />
-                            <span>{uploadingSeoImages ? 'Đang nén...' : 'Tải nhiều ảnh'}</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-
-                    {seoImages.length > 0 && (
-                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                        {seoImages.map((img, idx) => (
-                          <div
-                            key={`${idx}_${img.slice(0, 24)}`}
-                            className={`relative w-20 h-14 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-100 ${
-                              idx === 0 ? 'border-[#0FA9B3]' : 'border-[#D9EFF1]'
-                            }`}
-                          >
-                            <img
-                              src={img}
-                              alt={`Ảnh ${idx + 1}`}
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover"
-                            />
-                            {canEditRoom && idx !== 0 && (
-                              <button
-                                type="button"
-                                title="Đặt làm ảnh chính"
-                                onClick={() => {
-                                  const picked = seoImages[idx];
-                                  const reordered = [
-                                    picked,
-                                    ...seoImages.filter((_, i) => i !== idx),
-                                  ];
-                                  setSeoImages(reordered);
-                                  setImageUrl(picked);
-                                }}
-                                className="absolute top-0.5 left-0.5 w-5 h-5 rounded bg-white/90 text-[#0FA9B3] flex items-center justify-center"
-                              >
-                                <Star className="w-2.5 h-2.5" />
-                              </button>
-                            )}
-                            {canEditRoom && (
-                              <button
-                                type="button"
-                                aria-label="Xóa ảnh"
-                                onClick={() => {
-                                  const next = seoImages.filter((_, i) => i !== idx);
-                                  setSeoImages(next);
-                                  if (next[0] && imageUrl === img) setImageUrl(next[0]);
-                                }}
-                                className="absolute top-0.5 right-0.5 w-5 h-5 rounded bg-white/90 text-rose-600 flex items-center justify-center"
-                              >
-                                <Trash2 className="w-2.5 h-2.5" />
-                              </button>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {canEditRoom && (
-                      <div className="flex gap-1.5">
-                        <div className="relative flex-1">
-                          <Link2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="url"
-                            value={seoUrlInput}
-                            onChange={(e) => setSeoUrlInput(e.target.value)}
-                            placeholder="Dán link ảnh HD (https://...)"
-                            className="w-full min-h-[34px] pl-8 pr-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs focus:outline-none focus:border-[#0FA9B3]"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const clean = seoUrlInput.trim();
-                            if (!clean) return;
-                            if (!/^https?:\/\//i.test(clean)) {
-                              showToast('Link ảnh cần bắt đầu bằng http:// hoặc https://');
-                              return;
-                            }
-                            if (!seoImages.includes(clean)) {
-                              const next = [...seoImages, clean].slice(0, 10);
-                              setSeoImages(next);
-                              if (!imageUrl) setImageUrl(clean);
-                            }
-                            setSeoUrlInput('');
-                          }}
-                          className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
-                        >
-                          + Link
-                        </button>
-                      </div>
-                    )}
                   </div>
                 </div>
               </div>

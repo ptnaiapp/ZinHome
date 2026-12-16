@@ -1537,30 +1537,65 @@ export function RoomsPage({
           <p className="text-[11px] font-medium text-slate-600 truncate leading-tight">
             {visual.subText}
           </p>
-          {room.status === 'vacant' && !isSortMode && (
-            <button
-              type="button"
-              disabled={!canEditRoom}
-              onClick={(e) => {
-                e.stopPropagation();
-                if (!canEditRoom) return;
-                void quickToggleRoomSeo(room.id, !(room.seoEnabled !== false));
-              }}
-              title={
-                room.seoEnabled !== false
-                  ? 'Đang mở cho Đội SEO — bấm để tạm tắt'
-                  : 'Đang tắt SEO — bấm để mở cho Đội SEO'
+          {room.status === 'vacant' &&
+            !isSortMode &&
+            (() => {
+              const seoAvail = getRoomSeoAvailability(room);
+              if (room.renewalConfirmed && seoAvail.daysLeft !== null && seoAvail.daysLeft >= 1 && seoAvail.daysLeft <= 30) {
+                return (
+                  <span
+                    title="Đã xác nhận gia hạn / tái ký hợp đồng (Không đẩy SEO)"
+                    className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-bold shrink-0"
+                  >
+                    Gia hạn
+                  </span>
+                );
               }
-              className={`px-1.5 py-0.5 rounded-md border text-[9px] font-bold inline-flex items-center gap-0.5 shrink-0 transition-colors disabled:opacity-60 ${
-                room.seoEnabled !== false
-                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white hover:bg-[#0B8A93]'
-                  : 'bg-white border-slate-300 text-slate-500 hover:border-[#0FA9B3] hover:text-[#0B8A93]'
-              }`}
-            >
-              <Megaphone className="w-2.5 h-2.5" />
-              <span>{room.seoEnabled !== false ? 'SEO' : 'Tắt'}</span>
-            </button>
-          )}
+              if (room.newTenantDeposited && seoAvail.daysLeft !== null && seoAvail.daysLeft >= 1 && seoAvail.daysLeft <= 30) {
+                return (
+                  <span
+                    title="Khách mới đã đặt cọc giữ chỗ (Không đẩy SEO)"
+                    className="px-1.5 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-700 text-[9px] font-bold shrink-0"
+                  >
+                    Đã cọc
+                  </span>
+                );
+              }
+              return (
+                <button
+                  type="button"
+                  disabled={!canEditRoom}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!canEditRoom) return;
+                    void quickToggleRoomSeo(room.id, !(room.seoEnabled !== false));
+                  }}
+                  title={
+                    seoAvail.available && seoAvail.kind === 'expiring_soon'
+                      ? `Tự động đẩy SEO (Sắp trống · Còn ${seoAvail.daysLeft} ngày) — bấm để tạm tắt`
+                      : room.seoEnabled !== false
+                        ? 'Đang mở cho Đội SEO — bấm để tạm tắt'
+                        : 'Đang tắt SEO — bấm để mở cho Đội SEO'
+                  }
+                  className={`px-1.5 py-0.5 rounded-md border text-[9px] font-bold inline-flex items-center gap-0.5 shrink-0 tabular-nums transition-colors disabled:opacity-60 ${
+                    room.seoEnabled === false
+                      ? 'bg-white border-slate-300 text-slate-500 hover:border-[#0FA9B3] hover:text-[#0B8A93]'
+                      : seoAvail.available && seoAvail.kind === 'expiring_soon'
+                        ? 'bg-[#F59E0B] border-[#F59E0B] text-white hover:bg-amber-600'
+                        : 'bg-[#0FA9B3] border-[#0FA9B3] text-white hover:bg-[#0B8A93]'
+                  }`}
+                >
+                  <Megaphone className="w-2.5 h-2.5" />
+                  <span>
+                    {room.seoEnabled === false
+                      ? 'Tắt'
+                      : seoAvail.available && seoAvail.kind === 'expiring_soon'
+                        ? `SEO·${seoAvail.daysLeft}n`
+                        : 'SEO'}
+                  </span>
+                </button>
+              );
+            })()}
           {(room.status === 'occupied' || room.status === 'expiring') &&
             !isSortMode &&
             (() => {
@@ -1579,7 +1614,7 @@ export function RoomsPage({
               if (room.renewalConfirmed) {
                 return (
                   <span
-                    title="Khách đã xác nhận gia hạn (Không đẩy SEO)"
+                    title="Đã xác nhận gia hạn / tái ký hợp đồng (Không đẩy SEO)"
                     className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-bold shrink-0"
                   >
                     Gia hạn

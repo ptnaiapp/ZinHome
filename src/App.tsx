@@ -16,7 +16,7 @@ import { DocumentArchivePage } from './pages/DocumentArchivePage';
 import { SeoPortalPage } from './pages/SeoPortalPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { RoomModalTab } from './components/RoomActionModal';
-import { ACCOUNT_ROLE_META, NavTab, isSeoRestrictedAccount } from './types';
+import { ACCOUNT_ROLE_META, NavTab, isAdminOrSuperAdmin, isSeoRestrictedAccount } from './types';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -68,11 +68,11 @@ function MainAppContent() {
     }
     if (activePermissions.residence.view) tabs.push('residence');
     if (activePermissions.assets.view) tabs.push('assets');
-    if (activeAccount.role === 'admin' || (activePermissions.documents?.view ?? true)) {
+    if (isAdminOrSuperAdmin(activeAccount) || (activePermissions.documents?.view ?? true)) {
       tabs.push('documents');
     }
     if (
-      activeAccount.role === 'admin' ||
+      isAdminOrSuperAdmin(activeAccount) ||
       activeAccount.role === 'seo_leader' ||
       activeAccount.role === 'seo' ||
       activeAccount.role === 'viewer' ||
@@ -80,11 +80,11 @@ function MainAppContent() {
     ) {
       tabs.push('seo_portal');
     }
-    if (activeAccount.role === 'admin' && activePermissions.accounts.manage) {
+    if (isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage) {
       tabs.push('accounts');
     }
     return tabs;
-  }, [isSeoLocked, activePermissions, activeAccount.role]);
+  }, [isSeoLocked, activePermissions, activeAccount]);
 
   // Reset active tab cleanly when user logs out (or session ends)
   useEffect(() => {
@@ -323,7 +323,7 @@ function MainAppContent() {
           )}
           {!isSeoLocked &&
             effectiveTab === 'documents' &&
-            (activeAccount.role === 'admin' || (activePermissions.documents?.view ?? true)) && (
+            (isAdminOrSuperAdmin(activeAccount) || (activePermissions.documents?.view ?? true)) && (
               <DocumentArchivePage />
             )}
           {effectiveTab === 'seo_portal' && permittedTabs.includes('seo_portal') && (
@@ -331,7 +331,7 @@ function MainAppContent() {
           )}
           {!isSeoLocked &&
             effectiveTab === 'accounts' &&
-            activeAccount.role === 'admin' &&
+            isAdminOrSuperAdmin(activeAccount) &&
             activePermissions.accounts.manage && <AccountsPage />}
         </>
       )}

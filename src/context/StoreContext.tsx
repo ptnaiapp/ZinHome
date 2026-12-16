@@ -48,7 +48,9 @@ import {
   getDefaultPermissionsForRole,
   getRoomSeoAvailability,
   inferHcmcDistrict,
+  isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
+  isSuperAdminAccount,
   normalizeAccountPermissions,
   normalizeBillingDay,
   normalizeBuildingFloors,
@@ -89,6 +91,7 @@ interface StoredAuthSession {
   fullName?: string;
   role?: AccountRole;
   roleLabel?: string;
+  isSuperAdmin?: boolean;
   buildingScope?: StaffAccount['buildingScope'];
   allowedBuildingIds?: string[];
   permissions?: AccountPermissions;
@@ -157,6 +160,7 @@ function readStoredAuthSession(): StoredAuthSession | null {
       fullName: typeof parsed.fullName === 'string' ? parsed.fullName : undefined,
       role: parsed.role,
       roleLabel: typeof parsed.roleLabel === 'string' ? parsed.roleLabel : undefined,
+      isSuperAdmin: parsed.isSuperAdmin === true,
       buildingScope: parsed.buildingScope,
       allowedBuildingIds: Array.isArray(parsed.allowedBuildingIds)
         ? parsed.allowedBuildingIds
@@ -611,14 +615,22 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
       typeof r.seoUpdatedAt === 'string'
         ? r.seoUpdatedAt
         : fallback?.seoUpdatedAt ?? '',
-    renewalConfirmed:
-      status === 'vacant'
-        ? false
-        : Boolean(r.renewalConfirmed ?? fallback?.renewalConfirmed ?? false),
-    newTenantDeposited:
-      status === 'vacant'
-        ? false
-        : Boolean(r.newTenantDeposited ?? fallback?.newTenantDeposited ?? false),
+    renewalConfirmed: (() => {
+      const contractDays = getDaysUntil(
+        typeof r.contractEnd === 'string' ? r.contractEnd : fallback?.contractEnd ?? ''
+      );
+      const inWindow = contractDays !== null && contractDays >= 1 && contractDays <= 30;
+      if (status === 'vacant' && !inWindow) return false;
+      return Boolean(r.renewalConfirmed ?? fallback?.renewalConfirmed ?? false);
+    })(),
+    newTenantDeposited: (() => {
+      const contractDays = getDaysUntil(
+        typeof r.contractEnd === 'string' ? r.contractEnd : fallback?.contractEnd ?? ''
+      );
+      const inWindow = contractDays !== null && contractDays >= 1 && contractDays <= 30;
+      if (status === 'vacant' && !inWindow) return false;
+      return Boolean(r.newTenantDeposited ?? fallback?.newTenantDeposited ?? false);
+    })(),
   };
 }
 
@@ -631,41 +643,56 @@ function normalizeAccountRecord(
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd');
-  const role: AccountRole =
-    foldedRole === 'admin' || foldedRole === 'super admin' || foldedRole === 'super_admin'
-      ? 'admin'
-      : foldedRole === 'manager' ||
-          foldedRole === 'accountant' ||
-          foldedRole === 'staff' ||
-          foldedRole === 'seo_leader' ||
-          foldedRole === 'seo' ||
-          foldedRole === 'viewer'
-        ? (foldedRole as AccountRole)
-        : foldedRole.includes('truong nhom seo') || foldedRole.includes('seo_leader') || foldedRole.includes('seo leader')
-          ? 'seo_leader'
-          : foldedRole.includes('seo')
-            ? 'seo'
-            : foldedRole.includes('chi xem') ||
-                foldedRole.includes('ctv') ||
-                foldedRole.includes('collab') ||
-                foldedRole.includes('cong tac')
-              ? 'viewer'
-              : fallback?.role || 'viewer';
+  const normalizedUsername = (a.username || fallback?.username || 'user').trim().toLowerCase();
+  const parsedRole: AccountRole =
+    foldedRole === 'super admin' || foldedRole === 'super_admin' || foldedRole === 'superadmin'
+      ? 'super_admin'
+      : foldedRole === 'admin'
+        ? 'admin'
+        : foldedRole === 'manager' ||
+            foldedRole === 'accountant' ||
+            foldedRole === 'staff' ||
+            foldedRole === 'seo_leader' ||
+            foldedRole === 'seo' ||
+            foldedRole === 'viewer'
+          ? (foldedRole as AccountRole)
+          : foldedRole.includes('truong nhom seo') || foldedRole.includes('seo_leader') || foldedRole.includes('seo leader')
+            ? 'seo_leader'
+            : foldedRole.includes('seo')
+              ? 'seo'
+              : foldedRole.includes('chi xem') ||
+                  foldedRole.includes('ctv') ||
+                  foldedRole.includes('collab') ||
+                  foldedRole.includes('cong tac')
+                ? 'viewer'
+                : fallback?.role || 'viewer';
 
-  const isLocked = a.active === false || a.status === 'locked';
+  const isSuperAdmin =
+    parsedRole === 'super_admin' ||
+    a.isSuperAdmin === true ||
+    fallback?.isSuperAdmin === true ||
+    a.id === 'acc_admin' ||
+    normalizedUsername === SUPER_ADMIN_USERNAME;
+  const role: AccountRole = isSuperAdmin ? 'super_admin' : parsedRole;
+
+  const isPrimaryOwner = a.id === 'acc_admin' || normalizedUsername === SUPER_ADMIN_USERNAME;
+  const isLocked = !isPrimaryOwner && (a.active === false || a.status === 'locked');
   const status: AccountStatus = isLocked
     ? 'locked'
-    : a.active === true || a.status === 'active'
+    : a.active === true || a.status === 'active' || isPrimaryOwner
       ? 'active'
       : fallback?.status || 'active';
 
-  const buildingScope =
-    a.buildingScope === 'specific' || a.buildingScope === 'all'
+  const buildingScope = isSuperAdmin
+    ? 'all'
+    : a.buildingScope === 'specific' || a.buildingScope === 'all'
       ? a.buildingScope
       : fallback?.buildingScope || 'all';
-  const allowedBuildingIds = Array.isArray(a.allowedBuildingIds)
-    ? a.allowedBuildingIds.filter((id): id is string => typeof id === 'string')
-    : fallback?.allowedBuildingIds || [];
+  const allowedBuildingIds = isSuperAdmin
+    ? []
+    : Array.isArray(a.allowedBuildingIds)
+      ? a.allowedBuildingIds.filter((id): id is string => typeof id === 'string')
+      : fallback?.allowedBuildingIds || [];
 
   const rawPass =
     typeof a.password === 'string' && a.password
@@ -675,14 +702,12 @@ function normalizeAccountRecord(
         : fallback?.password || fallback?.accessCode || '';
 
   const resolvedPass =
-    (a.id === 'acc_admin' || a.username === SUPER_ADMIN_USERNAME) &&
-    !a.password &&
-    rawPass === '123456'
+    isPrimaryOwner && !a.password && rawPass === '123456'
       ? SUPER_ADMIN_DEFAULT_PASS
       : rawPass;
 
   const resolvedFullName =
-    (a.id === 'acc_admin' || a.username === SUPER_ADMIN_USERNAME) &&
+    isPrimaryOwner &&
     (!a.fullName || a.fullName === 'Phạm Thanh Nam' || a.fullName === 'Super Admin')
       ? SUPER_ADMIN_FULLNAME
       : a.fullName || fallback?.fullName || 'Người dùng Zin Home';
@@ -706,7 +731,8 @@ function normalizeAccountRecord(
     password: resolvedPass,
     accessCode: resolvedPass,
     role,
-    roleLabel: a.roleLabel || ACCOUNT_ROLE_META[role].shortLabel,
+    roleLabel: isSuperAdmin ? ACCOUNT_ROLE_META.super_admin.shortLabel : a.roleLabel || ACCOUNT_ROLE_META[role].shortLabel,
+    isSuperAdmin,
     status,
     active: status === 'active',
     buildingScope,
@@ -976,8 +1002,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           username: SUPER_ADMIN_USERNAME,
           password: SUPER_ADMIN_DEFAULT_PASS,
           accessCode: SUPER_ADMIN_DEFAULT_PASS,
-          role: 'admin',
+          role: 'super_admin',
           roleLabel: 'Super Admin',
+          isSuperAdmin: true,
           status: 'active',
           active: true,
         };
@@ -994,7 +1021,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const needsBootstrapUpdate =
             !raw.password ||
             raw.accessCode === '123456' ||
-            raw.active === undefined;
+            raw.active === undefined ||
+            raw.role !== 'super_admin' ||
+            raw.isSuperAdmin !== true;
           if (needsBootstrapUpdate) {
             const migratedPass =
               raw.password ||
@@ -1013,11 +1042,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 username: SUPER_ADMIN_USERNAME,
                 password: migratedPass,
                 accessCode: migratedPass,
-                role: 'admin',
+                role: 'super_admin',
                 roleLabel: 'Super Admin',
-                status: raw.status === 'locked' ? 'locked' : 'active',
-                active: raw.active !== false && raw.status !== 'locked',
-                permissions: getDefaultPermissionsForRole('admin'),
+                isSuperAdmin: true,
+                status: 'active',
+                active: true,
+                buildingScope: 'all',
+                allowedBuildingIds: [],
+                permissions: getDefaultPermissionsForRole('super_admin'),
                 _updatedAt: serverTimestamp(),
               }),
               { merge: true }
@@ -1325,12 +1357,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (matchedActiveAccount) return matchedActiveAccount;
     if (isAuthenticated && activeAccountId) {
       const storedSession = readStoredAuthSession();
-      const provisionalRole: AccountRole =
-        storedSession?.role && storedSession.role !== 'admin'
-          ? storedSession.role
-          : activeAccountId === 'acc_admin'
-            ? 'admin'
-            : 'viewer';
+      const provisionalIsSuperAdmin =
+        storedSession?.isSuperAdmin === true ||
+        storedSession?.role === 'super_admin' ||
+        activeAccountId === 'acc_admin' ||
+        (storedSession?.username || '').trim().toLowerCase() === SUPER_ADMIN_USERNAME;
+      const provisionalRole: AccountRole = provisionalIsSuperAdmin
+        ? 'super_admin'
+        : storedSession?.role || 'viewer';
       const provisionalPermissions = normalizeAccountPermissions(
         provisionalRole,
         storedSession?.permissions || getDefaultPermissionsForRole(provisionalRole)
@@ -1345,6 +1379,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         accessCode: '',
         role: provisionalRole,
         roleLabel: storedSession?.roleLabel || ACCOUNT_ROLE_META[provisionalRole].shortLabel,
+        isSuperAdmin: provisionalIsSuperAdmin,
         status: 'active',
         active: true,
         buildingScope: storedSession?.buildingScope || 'specific',
@@ -1357,7 +1392,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
     }
     const activeAdmin =
-      data.accounts.find((a) => a.role === 'admin' && a.status === 'active') ||
+      data.accounts.find((a) => isSuperAdminAccount(a) && a.status === 'active') ||
+      data.accounts.find((a) => isAdminOrSuperAdmin(a) && a.status === 'active') ||
       data.accounts[0];
     if (activeAdmin) return activeAdmin;
     return getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0];
@@ -1369,7 +1405,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const scopedWorkspace = useMemo(() => {
-    if (activeAccount.role === 'admin') {
+    if (isAdminOrSuperAdmin(activeAccount)) {
       return {
         buildings: data.buildings,
         rooms: data.rooms,
@@ -1459,13 +1495,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       email: existingAdmin?.email ?? '',
       password: effectivePass,
       accessCode: effectivePass,
-      role: 'admin',
+      role: 'super_admin',
       roleLabel: 'Super Admin',
+      isSuperAdmin: true,
       status: 'active',
       active: true,
       buildingScope: 'all',
       allowedBuildingIds: [],
-      permissions: getDefaultPermissionsForRole('admin'),
+      permissions: getDefaultPermissionsForRole('super_admin'),
     };
 
     setData((prev) => {
@@ -1585,27 +1622,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const loginTimestamp = new Date().toISOString();
       const deviceInfo = getDeviceInfoLabel();
 
-      const updatedMatch: StaffAccount =
-        match.username.toLowerCase() === SUPER_ADMIN_USERNAME
-          ? {
-              ...match,
-              role: 'admin',
-              roleLabel: 'Super Admin',
-              status: 'active',
-              active: true,
-              buildingScope: 'all',
-              allowedBuildingIds: [],
-              permissions: getDefaultPermissionsForRole('admin'),
-              activeSessionId: newSessionId,
-              lastLoginAt: loginTimestamp,
-              lastDeviceInfo: deviceInfo,
-            }
-          : {
-              ...match,
-              activeSessionId: newSessionId,
-              lastLoginAt: loginTimestamp,
-              lastDeviceInfo: deviceInfo,
-            };
+      const isMatchSuperAdmin = isSuperAdminAccount(match);
+      const updatedMatch: StaffAccount = isMatchSuperAdmin
+        ? {
+            ...match,
+            role: 'super_admin',
+            roleLabel: 'Super Admin',
+            isSuperAdmin: true,
+            status: 'active',
+            active: true,
+            buildingScope: 'all',
+            allowedBuildingIds: [],
+            permissions: getDefaultPermissionsForRole('super_admin'),
+            activeSessionId: newSessionId,
+            lastLoginAt: loginTimestamp,
+            lastDeviceInfo: deviceInfo,
+          }
+        : {
+            ...match,
+            isSuperAdmin: false,
+            activeSessionId: newSessionId,
+            lastLoginAt: loginTimestamp,
+            lastDeviceInfo: deviceInfo,
+          };
 
       localSessionIdRef.current = newSessionId;
       sessionStartedAtRef.current = Date.now();
@@ -1649,6 +1688,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           fullName: updatedMatch.fullName,
           role: updatedMatch.role,
           roleLabel: updatedMatch.roleLabel,
+          isSuperAdmin: isMatchSuperAdmin,
           buildingScope: updatedMatch.buildingScope,
           allowedBuildingIds: updatedMatch.allowedBuildingIds,
           permissions: resolvedMatchPerms,
@@ -1682,14 +1722,69 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const saveAccount = useCallback(
     async (account: StaffAccount, isNew: boolean) => {
-      const role = account.role;
+      const callerIsSuperAdmin = isSuperAdminAccount(activeAccount);
+      const callerCanManage = isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage;
+      if (!callerCanManage) {
+        showToast('Bạn không có quyền quản lý tài khoản.');
+        return;
+      }
+
+      const cleanUsername = clampStr(account.username.trim().toLowerCase(), 80);
+      const cleanEmail = clampStr(account.email.trim(), 160);
+      const existingTarget = dataRef.current.accounts.find((a) => a.id === account.id);
+      const targetIsSuperAdmin = Boolean(existingTarget && isSuperAdminAccount(existingTarget));
+
+      if (targetIsSuperAdmin && !callerIsSuperAdmin) {
+        showToast('Không thể chỉnh sửa hoặc tác động lên tài khoản Super Admin.');
+        return;
+      }
+
+      const requestsSuperAdmin =
+        account.role === 'super_admin' ||
+        account.isSuperAdmin === true ||
+        account.id === 'acc_admin' ||
+        cleanUsername === SUPER_ADMIN_USERNAME;
+
+      if (requestsSuperAdmin && !callerIsSuperAdmin) {
+        showToast('Chỉ Super Admin mới có quyền cấp hoặc chỉnh sửa tài khoản Super Admin.');
+        return;
+      }
+
+      const duplicate = dataRef.current.accounts.find(
+        (a) =>
+          a.id !== account.id &&
+          ((cleanUsername && a.username.toLowerCase() === cleanUsername) ||
+            (cleanEmail && a.email.toLowerCase() === cleanEmail.toLowerCase()))
+      );
+      if (duplicate) {
+        showToast('Tên đăng nhập hoặc email đã tồn tại trong hệ thống.');
+        return;
+      }
+
+      const isPrimaryOwnerTarget =
+        account.id === 'acc_admin' ||
+        cleanUsername === SUPER_ADMIN_USERNAME ||
+        existingTarget?.id === 'acc_admin' ||
+        existingTarget?.username.toLowerCase() === SUPER_ADMIN_USERNAME;
+      const activeSuperAdminCount = dataRef.current.accounts.filter(
+        (a) => isSuperAdminAccount(a) && a.status === 'active'
+      ).length;
+      const mustPreserveSuperAdmin =
+        isPrimaryOwnerTarget ||
+        (targetIsSuperAdmin &&
+          (existingTarget?.id === activeAccount.id || activeSuperAdminCount <= 1));
+
+      const role: AccountRole = mustPreserveSuperAdmin ? 'super_admin' : account.role;
+      const nextIsSuperAdmin = role === 'super_admin' || isPrimaryOwnerTarget;
       const cleanPermissions = normalizeAccountPermissions(role, account.permissions);
       const cleanBuildingIds =
-        account.buildingScope === 'specific'
+        !nextIsSuperAdmin && role !== 'admin' && account.buildingScope === 'specific'
           ? Array.from(new Set(account.allowedBuildingIds)).slice(0, 50)
           : [];
       const cleanPass = clampStr((account.password || account.accessCode || '').trim(), 64);
-      const isAccountActive = account.status !== 'locked' && account.active !== false;
+      const isAccountActive = mustPreserveSuperAdmin
+        ? true
+        : account.status !== 'locked' && account.active !== false;
       const resolvedSeoTeamId =
         role === 'seo_leader'
           ? clampStr((account.seoTeamId || '').trim(), 128) || createSafeId('team')
@@ -1703,16 +1798,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         id: account.id,
         ownerId: account.ownerId || DEFAULT_OWNER_ID,
         fullName: clampStr(account.fullName.trim(), LIMITS.NAME_MAX),
-        username: clampStr(account.username.trim().toLowerCase(), 80),
-        email: clampStr(account.email.trim(), 160),
+        username: cleanUsername,
+        email: cleanEmail,
         phone: clampStr(account.phone.trim(), LIMITS.PHONE_MAX),
         password: cleanPass,
         accessCode: cleanPass,
         role,
         roleLabel: ACCOUNT_ROLE_META[role].shortLabel,
+        isSuperAdmin: nextIsSuperAdmin,
         status: isAccountActive ? 'active' : 'locked',
         active: isAccountActive,
-        buildingScope: account.buildingScope === 'specific' ? 'specific' : 'all',
+        buildingScope:
+          nextIsSuperAdmin || role === 'admin' || account.buildingScope !== 'specific'
+            ? 'all'
+            : 'specific',
         allowedBuildingIds: cleanBuildingIds,
         permissions: cleanPermissions,
         note: clampStr(account.note.trim(), LIMITS.NOTE_MAX),
@@ -1751,12 +1850,44 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [activeAccountId, beginWrite, endWrite, showToast]
+    [activeAccount, activePermissions.accounts.manage, activeAccountId, beginWrite, endWrite, showToast]
   );
 
   const toggleAccountStatus = useCallback(
     async (accountId: string, status: AccountStatus) => {
-      const target = data.accounts.find((a) => a.id === accountId);
+      const callerIsSuperAdmin = isSuperAdminAccount(activeAccount);
+      const callerCanManage = isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage;
+      if (!callerCanManage) {
+        showToast('Bạn không có quyền khóa hoặc mở khóa tài khoản.');
+        return;
+      }
+
+      const target = dataRef.current.accounts.find((a) => a.id === accountId);
+      if (target && isSuperAdminAccount(target)) {
+        if (!callerIsSuperAdmin) {
+          showToast('Không có quyền khóa hoặc mở khóa tài khoản Super Admin.');
+          return;
+        }
+        const activeSuperCount = dataRef.current.accounts.filter(
+          (a) => isSuperAdminAccount(a) && a.status === 'active'
+        ).length;
+        if (
+          status === 'locked' &&
+          (target.id === activeAccount.id ||
+            target.id === 'acc_admin' ||
+            target.username.toLowerCase() === SUPER_ADMIN_USERNAME ||
+            activeSuperCount <= 1)
+        ) {
+          showToast('Không thể tạm khóa tài khoản Super Admin chủ hệ thống.');
+          return;
+        }
+      }
+
+      if (target && target.id === activeAccount.id && status === 'locked') {
+        showToast('Không thể tự khóa tài khoản đang đăng nhập.');
+        return;
+      }
+
       const nextActive = status === 'active';
       setData((prev) => ({
         ...prev,
@@ -1795,11 +1926,41 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [data.accounts, beginWrite, endWrite, showToast]
+    [activeAccount, activePermissions.accounts.manage, beginWrite, endWrite, showToast]
   );
 
   const deleteAccount = useCallback(
     async (accountId: string) => {
+      const callerIsSuperAdmin = isSuperAdminAccount(activeAccount);
+      const callerCanManage = isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage;
+      if (!callerCanManage) {
+        showToast('Bạn không có quyền xóa tài khoản.');
+        return;
+      }
+
+      const target = dataRef.current.accounts.find((a) => a.id === accountId);
+      if (target && isSuperAdminAccount(target)) {
+        if (!callerIsSuperAdmin) {
+          showToast('Không có quyền xóa tài khoản Super Admin.');
+          return;
+        }
+        const superCount = dataRef.current.accounts.filter((a) => isSuperAdminAccount(a)).length;
+        if (
+          target.id === activeAccount.id ||
+          target.id === 'acc_admin' ||
+          target.username.toLowerCase() === SUPER_ADMIN_USERNAME ||
+          superCount <= 1
+        ) {
+          showToast('Không thể xóa tài khoản Super Admin chủ hệ thống.');
+          return;
+        }
+      }
+
+      if (target && target.id === activeAccount.id) {
+        showToast('Không thể xóa tài khoản đang đăng nhập.');
+        return;
+      }
+
       setData((prev) => ({
         ...prev,
         accounts: prev.accounts.filter((a) => a.id !== accountId),
@@ -1814,7 +1975,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [beginWrite, endWrite, showToast]
+    [activeAccount, activePermissions.accounts.manage, beginWrite, endWrite, showToast]
   );
 
   const saveSeoTeamMember = useCallback(
@@ -1858,6 +2019,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!isNew) {
         if (
           !existingTarget ||
+          isSuperAdminAccount(existingTarget) ||
           existingTarget.id === activeAccount.id ||
           existingTarget.seoTeamId !== activeAccount.seoTeamId ||
           (existingTarget.role !== 'seo' && existingTarget.role !== 'viewer')
@@ -1994,6 +2156,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const target = dataRef.current.accounts.find((a) => a.id === memberId);
       if (
         !target ||
+        isSuperAdminAccount(target) ||
         target.id === activeAccount.id ||
         target.seoTeamId !== activeAccount.seoTeamId ||
         (target.role !== 'seo' && target.role !== 'viewer')
@@ -2044,6 +2207,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const target = dataRef.current.accounts.find((a) => a.id === memberId);
       if (
         !target ||
+        isSuperAdminAccount(target) ||
         target.id === activeAccount.id ||
         target.seoTeamId !== activeAccount.seoTeamId ||
         (target.role !== 'seo' && target.role !== 'viewer')
@@ -2568,19 +2732,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           nextTenantNameClean.toLowerCase() !== previousRoom.tenantName.trim().toLowerCase()
       );
       const nextContractDays = cleanContractEnd ? getDaysUntil(cleanContractEnd) : null;
+      const inRenewalWindow30 =
+        nextContractDays !== null && nextContractDays >= 1 && nextContractDays <= 30;
       const extendedBeyond30 = Boolean(
         nextContractDays !== null &&
           nextContractDays > 30 &&
           cleanContractEnd !== (previousRoom?.contractEnd || '')
       );
       const nextRenewalConfirmed =
-        room.status === 'vacant' || replacedTenantEarly || extendedBeyond30
+        (room.status === 'vacant' && !inRenewalWindow30) ||
+        replacedTenantEarly ||
+        extendedBeyond30
           ? false
           : room.renewalConfirmed !== undefined
             ? Boolean(room.renewalConfirmed)
             : Boolean(previousRoom?.renewalConfirmed ?? false);
       const nextNewTenantDeposited =
-        room.status === 'vacant' || replacedTenantEarly
+        (room.status === 'vacant' && !inRenewalWindow30) || replacedTenantEarly
           ? false
           : room.newTenantDeposited !== undefined
             ? Boolean(room.newTenantDeposited)

@@ -26,6 +26,7 @@ export type RoomWaterBillingMode =
 export type CloudSyncStatus = 'connecting' | 'connected' | 'empty' | 'syncing' | 'error';
 
 export type AccountRole =
+  | 'super_admin'
   | 'admin'
   | 'manager'
   | 'accountant'
@@ -93,6 +94,7 @@ export interface StaffAccount {
   accessCode: string;
   role: AccountRole;
   roleLabel?: string;
+  isSuperAdmin?: boolean;
   status: AccountStatus;
   active?: boolean;
   buildingScope: BuildingScopeMode;
@@ -787,16 +789,20 @@ export function createSafeId(prefix: string): string {
 }
 
 export function getDaysUntil(dateStr: string): number | null {
-  if (!dateStr) return null;
-  const parts = dateStr.split('-').map(Number);
-  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+  const clean = (dateStr || '').trim();
+  if (!clean) return null;
+  const match = clean.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (Number.isNaN(year) || Number.isNaN(month) || Number.isNaN(day)) {
     return null;
   }
-  const [year, month, day] = parts;
   const target = new Date(year, month - 1, day);
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return Math.ceil((target.getTime() - today.getTime()) / 86400000);
+  return Math.round((target.getTime() - today.getTime()) / 86400000);
 }
 
 export interface BuildingAlertsSummary {
@@ -1114,10 +1120,16 @@ export const ACCOUNT_ROLE_META: Record<
     badgeClass: string;
   }
 > = {
-  admin: {
-    label: 'Super Admin (Quản trị viên)',
+  super_admin: {
+    label: 'Super Admin (Chủ hệ thống)',
     shortLabel: 'Super Admin',
-    description: 'Toàn quyền hệ thống, xem tài chính, hợp đồng gốc và quản lý tài khoản.',
+    description: 'Quyền tối cao toàn hệ thống: cấp và quản lý Admin cùng toàn bộ người dùng, bảo vệ bất khả xâm phạm.',
+    badgeClass: 'bg-gradient-to-r from-[#E6F7F8] to-[#FEF3C7] text-[#0B8A93] border-[#0FA9B3]/60',
+  },
+  admin: {
+    label: 'Admin (Quản trị viên)',
+    shortLabel: 'Admin',
+    description: 'Quản trị vận hành toàn hệ thống, tài chính, hợp đồng gốc và quản lý tài khoản nhân sự.',
     badgeClass: 'bg-[#E6F7F8] text-[#0B8A93] border-[#B2E5E8]',
   },
   manager: {
@@ -1160,6 +1172,7 @@ export const ACCOUNT_ROLE_META: Record<
 
 export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissions {
   switch (role) {
+    case 'super_admin':
     case 'admin':
       return {
         overview: { view: true, viewProfitAndExpenses: true },
@@ -1345,11 +1358,12 @@ export function normalizeAccountPermissions(
       view: raw.seo?.view ?? base.seo?.view ?? (role !== 'accountant'),
     },
     accounts: {
-      manage: role === 'admin',
+      manage: role === 'super_admin' || role === 'admin',
     },
   };
 
   if (
+    role !== 'super_admin' &&
     role !== 'admin' &&
     !hasAnyManagementPermission(normalized) &&
     normalized.seo?.view === true
@@ -1360,6 +1374,25 @@ export function normalizeAccountPermissions(
   return normalized;
 }
 
+export function isSuperAdminAccount(
+  account?: Pick<StaffAccount, 'id' | 'role' | 'username' | 'isSuperAdmin'> | null
+): boolean {
+  if (!account) return false;
+  return (
+    account.role === 'super_admin' ||
+    account.isSuperAdmin === true ||
+    account.id === 'acc_admin' ||
+    (account.username || '').trim().toLowerCase() === 'admin'
+  );
+}
+
+export function isAdminOrSuperAdmin(
+  account?: Pick<StaffAccount, 'id' | 'role' | 'username' | 'isSuperAdmin'> | null
+): boolean {
+  if (!account) return false;
+  return isSuperAdminAccount(account) || account.role === 'admin';
+}
+
 export function isSeoTeamLeader(
   account?: Pick<StaffAccount, 'role'> | null
 ): boolean {
@@ -1367,11 +1400,11 @@ export function isSeoTeamLeader(
 }
 
 export function isSeoRestrictedAccount(
-  account?: Pick<StaffAccount, 'role' | 'permissions'> | null,
+  account?: Pick<StaffAccount, 'id' | 'role' | 'username' | 'isSuperAdmin' | 'permissions'> | null,
   permissions?: AccountPermissions | null
 ): boolean {
   if (!account) return false;
-  if (account.role === 'admin') return false;
+  if (isAdminOrSuperAdmin(account)) return false;
   if (account.role === 'seo_leader' || account.role === 'seo' || account.role === 'viewer') {
     return true;
   }
@@ -1569,6 +1602,36 @@ export function getRoomSeoAvailability(
     'status' | 'seoEnabled' | 'contractEnd' | 'renewalConfirmed' | 'newTenantDeposited'
   >
 ): RoomSeoAvailability {
+  const contractEndIso = (room.contractEnd || '').trim();
+  const daysLeft = getDaysUntil(contractEndIso);
+  const inExpiringWindow = daysLeft !== null && daysLeft >= 1 && daysLeft <= 23;
+
+  // 1. Rooms with contract ending in 1-23 days (not blocked by status === 'vacant')
+  if (room.status !== 'maintenance' && inExpiringWindow) {
+    if (
+      room.renewalConfirmed ||
+      room.newTenantDeposited ||
+      (room.status === 'vacant' && room.seoEnabled === false)
+    ) {
+      return {
+        available: false,
+        kind: 'none',
+        daysLeft,
+        availableFromIso: '',
+        availableFromDisplay: '',
+      };
+    }
+
+    return {
+      available: true,
+      kind: 'expiring_soon',
+      daysLeft,
+      availableFromIso: contractEndIso,
+      availableFromDisplay: formatIsoToDdMmYyyy(contractEndIso),
+    };
+  }
+
+  // 2. Immediately vacant rooms (not in the 1-23 day future contract window)
   if (room.status === 'vacant') {
     if (room.seoEnabled !== false) {
       return {
@@ -1588,42 +1651,10 @@ export function getRoomSeoAvailability(
     };
   }
 
-  if (room.status === 'occupied' || room.status === 'expiring') {
-    if (room.renewalConfirmed || room.newTenantDeposited) {
-      return {
-        available: false,
-        kind: 'none',
-        daysLeft: getDaysUntil(room.contractEnd || ''),
-        availableFromIso: '',
-        availableFromDisplay: '',
-      };
-    }
-
-    const contractEndIso = (room.contractEnd || '').trim();
-    const daysLeft = getDaysUntil(contractEndIso);
-    if (daysLeft !== null && daysLeft >= 1 && daysLeft <= 23) {
-      return {
-        available: true,
-        kind: 'expiring_soon',
-        daysLeft,
-        availableFromIso: contractEndIso,
-        availableFromDisplay: formatIsoToDdMmYyyy(contractEndIso),
-      };
-    }
-
-    return {
-      available: false,
-      kind: 'none',
-      daysLeft,
-      availableFromIso: '',
-      availableFromDisplay: '',
-    };
-  }
-
   return {
     available: false,
     kind: 'none',
-    daysLeft: null,
+    daysLeft,
     availableFromIso: '',
     availableFromDisplay: '',
   };
@@ -1648,9 +1679,10 @@ export function getEffectiveRoomSeoCommission(
 }
 
 export function getRoomSeoImages(
-  room?: Pick<Room, 'imageUrl' | 'seoImages'> | null
+  room?: Pick<Room, 'imageUrl' | 'seoImages'> | null,
+  building?: Pick<Building, 'images' | 'coverImageIndex'> | null
 ): string[] {
-  if (!room) return [];
+  if (!room && !building) return [];
   const seen = new Set<string>();
   const result: string[] = [];
   const pushImg = (raw?: string) => {
@@ -1659,9 +1691,26 @@ export function getRoomSeoImages(
     seen.add(clean);
     result.push(clean);
   };
-  pushImg(room.imageUrl);
-  if (Array.isArray(room.seoImages)) {
-    room.seoImages.forEach((img) => pushImg(img));
+  if (room) {
+    pushImg(room.imageUrl);
+    if (Array.isArray(room.seoImages)) {
+      room.seoImages.forEach((img) => pushImg(img));
+    }
+  }
+  if (building && Array.isArray(building.images)) {
+    const rawBuildingImages = building.images
+      .map((u) => (u || '').trim())
+      .filter(Boolean);
+    if (rawBuildingImages.length > 0) {
+      const coverIdx = Math.min(
+        Math.max(0, Number(building.coverImageIndex) || 0),
+        rawBuildingImages.length - 1
+      );
+      if (coverIdx > 0) {
+        pushImg(rawBuildingImages[coverIdx]);
+      }
+      rawBuildingImages.forEach((img) => pushImg(img));
+    }
   }
   return result;
 }

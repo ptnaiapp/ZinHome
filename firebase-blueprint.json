@@ -578,7 +578,18 @@
         },
         "role": {
           "type": "string",
-          "enum": ["admin", "manager", "accountant", "staff", "viewer"]
+          "enum": ["super_admin", "admin", "manager", "accountant", "staff", "seo_leader", "seo", "viewer"]
+        },
+        "isSuperAdmin": {
+          "type": "boolean"
+        },
+        "seoTeamId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128
         },
         "status": {
           "type": "string",

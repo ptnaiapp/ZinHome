@@ -103,6 +103,7 @@ interface SeoBuildingPublicGroup {
   parkingFee: number;
   freeVehiclesPerRoom: number;
   amenitiesNote: string;
+  seoCommission: string;
   images: string[];
   latestSeoUpdatedAt: string;
   rooms: SeoVacantRoomPublic[];
@@ -289,7 +290,7 @@ export function SeoPortalPage() {
               r.serviceFee !== undefined && r.serviceFee !== null && r.serviceFee >= 0
                 ? Number(r.serviceFee)
                 : buildingServiceFee,
-            images: getRoomSeoImages(r),
+            images: getRoomSeoImages(r, bld),
             description: (r.description || '').trim(),
             seoCommission: getEffectiveRoomSeoCommission(r, bld),
             seoUpdatedAt: (r.seoUpdatedAt || '').trim(),
@@ -353,6 +354,7 @@ export function SeoPortalPage() {
         parkingFee,
         freeVehiclesPerRoom,
         amenitiesNote: (bld.operationNote || '').trim(),
+        seoCommission: (bld.seoCommission || '').trim(),
         images: orderedBuildingImages,
         latestSeoUpdatedAt,
         rooms: sanitizedRooms,
@@ -697,63 +699,6 @@ export function SeoPortalPage() {
             </div>
           </div>
         </div>
-
-        {/* Sub-navigation bar for SEO Team Leader & SEO Members */}
-        {(isLeader || isSeoUser) && (
-          <div className="pt-3 border-t border-[#D9EFF1] flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setPortalTab('listings')}
-              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
-                effectivePortalTab === 'listings'
-                  ? 'bg-[#0FA9B3] text-white shadow-[0_4px_12px_rgba(15,169,179,0.22)]'
-                  : 'bg-white border border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
-              }`}
-            >
-              <Megaphone className="w-4 h-4 shrink-0" />
-              <span>Thông tin SEO</span>
-            </button>
-
-            {isLeader && (
-              <button
-                type="button"
-                onClick={() => setPortalTab('team')}
-                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
-                  effectivePortalTab === 'team'
-                    ? 'bg-[#0FA9B3] text-white shadow-[0_4px_12px_rgba(15,169,179,0.22)]'
-                    : 'bg-white border border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
-                }`}
-              >
-                <Users className="w-4 h-4 shrink-0" />
-                <span>Nhóm của tôi</span>
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-[11px] font-bold tabular-nums ${
-                    effectivePortalTab === 'team'
-                      ? 'bg-white/20 text-white'
-                      : 'bg-[#FEF3C7] text-[#B45309]'
-                  }`}
-                >
-                  {seoTeamMembers.length}
-                </span>
-              </button>
-            )}
-
-            {isSeoUser && (
-              <button
-                type="button"
-                onClick={() => setPortalTab('profile')}
-                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
-                  effectivePortalTab === 'profile'
-                    ? 'bg-[#0FA9B3] text-white shadow-[0_4px_12px_rgba(15,169,179,0.22)]'
-                    : 'bg-white border border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
-                }`}
-              >
-                <UserCog className="w-4 h-4 shrink-0" />
-                <span>Tài khoản của tôi</span>
-              </button>
-            )}
-          </div>
-        )}
       </div>
 
       {effectivePortalTab === 'team' && isLeader ? (
@@ -896,7 +841,7 @@ export function SeoPortalPage() {
             }`}
           >
             <CalendarClock className="w-3.5 h-3.5" />
-            <span>Sắp trống (≤ 23 ngày) ({totalExpiringSoonCount})</span>
+            <span>Sắp trống ({totalExpiringSoonCount})</span>
           </button>
         </div>
 
@@ -1128,6 +1073,18 @@ export function SeoPortalPage() {
                   </div>
                 )}
 
+                {group.seoCommission && (
+                  <div className="rounded-xl bg-[#FEF3C7]/75 border border-[#F59E0B]/45 px-3.5 py-2.5 flex items-start gap-2 text-xs">
+                    <Award className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                    <div className="min-w-0 leading-relaxed">
+                      <span className="font-extrabold uppercase tracking-wider text-[10px] text-[#92400E] mr-1.5">
+                        Hoa hồng & Thưởng nóng tòa nhà (Nội bộ SEO):
+                      </span>
+                      <span className="font-bold text-[#78350F]">{group.seoCommission}</span>
+                    </div>
+                  </div>
+                )}
+
                 {/* Vacant Room Cards Grid */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
                   {group.rooms.map((room) => {
@@ -1341,21 +1298,6 @@ export function SeoPortalPage() {
                               </div>
                             )}
 
-                            {/* Internal SEO Commission & Hot Bonus Callout (NOT copied to tenant text) */}
-                            {room.seoCommission && (
-                              <div className="rounded-xl bg-[#FEF3C7]/75 border border-[#F59E0B]/45 px-3 py-2 flex items-start gap-2">
-                                <Award className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
-                                <div className="min-w-0">
-                                  <span className="block text-[10px] font-extrabold uppercase tracking-wider text-[#92400E]">
-                                    Hoa hồng & Thưởng nóng (Nội bộ SEO)
-                                  </span>
-                                  <p className="text-xs font-bold text-[#78350F] leading-snug">
-                                    {room.seoCommission}
-                                  </p>
-                                </div>
-                              </div>
-                            )}
-
                             {/* Room-level fee overrides if any */}
                             {(room.hasCustomWater || hasCustomService) && (
                               <div className="flex flex-wrap gap-1.5 text-[11px]">
@@ -1388,8 +1330,24 @@ export function SeoPortalPage() {
                           </div>
                         </div>
 
-                        {/* Actions: Copy Clean SEO Ad + Download Photos */}
-                        <div className="px-3.5 pb-3.5 pt-1 flex items-center gap-2">
+                        {/* Actions Footer: Commission & Bonus + Copy Clean SEO Ad + Download Photos */}
+                        <div className="px-3.5 pb-3.5 pt-1 space-y-2.5">
+                          {/* Internal SEO Commission & Hot Bonus Callout (right above Copy tin / Tải ảnh, NOT copied to tenant text) */}
+                          {room.seoCommission && (
+                            <div className="rounded-xl bg-[#FEF3C7]/80 border border-[#F59E0B]/50 px-3 py-2 flex items-start gap-2">
+                              <Award className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                              <div className="min-w-0">
+                                <span className="block text-[10px] font-extrabold uppercase tracking-wider text-[#92400E]">
+                                  Hoa hồng & Thưởng nóng (Nội bộ SEO)
+                                </span>
+                                <p className="text-xs font-bold text-[#78350F] leading-snug">
+                                  {room.seoCommission}
+                                </p>
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => handleCopyRoomListing(group, room)}
@@ -1428,8 +1386,9 @@ export function SeoPortalPage() {
                                     ? `Tải ${room.images.length} ảnh`
                                     : 'Tải ảnh'}
                               </span>
-                            </button>
-                          )}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </article>
                     );
@@ -1541,6 +1500,100 @@ export function SeoPortalPage() {
         </div>
       )}
         </>
+      )}
+
+      {/* Fixed Bottom Navigation Bar Dedicated to SEO Accounts */}
+      {isSeoUser && (
+        <nav
+          aria-label="Thanh điều hướng khu vực SEO"
+          className="fixed bottom-0 left-0 right-0 z-40 px-3 pb-2.5 sm:pb-3.5 pb-safe pointer-events-none"
+        >
+          <div className="max-w-lg mx-auto pointer-events-auto rounded-2xl bg-white/95 backdrop-blur-md border border-[#B2E5E8] shadow-[0_8px_28px_rgba(15,41,46,0.14)] p-1.5">
+            <div className={`grid ${isLeader ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5`}>
+              <button
+                type="button"
+                onClick={() => {
+                  setPortalTab('listings');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                aria-current={effectivePortalTab === 'listings' ? 'page' : undefined}
+                className={`min-h-[52px] px-2 py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-all ${
+                  effectivePortalTab === 'listings'
+                    ? 'bg-[#0FA9B3] text-white shadow-[0_4px_12px_rgba(15,169,179,0.28)]'
+                    : 'text-slate-600 hover:bg-[#F4FAFB] hover:text-[#0B8A93]'
+                }`}
+              >
+                <Megaphone
+                  className={`w-5 h-5 shrink-0 ${
+                    effectivePortalTab === 'listings' ? 'stroke-[2.25]' : 'stroke-[1.9]'
+                  }`}
+                />
+                <span className="text-[11px] font-bold leading-none whitespace-nowrap truncate max-w-full">
+                  Thông tin SEO
+                </span>
+              </button>
+
+              {isLeader && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPortalTab('team');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  aria-current={effectivePortalTab === 'team' ? 'page' : undefined}
+                  className={`relative min-h-[52px] px-2 py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-all ${
+                    effectivePortalTab === 'team'
+                      ? 'bg-[#0FA9B3] text-white shadow-[0_4px_12px_rgba(15,169,179,0.28)]'
+                      : 'text-slate-600 hover:bg-[#F4FAFB] hover:text-[#0B8A93]'
+                  }`}
+                >
+                  <div className="relative inline-flex items-center justify-center">
+                    <UserPlus
+                      className={`w-5 h-5 shrink-0 ${
+                        effectivePortalTab === 'team' ? 'stroke-[2.25]' : 'stroke-[1.9]'
+                      }`}
+                    />
+                    <span
+                      className={`ml-1 px-1.5 py-0.5 rounded-md text-[10px] font-extrabold leading-none tabular-nums ${
+                        effectivePortalTab === 'team'
+                          ? 'bg-[#F59E0B] text-white'
+                          : 'bg-[#FEF3C7] text-[#B45309] border border-[#F59E0B]/40'
+                      }`}
+                    >
+                      {seoTeamMembers.length}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-bold leading-none whitespace-nowrap truncate max-w-full">
+                    Thêm tài khoản
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPortalTab('profile');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                aria-current={effectivePortalTab === 'profile' ? 'page' : undefined}
+                className={`min-h-[52px] px-2 py-1.5 rounded-xl flex flex-col items-center justify-center gap-1 transition-all ${
+                  effectivePortalTab === 'profile'
+                    ? 'bg-[#0FA9B3] text-white shadow-[0_4px_12px_rgba(15,169,179,0.28)]'
+                    : 'text-slate-600 hover:bg-[#F4FAFB] hover:text-[#0B8A93]'
+                }`}
+              >
+                <UserCog
+                  className={`w-5 h-5 shrink-0 ${
+                    effectivePortalTab === 'profile' ? 'stroke-[2.25]' : 'stroke-[1.9]'
+                  }`}
+                />
+                <span className="text-[11px] font-bold leading-none whitespace-nowrap truncate max-w-full">
+                  Tài khoản của tôi
+                </span>
+              </button>
+            </div>
+          </div>
+        </nav>
       )}
     </div>
   );
@@ -1947,6 +2000,8 @@ function SeoTeamManagementSection({
         <SeoTeamMemberModal
           initialMember={editingMember}
           isNew={isNewMember}
+          leaderFullName={leaderAccount.fullName}
+          leaderTeamId={leaderAccount.seoTeamId || ''}
           leaderBuildingScope={leaderAccount.buildingScope}
           scopedBuildings={scopedBuildings}
           onClose={() => setEditingMember(null)}
@@ -1966,6 +2021,8 @@ function SeoTeamManagementSection({
 interface SeoTeamMemberModalProps {
   initialMember: StaffAccount;
   isNew: boolean;
+  leaderFullName: string;
+  leaderTeamId: string;
   leaderBuildingScope: BuildingScopeMode;
   scopedBuildings: Building[];
   onClose: () => void;
@@ -1986,6 +2043,8 @@ interface SeoTeamMemberModalProps {
 function SeoTeamMemberModal({
   initialMember,
   isNew,
+  leaderFullName,
+  leaderTeamId,
   leaderBuildingScope,
   scopedBuildings,
   onClose,
@@ -2052,7 +2111,7 @@ function SeoTeamMemberModal({
                 : `Chỉnh sửa thành viên: ${initialMember.fullName}`}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Vai trò tự động khóa là Thành viên SEO trong nhóm của bạn.
+              Tài khoản con tự động thuộc nhóm của Trưởng nhóm {leaderFullName}.
             </p>
           </div>
           <button
@@ -2073,9 +2132,9 @@ function SeoTeamMemberModal({
           )}
 
           <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7]/60 px-3.5 py-2.5 text-xs text-[#92400E] leading-relaxed">
-            <strong>Phân quyền cố định:</strong> Thành viên tạo từ mục này luôn mang vai trò{' '}
-            <strong>Thành viên SEO</strong>, chỉ xem được trang <strong>Thông tin SEO</strong> và{' '}
-            <strong>Tài khoản của tôi</strong> theo các tòa nhà được chọn bên dưới.
+            <strong>Tự động gắn nhóm & khóa quyền SEO:</strong> Tài khoản này tự động kế thừa mã nhóm{' '}
+            <strong className="font-mono">{leaderTeamId || 'SEO'}</strong> ({leaderFullName}), chỉ xem được trang{' '}
+            <strong>Thông tin SEO</strong> và <strong>Tài khoản của tôi</strong> trong phạm vi tòa nhà được chọn bên dưới.
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">

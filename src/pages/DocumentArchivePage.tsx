@@ -30,6 +30,7 @@ import {
   ArchiveDocumentMediaKind,
   createSafeId,
   getEffectiveBuildingDistrict,
+  isAdminOrSuperAdmin,
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import {
@@ -147,12 +148,12 @@ export function DocumentArchivePage() {
   } = useStore();
 
   const canUpload =
-    activeAccount.role === 'admin' ||
+    isAdminOrSuperAdmin(activeAccount) ||
     Boolean(activePermissions.documents?.create) ||
     activePermissions.residence.create ||
     activePermissions.buildings.edit;
   const canDelete =
-    activeAccount.role === 'admin' ||
+    isAdminOrSuperAdmin(activeAccount) ||
     Boolean(activePermissions.documents?.delete) ||
     activePermissions.buildings.delete;
 

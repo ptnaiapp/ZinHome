@@ -31,7 +31,9 @@ import {
   StaffAccount,
   createSafeId,
   getDefaultPermissionsForRole,
+  isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
+  isSuperAdminAccount,
   normalizeAccountPermissions,
 } from '../types';
 import {
@@ -39,15 +41,20 @@ import {
   updatePersistedNavState,
 } from '../lib/navStatePersistence';
 
-const ROLE_OPTIONS: AccountRole[] = [
+const ADMIN_ROLE_OPTIONS: AccountRole[] = [
   'admin',
   'manager',
   'accountant',
   'staff',
   'seo_leader',
-  'seo',
-  'viewer',
 ];
+
+const SUPER_ADMIN_ROLE_OPTIONS: AccountRole[] = [
+  'super_admin',
+  ...ADMIN_ROLE_OPTIONS,
+];
+
+const LEGACY_SEO_ROLES: AccountRole[] = ['seo', 'viewer'];
 
 export function AccountsPage() {
   const {
@@ -79,7 +86,14 @@ export function AccountsPage() {
   const [editingAccount, setEditingAccount] = useState<StaffAccount | null>(null);
   const [isNewAccount, setIsNewAccount] = useState(false);
 
-  const isAdminAccess = activeAccount.role === 'admin' && activePermissions.accounts.manage;
+  const isCurrentUserSuperAdmin = isSuperAdminAccount(activeAccount);
+  const isAdminAccess = isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage;
+
+  // Hide all Super Admin accounts completely from any non-Super-Admin account
+  const visibleAccounts = useMemo(
+    () => (isCurrentUserSuperAdmin ? accounts : accounts.filter((a) => !isSuperAdminAccount(a))),
+    [accounts, isCurrentUserSuperAdmin]
+  );
 
   const buildingNameMap = useMemo(
     () => new Map(allBuildings.map((b) => [b.id, b.name])),
@@ -88,41 +102,62 @@ export function AccountsPage() {
 
   const seoLeaderByTeamId = useMemo(() => {
     const map = new Map<string, StaffAccount>();
-    accounts.forEach((a) => {
+    visibleAccounts.forEach((a) => {
       if (a.role === 'seo_leader' && a.seoTeamId) {
         map.set(a.seoTeamId, a);
       }
     });
     return map;
-  }, [accounts]);
+  }, [visibleAccounts]);
 
   const teamMemberCountByTeamId = useMemo(() => {
     const counts = new Map<string, number>();
-    accounts.forEach((a) => {
+    visibleAccounts.forEach((a) => {
       if ((a.role === 'seo' || a.role === 'viewer') && a.seoTeamId) {
         counts.set(a.seoTeamId, (counts.get(a.seoTeamId) || 0) + 1);
       }
     });
     return counts;
-  }, [accounts]);
+  }, [visibleAccounts]);
 
-  const activeAdminCount = useMemo(
-    () => accounts.filter((a) => a.role === 'admin' && a.status === 'active').length,
+  const hasLegacySeoAccounts = useMemo(
+    () => visibleAccounts.some((a) => a.role === 'seo' || a.role === 'viewer'),
+    [visibleAccounts]
+  );
+
+  const filterRoleOptions = useMemo<AccountRole[]>(() => {
+    const baseRoles = isCurrentUserSuperAdmin ? SUPER_ADMIN_ROLE_OPTIONS : ADMIN_ROLE_OPTIONS;
+    return hasLegacySeoAccounts ? [...baseRoles, ...LEGACY_SEO_ROLES] : baseRoles;
+  }, [hasLegacySeoAccounts, isCurrentUserSuperAdmin]);
+
+  const effectiveRoleFilter: 'all' | AccountRole =
+    roleFilter === 'all' || filterRoleOptions.includes(roleFilter)
+      ? roleFilter
+      : 'all';
+
+  const activeSuperAdminCount = useMemo(
+    () => accounts.filter((a) => isSuperAdminAccount(a) && a.status === 'active').length,
     [accounts]
   );
 
+  const activeAdminCount = useMemo(
+    () => visibleAccounts.filter((a) => isAdminOrSuperAdmin(a) && a.status === 'active').length,
+    [visibleAccounts]
+  );
+
   const stats = useMemo(() => {
-    const total = accounts.length;
-    const active = accounts.filter((a) => a.status === 'active').length;
-    const locked = accounts.filter((a) => a.status === 'locked').length;
-    const admins = accounts.filter((a) => a.role === 'admin').length;
+    const total = visibleAccounts.length;
+    const active = visibleAccounts.filter((a) => a.status === 'active').length;
+    const locked = visibleAccounts.filter((a) => a.status === 'locked').length;
+    const admins = visibleAccounts.filter((a) => isAdminOrSuperAdmin(a)).length;
     return { total, active, locked, admins };
-  }, [accounts]);
+  }, [visibleAccounts]);
 
   const filteredAccounts = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    return accounts.filter((acc) => {
-      if (roleFilter !== 'all' && acc.role !== roleFilter) return false;
+    return visibleAccounts.filter((acc) => {
+      if (!isCurrentUserSuperAdmin && isSuperAdminAccount(acc)) return false;
+      if (effectiveRoleFilter !== 'all' && acc.role !== effectiveRoleFilter) return false;
       if (statusFilter !== 'all' && acc.status !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -133,7 +168,7 @@ export function AccountsPage() {
         acc.note.toLowerCase().includes(q)
       );
     });
-  }, [accounts, searchText, roleFilter, statusFilter]);
+  }, [visibleAccounts, isCurrentUserSuperAdmin, searchText, effectiveRoleFilter, statusFilter]);
 
   if (!isAdminAccess) {
     return (
@@ -175,6 +210,7 @@ export function AccountsPage() {
   };
 
   const handleOpenEdit = (acc: StaffAccount) => {
+    if (isSuperAdminAccount(acc) && !isCurrentUserSuperAdmin) return;
     setIsNewAccount(false);
     setEditingAccount({
       ...acc,
@@ -184,21 +220,31 @@ export function AccountsPage() {
   };
 
   const handleToggleLock = async (acc: StaffAccount) => {
+    const targetIsSuper = isSuperAdminAccount(acc);
+    if (targetIsSuper && !isCurrentUserSuperAdmin) return;
+    const isPrimaryOwner = acc.id === 'acc_admin' || acc.username.toLowerCase() === 'admin';
+    if (targetIsSuper && acc.status === 'active' && (isPrimaryOwner || activeSuperAdminCount <= 1)) {
+      return;
+    }
     if (acc.id === activeAccount.id && acc.status === 'active') return;
-    if (acc.role === 'admin' && acc.status === 'active' && activeAdminCount <= 1) return;
+    if (isAdminOrSuperAdmin(acc) && acc.status === 'active' && activeAdminCount <= 1) return;
     const nextStatus: AccountStatus = acc.status === 'active' ? 'locked' : 'active';
     await toggleAccountStatus(acc.id, nextStatus);
   };
 
   const handleConfirmDelete = async (acc: StaffAccount) => {
+    const targetIsSuper = isSuperAdminAccount(acc);
+    if (targetIsSuper && !isCurrentUserSuperAdmin) return;
+    const isPrimaryOwner = acc.id === 'acc_admin' || acc.username.toLowerCase() === 'admin';
+    if (targetIsSuper && (isPrimaryOwner || activeSuperAdminCount <= 1)) return;
     if (acc.id === activeAccount.id) return;
-    if (acc.role === 'admin' && acc.status === 'active' && activeAdminCount <= 1) return;
+    if (isAdminOrSuperAdmin(acc) && acc.status === 'active' && activeAdminCount <= 1) return;
     await deleteAccount(acc.id);
     setConfirmDeleteId(null);
   };
 
   const getScopeSummary = (acc: StaffAccount) => {
-    if (acc.role === 'admin' || acc.buildingScope === 'all') {
+    if (isAdminOrSuperAdmin(acc) || acc.buildingScope === 'all') {
       return 'Tất cả tòa nhà';
     }
     if (!acc.allowedBuildingIds || acc.allowedBuildingIds.length === 0) {
@@ -217,6 +263,9 @@ export function AccountsPage() {
       return ['Thông tin SEO (Khóa cứng)'];
     }
     const items: string[] = [];
+    if (isSuperAdminAccount(acc)) {
+      items.push('Super Admin tối cao (Cấp Admin & Bảo vệ hệ thống)');
+    }
     if (p.overview.view) {
       items.push(p.overview.viewProfitAndExpenses ? 'Tổng quan (gồm lợi nhuận)' : 'Tổng quan (ẩn tài chính)');
     }
@@ -245,7 +294,7 @@ export function AccountsPage() {
     if (p.residence.view) items.push('Tạm trú');
     if (p.assets.view) items.push('Tài sản & PCCC');
     if (p.seo?.view) items.push('Thông tin SEO');
-    if (acc.role === 'admin' && p.accounts.manage) items.push('Quản lý tài khoản');
+    if (isAdminOrSuperAdmin(acc) && p.accounts.manage) items.push('Quản lý tài khoản');
     return items;
   };
 
@@ -323,12 +372,12 @@ export function AccountsPage() {
 
           <div className="md:col-span-3">
             <select
-              value={roleFilter}
+              value={effectiveRoleFilter}
               onChange={(e) => setRoleFilter(e.target.value as 'all' | AccountRole)}
               className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
             >
               <option value="all">Tất cả vai trò</option>
-              {ROLE_OPTIONS.map((r) => (
+              {filterRoleOptions.map((r) => (
                 <option key={r} value={r}>
                   {ACCOUNT_ROLE_META[r].label}
                 </option>
@@ -364,18 +413,38 @@ export function AccountsPage() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {filteredAccounts.map((acc) => {
             const roleMeta = ACCOUNT_ROLE_META[acc.role];
+            const targetIsSuperAdmin = isSuperAdminAccount(acc);
+            const isProtectedSuperAdmin = targetIsSuperAdmin && !isCurrentUserSuperAdmin;
+            const isPrimaryOwner = acc.id === 'acc_admin' || acc.username.toLowerCase() === 'admin';
             const isCurrent = acc.id === activeAccount.id;
             const isLastActiveAdmin =
-              acc.role === 'admin' && acc.status === 'active' && activeAdminCount <= 1;
-            const canLockToggle = !(isCurrent && acc.status === 'active') && !isLastActiveAdmin;
-            const canDelete = !isCurrent && !isLastActiveAdmin;
+              isAdminOrSuperAdmin(acc) && acc.status === 'active' && activeAdminCount <= 1;
+            const isLastActiveSuper =
+              targetIsSuperAdmin && acc.status === 'active' && activeSuperAdminCount <= 1;
+            const canEdit = !isProtectedSuperAdmin;
+            const canLockToggle =
+              !isProtectedSuperAdmin &&
+              !(isCurrent && acc.status === 'active') &&
+              !isPrimaryOwner &&
+              !isLastActiveAdmin &&
+              !isLastActiveSuper;
+            const canDelete =
+              !isProtectedSuperAdmin &&
+              !isCurrent &&
+              !isPrimaryOwner &&
+              !isLastActiveAdmin &&
+              !isLastActiveSuper;
             const permSummary = getPermSummaryList(acc);
 
             return (
               <div
                 key={acc.id}
                 className={`zin-card p-4 sm:p-5 flex flex-col justify-between gap-4 transition-colors ${
-                  acc.status === 'locked' ? 'bg-rose-50/30 border-rose-200/80' : ''
+                  acc.status === 'locked'
+                    ? 'bg-rose-50/30 border-rose-200/80'
+                    : targetIsSuperAdmin
+                      ? 'border-[#0FA9B3]/60 bg-gradient-to-br from-white via-white to-[#F4FAFB]'
+                      : ''
                 }`}
               >
                 <div className="space-y-3.5">
@@ -386,9 +455,11 @@ export function AccountsPage() {
                         className={`w-11 h-11 rounded-xl flex items-center justify-center font-bold text-base shrink-0 ${
                           acc.status === 'locked'
                             ? 'bg-rose-100 text-rose-700'
-                            : acc.role === 'admin'
-                              ? 'bg-[#0FA9B3] text-white'
-                              : 'bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8]'
+                            : targetIsSuperAdmin
+                              ? 'bg-[#0FA9B3] text-white ring-2 ring-[#F59E0B]/60'
+                              : acc.role === 'admin'
+                                ? 'bg-[#0FA9B3] text-white'
+                                : 'bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8]'
                         }`}
                       >
                         {acc.fullName.trim().slice(0, 1).toUpperCase() || 'U'}
@@ -398,6 +469,12 @@ export function AccountsPage() {
                           <h2 className="text-base font-bold text-[#0F292E] truncate">
                             {acc.fullName}
                           </h2>
+                          {targetIsSuperAdmin && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF3C7] text-[#B45309] border border-[#F59E0B]/50 text-[11px] font-bold">
+                              <ShieldCheck className="w-3 h-3" />
+                              Super Admin
+                            </span>
+                          )}
                           {isCurrent && (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8] text-[11px] font-semibold">
                               Đang đăng nhập
@@ -503,14 +580,16 @@ export function AccountsPage() {
                 {/* Actions Footer */}
                 <div className="pt-3 border-t border-[#D9EFF1] flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEdit(acc)}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>Sửa & Phân quyền</span>
-                    </button>
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEdit(acc)}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Sửa & Phân quyền</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -518,7 +597,9 @@ export function AccountsPage() {
                       onClick={() => handleToggleLock(acc)}
                       title={
                         !canLockToggle
-                          ? 'Không thể khóa tài khoản Admin đang đăng nhập hoặc Admin duy nhất'
+                          ? targetIsSuperAdmin
+                            ? 'Tài khoản Super Admin được bảo vệ không thể tạm khóa'
+                            : 'Không thể khóa tài khoản Admin đang đăng nhập hoặc Admin duy nhất'
                           : acc.status === 'active'
                             ? 'Tạm khóa tài khoản này'
                             : 'Mở khóa tài khoản này'
@@ -588,11 +669,19 @@ export function AccountsPage() {
           isNew={isNewAccount}
           existingAccounts={accounts}
           allBuildings={allBuildings}
+          seoLeaderByTeamId={seoLeaderByTeamId}
           isCurrentAccount={editingAccount.id === activeAccount.id}
+          isCurrentUserSuperAdmin={isCurrentUserSuperAdmin}
           isLastActiveAdmin={
-            editingAccount.role === 'admin' &&
+            isAdminOrSuperAdmin(editingAccount) &&
             editingAccount.status === 'active' &&
             activeAdminCount <= 1
+          }
+          isProtectedPrimarySuperAdmin={
+            isSuperAdminAccount(editingAccount) &&
+            (editingAccount.id === 'acc_admin' ||
+              editingAccount.username.toLowerCase() === 'admin' ||
+              activeSuperAdminCount <= 1)
           }
           onClose={() => setEditingAccount(null)}
           onSave={async (acc) => {
@@ -610,8 +699,11 @@ interface AccountEditorModalProps {
   isNew: boolean;
   existingAccounts: StaffAccount[];
   allBuildings: { id: string; name: string; address: string }[];
+  seoLeaderByTeamId: Map<string, StaffAccount>;
   isCurrentAccount: boolean;
+  isCurrentUserSuperAdmin: boolean;
   isLastActiveAdmin: boolean;
+  isProtectedPrimarySuperAdmin: boolean;
   onClose: () => void;
   onSave: (account: StaffAccount) => Promise<void>;
 }
@@ -621,8 +713,11 @@ function AccountEditorModal({
   isNew,
   existingAccounts,
   allBuildings,
+  seoLeaderByTeamId,
   isCurrentAccount,
+  isCurrentUserSuperAdmin,
   isLastActiveAdmin,
+  isProtectedPrimarySuperAdmin,
   onClose,
   onSave,
 }: AccountEditorModalProps) {
@@ -631,18 +726,27 @@ function AccountEditorModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const seoLeaders = useMemo(
-    () => existingAccounts.filter((a) => a.role === 'seo_leader' && a.seoTeamId),
-    [existingAccounts]
-  );
+  const selectableRoles = isCurrentUserSuperAdmin
+    ? SUPER_ADMIN_ROLE_OPTIONS
+    : ADMIN_ROLE_OPTIONS;
+
+  const isAdminPreset = form.role === 'super_admin' || form.role === 'admin';
 
   const handleRoleChange = (nextRole: AccountRole) => {
-    if (isCurrentAccount && initialAccount.role === 'admin' && nextRole !== 'admin') {
-      setErrorMsg('Bạn đang đăng nhập bằng tài khoản Admin này nên không thể hạ vai trò của chính mình.');
+    if (nextRole === 'super_admin' && !isCurrentUserSuperAdmin) {
+      setErrorMsg('Chỉ Super Admin mới có quyền cấp vai trò Super Admin.');
       return;
     }
-    if (isLastActiveAdmin && nextRole !== 'admin') {
-      setErrorMsg('Hệ thống cần ít nhất 1 tài khoản Admin đang hoạt động.');
+    if (isProtectedPrimarySuperAdmin && nextRole !== 'super_admin') {
+      setErrorMsg('Không thể hạ vai trò của tài khoản Super Admin chủ hệ thống.');
+      return;
+    }
+    if (isCurrentAccount && isAdminOrSuperAdmin(initialAccount) && nextRole !== 'admin' && nextRole !== 'super_admin') {
+      setErrorMsg('Bạn đang đăng nhập bằng tài khoản Quản trị này nên không thể hạ vai trò của chính mình.');
+      return;
+    }
+    if (isLastActiveAdmin && nextRole !== 'admin' && nextRole !== 'super_admin') {
+      setErrorMsg('Hệ thống cần ít nhất 1 tài khoản Quản trị đang hoạt động.');
       return;
     }
     setErrorMsg(null);
@@ -650,13 +754,12 @@ function AccountEditorModal({
       ...prev,
       role: nextRole,
       roleLabel: ACCOUNT_ROLE_META[nextRole].shortLabel,
-      buildingScope: nextRole === 'admin' ? 'all' : prev.buildingScope,
+      isSuperAdmin: nextRole === 'super_admin',
+      buildingScope: nextRole === 'super_admin' || nextRole === 'admin' ? 'all' : prev.buildingScope,
       seoTeamId:
         nextRole === 'seo_leader'
           ? prev.seoTeamId || createSafeId('team')
-          : nextRole === 'seo' || nextRole === 'viewer'
-            ? prev.seoTeamId
-            : undefined,
+          : undefined,
       permissions: getDefaultPermissionsForRole(nextRole),
     }));
   };
@@ -690,7 +793,7 @@ function AccountEditorModal({
     key: keyof NonNullable<AccountPermissions[K]>,
     value: boolean
   ) => {
-    if (form.role === 'admin' || isSeoLockedRole) return;
+    if (isAdminPreset || isSeoLockedRole) return;
     setForm((prev) => {
       const next = {
         ...prev.permissions,
@@ -780,13 +883,17 @@ function AccountEditorModal({
       setErrorMsg('Tên đăng nhập hoặc email đã tồn tại trong hệ thống.');
       return;
     }
+    if (!isCurrentUserSuperAdmin && (form.role === 'super_admin' || resolvedUsername === 'admin')) {
+      setErrorMsg('Tên đăng nhập này không khả dụng hoặc bạn không đủ quyền cấp.');
+      return;
+    }
     const cleanCode = (form.password ?? form.accessCode ?? '').trim();
     if (isNew && !cleanCode) {
       setErrorMsg('Vui lòng nhập mật khẩu đăng nhập cho tài khoản mới.');
       return;
     }
     if (
-      form.role !== 'admin' &&
+      !isAdminPreset &&
       form.buildingScope === 'specific' &&
       form.allowedBuildingIds.length === 0
     ) {
@@ -807,9 +914,10 @@ function AccountEditorModal({
         password: cleanCode,
         accessCode: cleanCode,
         roleLabel: ACCOUNT_ROLE_META[form.role].shortLabel,
-        buildingScope: form.role === 'admin' ? 'all' : form.buildingScope,
+        isSuperAdmin: form.role === 'super_admin',
+        buildingScope: isAdminPreset ? 'all' : form.buildingScope,
         allowedBuildingIds:
-          form.role === 'admin' || form.buildingScope === 'all' ? [] : form.allowedBuildingIds,
+          isAdminPreset || form.buildingScope === 'all' ? [] : form.allowedBuildingIds,
         permissions: cleanPermissions,
       });
     } finally {
@@ -936,7 +1044,11 @@ function AccountEditorModal({
                 </label>
                 <select
                   value={form.status}
-                  disabled={(isCurrentAccount && form.status === 'active') || isLastActiveAdmin}
+                  disabled={
+                    (isCurrentAccount && form.status === 'active') ||
+                    isLastActiveAdmin ||
+                    isProtectedPrimarySuperAdmin
+                  }
                   onChange={(e) =>
                     setForm({ ...form, status: e.target.value as AccountStatus })
                   }
@@ -966,7 +1078,7 @@ function AccountEditorModal({
               <h3 className="text-sm font-bold text-[#0F292E]">
                 2. Vai trò mẫu & Phạm vi tòa nhà
               </h3>
-              {form.role !== 'admin' && (
+              {!isAdminPreset && (
                 <button
                   type="button"
                   onClick={handleApplyPreset}
@@ -978,8 +1090,20 @@ function AccountEditorModal({
               )}
             </div>
 
+            {!isNew && (form.role === 'seo' || form.role === 'viewer') && (
+              <div className="rounded-xl border border-[#F59E0B]/45 bg-[#FEF3C7]/60 px-3.5 py-2.5 text-xs text-[#92400E] leading-relaxed">
+                <strong>Tài khoản thành viên SEO hiện có:</strong> Đang giữ vai trò{' '}
+                <strong>{ACCOUNT_ROLE_META[form.role].label}</strong>
+                {form.seoTeamId
+                  ? ` · Thuộc nhóm ${seoLeaderByTeamId.get(form.seoTeamId)?.fullName || form.seoTeamId}`
+                  : ''}
+                . Tài khoản con mới do <strong>Trưởng nhóm SEO</strong> tự tạo trong mục{' '}
+                <strong>Nhóm của tôi</strong>. Bạn có thể giữ nguyên hoặc chuyển sang vai trò khác bên dưới.
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {ROLE_OPTIONS.map((roleKey) => {
+              {selectableRoles.map((roleKey) => {
                 const meta = ACCOUNT_ROLE_META[roleKey];
                 const selected = form.role === roleKey;
                 return (
@@ -1019,40 +1143,15 @@ function AccountEditorModal({
               </div>
             )}
 
-            {(form.role === 'seo' || form.role === 'viewer') && seoLeaders.length > 0 && (
-              <div className="rounded-xl border border-[#D9EFF1] bg-white p-3.5 space-y-1.5">
-                <label className="block text-xs font-bold text-[#0F292E]">
-                  Thuộc nhóm SEO (tùy chọn)
-                </label>
-                <select
-                  value={form.seoTeamId || ''}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      seoTeamId: e.target.value || undefined,
-                    }))
-                  }
-                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
-                >
-                  <option value="">Độc lập (không gắn Trưởng nhóm SEO)</option>
-                  {seoLeaders.map((leader) => (
-                    <option key={leader.id} value={leader.seoTeamId}>
-                      Nhóm {leader.fullName} (@{leader.username})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
             {/* Building Access Scope */}
             <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] p-3.5 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                 <span className="text-xs font-bold text-[#0F292E]">
                   Phạm vi tòa nhà được phép truy cập
                 </span>
-                {form.role === 'admin' ? (
+                {isAdminPreset ? (
                   <span className="text-xs font-semibold text-[#0B8A93]">
-                    Admin mặc định truy cập toàn bộ tòa nhà
+                    {form.role === 'super_admin' ? 'Super Admin' : 'Admin'} mặc định truy cập toàn bộ tòa nhà
                   </span>
                 ) : (
                   <div className="flex items-center gap-2">
@@ -1093,7 +1192,7 @@ function AccountEditorModal({
                 )}
               </div>
 
-              {form.role !== 'admin' && form.buildingScope === 'specific' && (
+              {!isAdminPreset && form.buildingScope === 'specific' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {allBuildings.map((b) => {
                     const checked = form.allowedBuildingIds.includes(b.id);
@@ -1135,9 +1234,9 @@ function AccountEditorModal({
                 <h3 className="text-sm font-bold text-[#0F292E]">
                   3. Phân quyền chi tiết theo từng Menu & Chức năng
                 </h3>
-                {form.role === 'admin' && (
+                {isAdminPreset && (
                   <span className="text-xs font-semibold text-[#0B8A93]">
-                    Vai trò Admin tự động có toàn quyền
+                    Vai trò {form.role === 'super_admin' ? 'Super Admin' : 'Admin'} tự động có toàn quyền
                   </span>
                 )}
               </div>
@@ -1163,7 +1262,7 @@ function AccountEditorModal({
               {/* Tổng quan */}
               <PermissionGroupCard
                 title="Tổng quan"
-                disabled={form.role === 'admin' || isSeoLockedRole}
+                disabled={isAdminPreset || isSeoLockedRole}
                 items={[
                   {
                     label: 'Xem trang Tổng quan',
@@ -1181,7 +1280,7 @@ function AccountEditorModal({
               {/* Tòa nhà */}
               <PermissionGroupCard
                 title="Tòa nhà"
-                disabled={form.role === 'admin' || isSeoLockedRole}
+                disabled={isAdminPreset || isSeoLockedRole}
                 items={[
                   {
                     label: 'Xem danh sách & thông tin tòa nhà',
@@ -1214,7 +1313,7 @@ function AccountEditorModal({
               {/* Phòng */}
               <PermissionGroupCard
                 title="Sơ đồ phòng"
-                disabled={form.role === 'admin' || isSeoLockedRole}
+                disabled={isAdminPreset || isSeoLockedRole}
                 items={[
                   {
                     label: 'Xem danh sách & chi tiết phòng',
@@ -1258,7 +1357,7 @@ function AccountEditorModal({
               <div className="space-y-3">
                 <PermissionGroupCard
                   title="Tạm trú & Giấy tờ"
-                  disabled={form.role === 'admin' || isSeoLockedRole}
+                  disabled={isAdminPreset || isSeoLockedRole}
                   items={[
                     {
                       label: 'Xem danh sách tạm trú & giấy tờ',
@@ -1285,7 +1384,7 @@ function AccountEditorModal({
 
                 <PermissionGroupCard
                   title="Tài sản thiết bị & PCCC"
-                  disabled={form.role === 'admin' || isSeoLockedRole}
+                  disabled={isAdminPreset || isSeoLockedRole}
                   items={[
                     {
                       label: 'Xem danh sách tài sản thiết bị',
@@ -1312,7 +1411,7 @@ function AccountEditorModal({
 
                 <PermissionGroupCard
                   title="Thông tin SEO (Đội SEO)"
-                  disabled={form.role === 'admin' || isSeoLockedRole}
+                  disabled={isAdminPreset || isSeoLockedRole}
                   items={[
                     {
                       label: 'Xem nguồn hàng phòng trống SEO, ảnh HD, hoa hồng & copy tin đăng (ẩn thông tin nội bộ)',
@@ -1327,16 +1426,16 @@ function AccountEditorModal({
                     <span className="text-xs font-bold text-[#0F292E]">Quản lý tài khoản</span>
                     <span
                       className={`text-[11px] font-semibold ${
-                        form.role === 'admin' ? 'text-[#0B8A93]' : 'text-slate-500'
+                        isAdminPreset ? 'text-[#0B8A93]' : 'text-slate-500'
                       }`}
                     >
-                      {form.role === 'admin' ? 'Có toàn quyền' : 'Chỉ dành cho Admin'}
+                      {isAdminPreset ? 'Có toàn quyền' : 'Chỉ dành cho Admin'}
                     </span>
                   </div>
                   <label className="mt-2 flex items-center gap-2 text-xs text-slate-600">
                     <input
                       type="checkbox"
-                      checked={form.role === 'admin'}
+                      checked={isAdminPreset}
                       disabled
                       className="h-4 w-4 rounded border-slate-300 text-[#0FA9B3]"
                     />
