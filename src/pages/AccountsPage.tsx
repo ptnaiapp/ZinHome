@@ -31,6 +31,7 @@ import {
   StaffAccount,
   createSafeId,
   getDefaultPermissionsForRole,
+  isSeoRestrictedAccount,
   normalizeAccountPermissions,
 } from '../types';
 import {
@@ -38,7 +39,15 @@ import {
   updatePersistedNavState,
 } from '../lib/navStatePersistence';
 
-const ROLE_OPTIONS: AccountRole[] = ['admin', 'manager', 'accountant', 'staff', 'viewer'];
+const ROLE_OPTIONS: AccountRole[] = [
+  'admin',
+  'manager',
+  'accountant',
+  'staff',
+  'seo_leader',
+  'seo',
+  'viewer',
+];
 
 export function AccountsPage() {
   const {
@@ -76,6 +85,26 @@ export function AccountsPage() {
     () => new Map(allBuildings.map((b) => [b.id, b.name])),
     [allBuildings]
   );
+
+  const seoLeaderByTeamId = useMemo(() => {
+    const map = new Map<string, StaffAccount>();
+    accounts.forEach((a) => {
+      if (a.role === 'seo_leader' && a.seoTeamId) {
+        map.set(a.seoTeamId, a);
+      }
+    });
+    return map;
+  }, [accounts]);
+
+  const teamMemberCountByTeamId = useMemo(() => {
+    const counts = new Map<string, number>();
+    accounts.forEach((a) => {
+      if ((a.role === 'seo' || a.role === 'viewer') && a.seoTeamId) {
+        counts.set(a.seoTeamId, (counts.get(a.seoTeamId) || 0) + 1);
+      }
+    });
+    return counts;
+  }, [accounts]);
 
   const activeAdminCount = useMemo(
     () => accounts.filter((a) => a.role === 'admin' && a.status === 'active').length,
@@ -184,6 +213,9 @@ export function AccountsPage() {
 
   const getPermSummaryList = (acc: StaffAccount): string[] => {
     const p = normalizeAccountPermissions(acc.role, acc.permissions);
+    if (isSeoRestrictedAccount(acc, p)) {
+      return ['Thông tin SEO (Khóa cứng)'];
+    }
     const items: string[] = [];
     if (p.overview.view) {
       items.push(p.overview.viewProfitAndExpenses ? 'Tổng quan (gồm lợi nhuận)' : 'Tổng quan (ẩn tài chính)');
@@ -212,6 +244,7 @@ export function AccountsPage() {
     }
     if (p.residence.view) items.push('Tạm trú');
     if (p.assets.view) items.push('Tài sản & PCCC');
+    if (p.seo?.view) items.push('Thông tin SEO');
     if (acc.role === 'admin' && p.accounts.manage) items.push('Quản lý tài khoản');
     return items;
   };
@@ -399,11 +432,23 @@ export function AccountsPage() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                     <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] px-3 py-2.5">
                       <span className="text-slate-500 block">Vai trò phụ trách</span>
-                      <span
-                        className={`inline-flex items-center mt-1 px-2 py-0.5 rounded-md border font-semibold ${roleMeta.badgeClass}`}
-                      >
-                        {roleMeta.label}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md border font-semibold ${roleMeta.badgeClass}`}
+                        >
+                          {roleMeta.label}
+                        </span>
+                        {acc.role === 'seo_leader' && acc.seoTeamId && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold tabular-nums">
+                            {teamMemberCountByTeamId.get(acc.seoTeamId) || 0} thành viên
+                          </span>
+                        )}
+                        {(acc.role === 'seo' || acc.role === 'viewer') && acc.seoTeamId && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[11px] font-semibold truncate max-w-full">
+                            Nhóm: {seoLeaderByTeamId.get(acc.seoTeamId)?.fullName || acc.seoTeamId}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] px-3 py-2.5">
                       <span className="text-slate-500 flex items-center gap-1">
@@ -586,6 +631,11 @@ function AccountEditorModal({
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const seoLeaders = useMemo(
+    () => existingAccounts.filter((a) => a.role === 'seo_leader' && a.seoTeamId),
+    [existingAccounts]
+  );
+
   const handleRoleChange = (nextRole: AccountRole) => {
     if (isCurrentAccount && initialAccount.role === 'admin' && nextRole !== 'admin') {
       setErrorMsg('Bạn đang đăng nhập bằng tài khoản Admin này nên không thể hạ vai trò của chính mình.');
@@ -599,7 +649,14 @@ function AccountEditorModal({
     setForm((prev) => ({
       ...prev,
       role: nextRole,
+      roleLabel: ACCOUNT_ROLE_META[nextRole].shortLabel,
       buildingScope: nextRole === 'admin' ? 'all' : prev.buildingScope,
+      seoTeamId:
+        nextRole === 'seo_leader'
+          ? prev.seoTeamId || createSafeId('team')
+          : nextRole === 'seo' || nextRole === 'viewer'
+            ? prev.seoTeamId
+            : undefined,
       permissions: getDefaultPermissionsForRole(nextRole),
     }));
   };
@@ -621,17 +678,24 @@ function AccountEditorModal({
     });
   };
 
+  const isSeoLockedRole =
+    form.role === 'seo_leader' || form.role === 'seo' || form.role === 'viewer';
+  const isSeoOnlyEffective = isSeoRestrictedAccount(
+    form,
+    normalizeAccountPermissions(form.role, form.permissions)
+  );
+
   const updatePerm = <K extends keyof AccountPermissions>(
     section: K,
-    key: keyof AccountPermissions[K],
+    key: keyof NonNullable<AccountPermissions[K]>,
     value: boolean
   ) => {
-    if (form.role === 'admin') return;
+    if (form.role === 'admin' || isSeoLockedRole) return;
     setForm((prev) => {
       const next = {
         ...prev.permissions,
         [section]: {
-          ...prev.permissions[section],
+          ...(prev.permissions[section] || {}),
           [key]: value,
         },
       };
@@ -733,6 +797,7 @@ function AccountEditorModal({
     setErrorMsg(null);
     setSaving(true);
     try {
+      const cleanPermissions = normalizeAccountPermissions(form.role, form.permissions);
       await onSave({
         ...form,
         fullName,
@@ -741,9 +806,11 @@ function AccountEditorModal({
         phone,
         password: cleanCode,
         accessCode: cleanCode,
+        roleLabel: ACCOUNT_ROLE_META[form.role].shortLabel,
         buildingScope: form.role === 'admin' ? 'all' : form.buildingScope,
         allowedBuildingIds:
           form.role === 'admin' || form.buildingScope === 'all' ? [] : form.allowedBuildingIds,
+        permissions: cleanPermissions,
       });
     } finally {
       setSaving(false);
@@ -938,6 +1005,45 @@ function AccountEditorModal({
               })}
             </div>
 
+            {form.role === 'seo_leader' && (
+              <div className="rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/65 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="text-[#0F292E]">
+                  <span className="font-bold text-[#0B8A93]">Mã nhóm SEO riêng: </span>
+                  <span className="font-mono font-semibold bg-white px-2 py-0.5 rounded border border-[#D9EFF1]">
+                    {form.seoTeamId || 'Tự động tạo khi lưu'}
+                  </span>
+                </div>
+                <span className="text-[11px] text-slate-600">
+                  Trưởng nhóm tự tạo & quản lý Thành viên SEO trong phạm vi tòa nhà được cấp.
+                </span>
+              </div>
+            )}
+
+            {(form.role === 'seo' || form.role === 'viewer') && seoLeaders.length > 0 && (
+              <div className="rounded-xl border border-[#D9EFF1] bg-white p-3.5 space-y-1.5">
+                <label className="block text-xs font-bold text-[#0F292E]">
+                  Thuộc nhóm SEO (tùy chọn)
+                </label>
+                <select
+                  value={form.seoTeamId || ''}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      seoTeamId: e.target.value || undefined,
+                    }))
+                  }
+                  className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+                >
+                  <option value="">Độc lập (không gắn Trưởng nhóm SEO)</option>
+                  {seoLeaders.map((leader) => (
+                    <option key={leader.id} value={leader.seoTeamId}>
+                      Nhóm {leader.fullName} (@{leader.username})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {/* Building Access Scope */}
             <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] p-3.5 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
@@ -1024,14 +1130,32 @@ function AccountEditorModal({
 
           {/* Section 3: Granular Per-Menu & Action Permissions */}
           <div className="space-y-3.5 pt-4 border-t border-[#D9EFF1]">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-              <h3 className="text-sm font-bold text-[#0F292E]">
-                3. Phân quyền chi tiết theo từng Menu & Chức năng
-              </h3>
-              {form.role === 'admin' && (
-                <span className="text-xs font-semibold text-[#0B8A93]">
-                  Vai trò Admin tự động có toàn quyền
-                </span>
+            <div className="space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                <h3 className="text-sm font-bold text-[#0F292E]">
+                  3. Phân quyền chi tiết theo từng Menu & Chức năng
+                </h3>
+                {form.role === 'admin' && (
+                  <span className="text-xs font-semibold text-[#0B8A93]">
+                    Vai trò Admin tự động có toàn quyền
+                  </span>
+                )}
+              </div>
+
+              {isSeoLockedRole ? (
+                <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7]/60 px-3.5 py-2.5 text-xs text-[#92400E] leading-relaxed">
+                  <strong>Khóa cứng giao diện SEO:</strong> Vai trò{' '}
+                  <strong>{ACCOUNT_ROLE_META[form.role].label}</strong> tự động áp dụng bộ quyền chỉ xem trang{' '}
+                  <strong>Thông tin SEO</strong> theo phạm vi tòa nhà được cấp. Toàn bộ trang quản trị nội bộ, Tổng quan, tài chính và khách thuê đều bị chặn.
+                </div>
+              ) : (
+                isSeoOnlyEffective && (
+                  <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7]/60 px-3.5 py-2.5 text-xs text-[#92400E] leading-relaxed">
+                    <strong>Tự động nhận diện tài khoản SEO:</strong> Tài khoản này chỉ có quyền{' '}
+                    <strong>Xem trang thông tin SEO</strong> (không có quyền quản trị nào khác), nên khi đăng nhập sẽ tự động khóa thẳng vào{' '}
+                    <strong>Trang thông tin SEO</strong> và ẩn toàn bộ menu quản trị.
+                  </div>
+                )
               )}
             </div>
 
@@ -1039,7 +1163,7 @@ function AccountEditorModal({
               {/* Tổng quan */}
               <PermissionGroupCard
                 title="Tổng quan"
-                disabled={form.role === 'admin'}
+                disabled={form.role === 'admin' || isSeoLockedRole}
                 items={[
                   {
                     label: 'Xem trang Tổng quan',
@@ -1057,7 +1181,7 @@ function AccountEditorModal({
               {/* Tòa nhà */}
               <PermissionGroupCard
                 title="Tòa nhà"
-                disabled={form.role === 'admin'}
+                disabled={form.role === 'admin' || isSeoLockedRole}
                 items={[
                   {
                     label: 'Xem danh sách & thông tin tòa nhà',
@@ -1090,7 +1214,7 @@ function AccountEditorModal({
               {/* Phòng */}
               <PermissionGroupCard
                 title="Sơ đồ phòng"
-                disabled={form.role === 'admin'}
+                disabled={form.role === 'admin' || isSeoLockedRole}
                 items={[
                   {
                     label: 'Xem danh sách & chi tiết phòng',
@@ -1134,7 +1258,7 @@ function AccountEditorModal({
               <div className="space-y-3">
                 <PermissionGroupCard
                   title="Tạm trú & Giấy tờ"
-                  disabled={form.role === 'admin'}
+                  disabled={form.role === 'admin' || isSeoLockedRole}
                   items={[
                     {
                       label: 'Xem danh sách tạm trú & giấy tờ',
@@ -1161,7 +1285,7 @@ function AccountEditorModal({
 
                 <PermissionGroupCard
                   title="Tài sản thiết bị & PCCC"
-                  disabled={form.role === 'admin'}
+                  disabled={form.role === 'admin' || isSeoLockedRole}
                   items={[
                     {
                       label: 'Xem danh sách tài sản thiết bị',
@@ -1182,6 +1306,18 @@ function AccountEditorModal({
                       label: 'Xóa tài sản / PCCC',
                       checked: form.permissions.assets.delete,
                       onChange: (v) => updatePerm('assets', 'delete', v),
+                    },
+                  ]}
+                />
+
+                <PermissionGroupCard
+                  title="Thông tin SEO (Đội SEO)"
+                  disabled={form.role === 'admin' || isSeoLockedRole}
+                  items={[
+                    {
+                      label: 'Xem nguồn hàng phòng trống SEO, ảnh HD, hoa hồng & copy tin đăng (ẩn thông tin nội bộ)',
+                      checked: form.permissions.seo?.view ?? form.role !== 'accountant',
+                      onChange: (v) => updatePerm('seo', 'view', v),
                     },
                   ]}
                 />

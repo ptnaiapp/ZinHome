@@ -13,6 +13,7 @@ import {
   Link2,
   Map as MapIcon,
   Maximize2,
+  Megaphone,
   Phone,
   Plus,
   ShieldCheck,
@@ -48,6 +49,7 @@ import { estimateFirestoreDocBytes, MAX_FIRESTORE_DOC_BYTES } from '../lib/fireb
 import { BUILDING_FLOORPLAN_SAMPLE, DEFAULT_HOUSE_RULES } from '../data/sampleData';
 import { DistrictPicker } from './DistrictPicker';
 import { BuildingSchematicPreview } from './BuildingSchematicPreview';
+import { QuickSeoImportModal } from './QuickSeoImportModal';
 
 export type BuildingDetailTab = 'media' | 'info' | 'landlord' | 'pccc' | 'rules';
 
@@ -130,7 +132,16 @@ export function BuildingDetailModal({
   initialTab = 'media',
   onClose,
 }: BuildingDetailModalProps) {
-  const { buildings, rooms, saveBuilding, deleteBuilding, showToast, activePermissions } = useStore();
+  const {
+    buildings,
+    rooms,
+    saveBuilding,
+    updateBuildingSeoCommission,
+    quickToggleRoomSeo,
+    deleteBuilding,
+    showToast,
+    activePermissions,
+  } = useStore();
   const canEdit = activePermissions.buildings.edit;
   const canDelete = activePermissions.buildings.delete;
   const canViewLandlordAndLease = activePermissions.buildings.viewLandlordAndLease;
@@ -164,6 +175,7 @@ export function BuildingDetailModal({
   const [copiedRules, setCopiedRules] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [showQuickSeoImport, setShowQuickSeoImport] = useState(false);
 
   // Keep structural floor/layout metadata synced when Firestore updates liveBuilding externally
   const lastSyncedStructureRef = useRef<string>(
@@ -1312,6 +1324,124 @@ export function BuildingDetailModal({
                   </div>
                 </div>
               </div>
+
+              {/* SEO Inventory Sync & Building-Wide Commission */}
+              <div className="pt-5 border-t border-slate-100 space-y-3.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#0F292E] flex items-center gap-1.5">
+                      <Megaphone className="w-4 h-4 text-[#0FA9B3]" />
+                      <span>Đồng bộ Đội SEO & Hoa hồng tòa nhà</span>
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Thiết lập hoa hồng/thưởng nóng mặc định và bật/tắt đẩy phòng trống lên trang Thông tin SEO.
+                    </p>
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickSeoImport(true)}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#FEF3C7]/90 hover:bg-[#FEF3C7] border border-[#F59E0B]/50 text-[#92400E] text-xs font-bold inline-flex items-center gap-1.5 self-start sm:self-auto shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#F59E0B]" />
+                      <span>+ Nhập nhanh nguồn hàng</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-amber-200 bg-amber-50/55 p-3.5 space-y-2">
+                  <label className="block text-xs font-bold text-amber-900">
+                    Hoa hồng & Thưởng nóng mặc định tòa nhà (chỉ hiển thị cho Đội SEO)
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={draft.seoCommission || ''}
+                      onChange={(e) =>
+                        setDraft({ ...draft, seoCommission: e.target.value })
+                      }
+                      placeholder="VD: Hoa hồng 50-70-100%, thưởng nóng 1tr"
+                      className="flex-1 min-h-[40px] px-3 py-2 rounded-xl border border-amber-200 bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#F59E0B]"
+                    />
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateBuildingSeoCommission(
+                            draft.id,
+                            draft.seoCommission || ''
+                          )
+                        }
+                        className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#F59E0B] hover:bg-amber-600 text-white text-xs font-bold whitespace-nowrap shrink-0"
+                      >
+                        Lưu hoa hồng
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Quick Mở cho SEO Toggles for Vacant Rooms */}
+                {(() => {
+                  const vacantRoomsInBld = buildingRooms.filter(
+                    (r) => r.status === 'vacant'
+                  );
+                  if (vacantRoomsInBld.length === 0) {
+                    return (
+                      <p className="text-xs text-slate-500 px-3 py-2 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1]">
+                        Hiện tòa nhà chưa có phòng trống nào để đẩy lên SEO.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/70 p-3 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-[#0F292E]">
+                          Phòng trống hiện có ({vacantRoomsInBld.length})
+                        </span>
+                        <span className="text-slate-500">
+                          Bật công tắc để hiển thị ngay trên Thông tin SEO
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {vacantRoomsInBld.map((rm) => {
+                          const enabled = rm.seoEnabled !== false;
+                          return (
+                            <div
+                              key={rm.id}
+                              className="rounded-xl border border-[#D9EFF1] bg-white px-3 py-2 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-[#0F292E] truncate">
+                                  Phòng {rm.code} · {formatVND(rm.rentPrice)}
+                                </p>
+                                <p className="text-[11px] text-slate-500 truncate">
+                                  {rm.seoCommission || draft.seoCommission || 'Chưa ghi hoa hồng riêng'}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={enabled}
+                                disabled={!canEdit}
+                                onClick={() => void quickToggleRoomSeo(rm.id, !enabled)}
+                                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                                  enabled ? 'bg-[#0FA9B3]' : 'bg-slate-300'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                                    enabled ? 'translate-x-6' : 'translate-x-1'
+                                  }`}
+                                />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </fieldset>
           )}
 
@@ -2034,6 +2164,13 @@ export function BuildingDetailModal({
             </div>
           </div>
         </div>
+      )}
+
+      {showQuickSeoImport && (
+        <QuickSeoImportModal
+          initialBuildingId={draft.id}
+          onClose={() => setShowQuickSeoImport(false)}
+        />
       )}
     </div>
   );

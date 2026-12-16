@@ -260,6 +260,12 @@
         "paidAmount": {
           "type": "number"
         },
+        "renewalConfirmed": {
+          "type": "boolean"
+        },
+        "newTenantDeposited": {
+          "type": "boolean"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

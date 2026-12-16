@@ -51,6 +51,10 @@ export interface PersistedNavState {
   docBuilding: string;
   docRoom: string;
   docCat: string;
+  // SEO Portal
+  seoDistrict: string;
+  seoBuilding: string;
+  seoPrice: string;
   // Accounts
   accRole: string;
   accStatus: string;
@@ -66,6 +70,7 @@ const VALID_TABS: readonly NavTab[] = [
   'residence',
   'assets',
   'documents',
+  'seo_portal',
   'accounts',
 ];
 
@@ -126,6 +131,9 @@ export function getDefaultPersistedNavState(): PersistedNavState {
     docBuilding: 'all',
     docRoom: 'all',
     docCat: 'all',
+    seoDistrict: 'all',
+    seoBuilding: 'all',
+    seoPrice: 'all',
     accRole: 'all',
     accStatus: 'all',
   };
@@ -252,6 +260,14 @@ function readStateFromUrl(): Partial<PersistedNavState> {
     const dc = params.get('dc');
     if (dc !== null) patch.docCat = dc || 'all';
 
+    // SEO Portal
+    const sd = params.get('sd');
+    if (sd !== null) patch.seoDistrict = sd || 'all';
+    const sb = params.get('sb');
+    if (sb !== null) patch.seoBuilding = sb || 'all';
+    const sp = params.get('sp');
+    if (sp !== null) patch.seoPrice = sp || 'all';
+
     // Accounts
     const ar = params.get('ar');
     if (ar !== null) patch.accRole = ar || 'all';
@@ -337,6 +353,10 @@ export function loadPersistedNavState(): PersistedNavState {
     docRoom: fromUrl.docRoom ?? stored.docRoom ?? defaults.docRoom,
     docCat: fromUrl.docCat ?? stored.docCat ?? defaults.docCat,
 
+    seoDistrict: fromUrl.seoDistrict ?? stored.seoDistrict ?? defaults.seoDistrict,
+    seoBuilding: fromUrl.seoBuilding ?? stored.seoBuilding ?? defaults.seoBuilding,
+    seoPrice: fromUrl.seoPrice ?? stored.seoPrice ?? defaults.seoPrice,
+
     accRole: fromUrl.accRole ?? stored.accRole ?? defaults.accRole,
     accStatus: fromUrl.accStatus ?? stored.accStatus ?? defaults.accStatus,
   };
@@ -401,6 +421,11 @@ function buildUrlSearchForState(state: PersistedNavState): string {
       if (state.docBuilding && state.docBuilding !== 'all') params.set('dbld', state.docBuilding);
       if (state.docRoom && state.docRoom !== 'all') params.set('dr', state.docRoom);
       if (state.docCat && state.docCat !== 'all') params.set('dc', state.docCat);
+      break;
+    case 'seo_portal':
+      if (state.seoDistrict && state.seoDistrict !== 'all') params.set('sd', state.seoDistrict);
+      if (state.seoBuilding && state.seoBuilding !== 'all') params.set('sb', state.seoBuilding);
+      if (state.seoPrice && state.seoPrice !== 'all') params.set('sp', state.seoPrice);
       break;
     case 'accounts':
       if (state.accRole && state.accRole !== 'all') params.set('ar', state.accRole);

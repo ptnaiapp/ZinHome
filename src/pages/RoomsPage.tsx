@@ -13,6 +13,7 @@ import {
   Info,
   Layers,
   MapPin,
+  Megaphone,
   Plus,
   Settings2,
   Trash2,
@@ -41,6 +42,7 @@ import {
   getEffectiveVehicleCount,
   getResidenceWarning,
   getRoomBillingDueInfo,
+  getRoomSeoAvailability,
   normalizeBillingDay,
   parseFloorNameInput,
 } from '../types';
@@ -48,6 +50,7 @@ import { ROOM_PRESET_IMAGES } from '../data/sampleData';
 import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
 import { BuildingDetailModal, BuildingDetailTab } from '../components/BuildingDetailModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import { QuickSeoImportModal } from '../components/QuickSeoImportModal';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -210,6 +213,7 @@ export function RoomsPage({
     activePermissions,
     saveBuildingFloors,
     saveRoom,
+    quickToggleRoomSeo,
     deleteRoom,
     reorderRoomsLayout,
     showToast,
@@ -264,6 +268,7 @@ export function RoomsPage({
   } | null>(null);
   const [roomPendingDelete, setRoomPendingDelete] = useState<Room | null>(null);
   const [buildingConfigTab, setBuildingConfigTab] = useState<BuildingDetailTab | null>(null);
+  const [showQuickSeoImport, setShowQuickSeoImport] = useState(false);
 
   const buildingsInDistrict = useMemo(() => {
     if (selectedDistrict === 'all') return buildings;
@@ -1523,14 +1528,77 @@ export function RoomsPage({
           </span>
         </div>
 
-        {/* Row 3: Tenant Name or Area */}
-        <p
-          className={`text-[11px] font-medium text-slate-600 truncate leading-tight ${
+        {/* Row 3: Tenant Name or Area + Quick 1-tap SEO Toggle on vacant rooms */}
+        <div
+          className={`flex items-center justify-between gap-1 min-w-0 ${
             isSortMode ? 'pointer-events-none' : ''
           }`}
         >
-          {visual.subText}
-        </p>
+          <p className="text-[11px] font-medium text-slate-600 truncate leading-tight">
+            {visual.subText}
+          </p>
+          {room.status === 'vacant' && !isSortMode && (
+            <button
+              type="button"
+              disabled={!canEditRoom}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!canEditRoom) return;
+                void quickToggleRoomSeo(room.id, !(room.seoEnabled !== false));
+              }}
+              title={
+                room.seoEnabled !== false
+                  ? 'Đang mở cho Đội SEO — bấm để tạm tắt'
+                  : 'Đang tắt SEO — bấm để mở cho Đội SEO'
+              }
+              className={`px-1.5 py-0.5 rounded-md border text-[9px] font-bold inline-flex items-center gap-0.5 shrink-0 transition-colors disabled:opacity-60 ${
+                room.seoEnabled !== false
+                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white hover:bg-[#0B8A93]'
+                  : 'bg-white border-slate-300 text-slate-500 hover:border-[#0FA9B3] hover:text-[#0B8A93]'
+              }`}
+            >
+              <Megaphone className="w-2.5 h-2.5" />
+              <span>{room.seoEnabled !== false ? 'SEO' : 'Tắt'}</span>
+            </button>
+          )}
+          {(room.status === 'occupied' || room.status === 'expiring') &&
+            !isSortMode &&
+            (() => {
+              const seoAvail = getRoomSeoAvailability(room);
+              if (seoAvail.available && seoAvail.kind === 'expiring_soon') {
+                return (
+                  <span
+                    title={`Tự động đẩy sang Thông tin SEO (Sắp trống · Còn ${seoAvail.daysLeft} ngày)`}
+                    className="px-1.5 py-0.5 rounded-md bg-[#F59E0B] text-white text-[9px] font-bold inline-flex items-center gap-0.5 shrink-0 tabular-nums"
+                  >
+                    <Megaphone className="w-2.5 h-2.5" />
+                    <span>SEO·{seoAvail.daysLeft}n</span>
+                  </span>
+                );
+              }
+              if (room.renewalConfirmed) {
+                return (
+                  <span
+                    title="Khách đã xác nhận gia hạn (Không đẩy SEO)"
+                    className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9px] font-bold shrink-0"
+                  >
+                    Gia hạn
+                  </span>
+                );
+              }
+              if (room.newTenantDeposited) {
+                return (
+                  <span
+                    title="Khách mới đã đặt cọc giữ chỗ (Không đẩy SEO)"
+                    className="px-1.5 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-700 text-[9px] font-bold shrink-0"
+                  >
+                    Đã cọc
+                  </span>
+                );
+              }
+              return null;
+            })()}
+        </div>
       </div>
     );
   };
@@ -1756,14 +1824,24 @@ export function RoomsPage({
               {(canCreateRoom || canManageFloors) && (
                 <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                   {canCreateRoom && (
-                    <button
-                      type="button"
-                      onClick={handleOpenAddModal}
-                      className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      <Plus className="w-4 h-4 shrink-0" />
-                      <span>Thêm phòng</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleOpenAddModal}
+                        className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Plus className="w-4 h-4 shrink-0" />
+                        <span>Thêm phòng</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickSeoImport(true)}
+                        className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#FEF3C7]/85 hover:bg-[#FEF3C7] border border-[#F59E0B]/50 text-[#92400E] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Megaphone className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+                        <span>+ Nhập nhanh nguồn hàng</span>
+                      </button>
+                    </>
                   )}
 
                   {canManageFloors && (
@@ -3110,6 +3188,14 @@ export function RoomsPage({
           vacantCount={statusCounts.vacant}
           initialTab={buildingConfigTab}
           onClose={() => setBuildingConfigTab(null)}
+        />
+      )}
+
+      {/* Quick SEO Inventory Import Modal */}
+      {showQuickSeoImport && activeBuilding && (
+        <QuickSeoImportModal
+          initialBuildingId={activeBuilding.id}
+          onClose={() => setShowQuickSeoImport(false)}
         />
       )}
     </div>

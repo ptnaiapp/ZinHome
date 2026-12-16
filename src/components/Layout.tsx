@@ -13,6 +13,7 @@ import {
   Home,
   LayoutGrid,
   LogOut,
+  Megaphone,
   Menu,
   Package,
   RefreshCw,
@@ -23,7 +24,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { ACCOUNT_ROLE_META, NavTab } from '../types';
+import { ACCOUNT_ROLE_META, NavTab, isSeoRestrictedAccount } from '../types';
 import { useStore } from '../context/StoreContext';
 import { ZinHomeBrandMark, ZinHomeWhiteIcon } from './ZinHomeBrandMark';
 
@@ -48,6 +49,7 @@ const SIDEBAR_ITEMS: {
   { id: 'residence', label: 'Tạm trú & Giấy tờ', icon: FileCheck2 },
   { id: 'assets', label: 'Tài sản thiết bị', icon: Package },
   { id: 'documents', label: 'Lưu trữ hồ sơ', icon: FolderArchive },
+  { id: 'seo_portal', label: 'Thông tin SEO', icon: Megaphone },
   { id: 'accounts', label: 'Quản lý tài khoản', icon: ShieldCheck },
 ];
 
@@ -97,6 +99,14 @@ export function Layout({
           activeAccount.role === 'admin' ||
           (activePermissions.documents?.view ?? true)
         );
+      case 'seo_portal':
+        return (
+          activeAccount.role === 'admin' ||
+          activeAccount.role === 'seo_leader' ||
+          activeAccount.role === 'seo' ||
+          activeAccount.role === 'viewer' ||
+          (activePermissions.seo?.view ?? activeAccount.role !== 'accountant')
+        );
       case 'accounts':
         return activeAccount.role === 'admin' && activePermissions.accounts.manage;
       default:
@@ -104,9 +114,11 @@ export function Layout({
     }
   };
 
+  const isSeoOnlyUser = isSeoRestrictedAccount(activeAccount, activePermissions);
+
   const visibleSidebarItems = useMemo(
-    () => SIDEBAR_ITEMS.filter((item) => canViewTab(item.id)),
-    [activePermissions, activeAccount.role]
+    () => (isSeoOnlyUser ? [] : SIDEBAR_ITEMS.filter((item) => canViewTab(item.id))),
+    [isSeoOnlyUser, activePermissions, activeAccount.role]
   );
 
   const roleMeta = ACCOUNT_ROLE_META[activeAccount.role];
@@ -116,6 +128,7 @@ export function Layout({
     activeTab === 'room_history' ||
     activeTab === 'residence' ||
     activeTab === 'documents' ||
+    activeTab === 'seo_portal' ||
     activeTab === 'accounts';
 
   const renderCloudBadge = (compact = false) => {
@@ -221,9 +234,10 @@ export function Layout({
   const isOverviewTab = activeTab === 'overview';
 
   return (
-    <div className="min-h-screen bg-[#F4FAFB] text-[#0F292E] flex flex-col md:flex-row">
-      {/* Desktop / Tablet Left Sidebar */}
-      <aside className="hidden md:flex md:w-64 lg:w-68 shrink-0 flex-col bg-white border-r border-[#D9EFF1] sticky top-0 h-screen">
+    <div className={`min-h-screen bg-[#F4FAFB] text-[#0F292E] flex flex-col ${isSeoOnlyUser ? '' : 'md:flex-row'}`}>
+      {/* Desktop / Tablet Left Sidebar (hidden for SEO-locked accounts) */}
+      {!isSeoOnlyUser && (
+        <aside className="hidden md:flex md:w-64 lg:w-68 shrink-0 flex-col bg-white border-r border-[#D9EFF1] sticky top-0 h-screen">
         <div className="px-5 py-4 border-b border-[#D9EFF1] bg-gradient-to-br from-[#E6F7F8]/65 via-white to-white">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-white border border-[#B2E5E8] shadow-[0_4px_12px_rgba(15,169,179,0.12)] flex items-center justify-center shrink-0">
@@ -301,7 +315,7 @@ export function Layout({
           <div className="space-y-2">
             {renderCloudBadge(false)}
 
-            {isCloudEmpty && cloudStatus !== 'error' && (
+            {isCloudEmpty && cloudStatus !== 'error' && !isSeoOnlyUser && (
               <>
                 <button
                   type="button"
@@ -325,43 +339,72 @@ export function Layout({
           </div>
         </div>
       </aside>
+      )}
 
-      {/* Mobile Compact Top Header on secondary tabs (Overview has its own hero header) */}
-      {!isOverviewTab && (
-        <header className="md:hidden sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] px-3 sm:px-4 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
+      {/* SEO-locked minimal top header across all screen sizes: App name + Cloud icon + Thoát */}
+      {isSeoOnlyUser ? (
+        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] px-4 sm:px-6 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-white border border-[#B2E5E8] shadow-xs flex items-center justify-center shrink-0">
               <ZinHomeBrandMark className="w-6 h-6" />
             </div>
-            <div className="min-w-0">
-              <span className="block text-sm font-bold tracking-tight text-[#0F292E] whitespace-nowrap truncate">
-                Zin Home
-              </span>
-              <span className="block text-[10px] text-slate-500 truncate">
-                {activeAccount.fullName}
-              </span>
-            </div>
+            <span className="text-base font-bold tracking-tight text-[#0F292E] whitespace-nowrap truncate">
+              Zin Home
+            </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {renderCloudBadge(true)}
 
             <button
               type="button"
               onClick={() => setShowLogoutConfirm(true)}
-              aria-label="Đăng xuất"
-              title="Đăng xuất"
-              className="min-h-[36px] px-2.5 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 inline-flex items-center gap-1 text-[11px] font-semibold shrink-0"
+              aria-label="Thoát"
+              title="Thoát"
+              className="min-h-[36px] px-3 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>Thoát</span>
             </button>
           </div>
         </header>
+      ) : (
+        !isOverviewTab && (
+          <header className="md:hidden sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] px-3 sm:px-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-white border border-[#B2E5E8] shadow-xs flex items-center justify-center shrink-0">
+                <ZinHomeBrandMark className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <span className="block text-sm font-bold tracking-tight text-[#0F292E] whitespace-nowrap truncate">
+                  Zin Home
+                </span>
+                <span className="block text-[10px] text-slate-500 truncate">
+                  {activeAccount.fullName}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {renderCloudBadge(true)}
+
+              <button
+                type="button"
+                onClick={() => setShowLogoutConfirm(true)}
+                aria-label="Đăng xuất"
+                title="Đăng xuất"
+                className="min-h-[36px] px-2.5 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 inline-flex items-center gap-1 text-[11px] font-semibold shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Thoát</span>
+              </button>
+            </div>
+          </header>
+        )
       )}
 
       {/* Main Content Viewport */}
-      <main className="flex-1 min-w-0 pb-24 md:pb-10">
+      <main className={`flex-1 min-w-0 ${isSeoOnlyUser ? 'pb-8' : 'pb-24'} md:pb-10`}>
         <div
           className={
             isOverviewTab
@@ -396,7 +439,7 @@ export function Layout({
           )}
 
           {/* Initial Empty Cloud Migration Banner */}
-          {isCloudEmpty && cloudStatus !== 'error' && (
+          {isCloudEmpty && cloudStatus !== 'error' && !isSeoOnlyUser && (
             <div className={isOverviewTab ? 'px-4 pt-4 md:px-0 md:pt-0' : ''}>
               <div className="rounded-2xl border border-[#B2E5E8] bg-[#E6F7F8]/85 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
@@ -430,10 +473,11 @@ export function Layout({
       </main>
 
       {/* Mobile Fixed 5-Slot Bottom Navigation with Protruding Center Tổng quan */}
-      <nav
-        aria-label="Thanh điều hướng di động"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#D9EFF1] shadow-[0_-4px_20px_rgba(15,41,46,0.06)] pb-safe"
-      >
+      {!isSeoOnlyUser && (
+        <nav
+          aria-label="Thanh điều hướng di động"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#D9EFF1] shadow-[0_-4px_20px_rgba(15,41,46,0.06)] pb-safe"
+        >
         <div className="grid grid-cols-5 items-end h-16 px-1">
           {/* Slot 1: Phòng (Sơ đồ phòng) */}
           <button
@@ -570,9 +614,10 @@ export function Layout({
           </button>
         </div>
       </nav>
+      )}
 
       {/* Mobile Expanded Menu Drawer / Bottom Sheet */}
-      {showMobileDrawer && (
+      {!isSeoOnlyUser && showMobileDrawer && (
         <div
           className="md:hidden fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-[2px] flex items-end"
           onClick={() => setShowMobileDrawer(false)}
@@ -749,6 +794,33 @@ export function Layout({
                       </p>
                       <p className="text-xs text-slate-500 truncate">
                         Kho hợp đồng, CCCD, ảnh/video & tải xuống hàng loạt
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
+
+              {canViewTab('seo_portal') && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigateFromDrawer('seo_portal')}
+                  className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                    activeTab === 'seo_portal'
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                      : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-[#0F292E]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-amber-50 text-[#F59E0B] flex items-center justify-center shrink-0">
+                      <Megaphone className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#0F292E] truncate">
+                        Thông tin SEO
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        Nguồn hàng phòng trống, ảnh HD, hoa hồng & copy tin đăng SEO
                       </p>
                     </div>
                   </div>

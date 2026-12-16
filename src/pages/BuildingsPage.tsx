@@ -8,6 +8,7 @@ import {
   Flame,
   Layers,
   MapPin,
+  Megaphone,
   X,
   Zap,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ import { getLocalDocImage } from '../lib/documentStorage';
 import { BuildingDetailModal } from '../components/BuildingDetailModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { DistrictPicker } from '../components/DistrictPicker';
+import { QuickSeoImportModal } from '../components/QuickSeoImportModal';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -96,6 +98,7 @@ export function BuildingsPage({
     () => loadPersistedNavState().bldDistrict || 'all'
   );
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showQuickSeoImport, setShowQuickSeoImport] = useState(false);
 
   useEffect(() => {
     updatePersistedNavState({ bldDistrict: selectedDistrict });
@@ -227,19 +230,31 @@ export function BuildingsPage({
           </p>
         </div>
 
-        {canCreateBuilding && (
-          <button
-            type="button"
-            onClick={() => {
-              resetCreateForm();
-              setShowCreateModal(true);
-            }}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
-          >
-            <Building2 className="w-4 h-4 shrink-0" />
-            <span>Thêm tòa nhà</span>
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {buildings.length > 0 && activePermissions.rooms.create && (
+            <button
+              type="button"
+              onClick={() => setShowQuickSeoImport(true)}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#FEF3C7]/90 hover:bg-[#FEF3C7] border border-[#F59E0B]/50 text-[#92400E] text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Megaphone className="w-4 h-4 text-[#F59E0B] shrink-0" />
+              <span>+ Nhập nhanh nguồn hàng</span>
+            </button>
+          )}
+          {canCreateBuilding && (
+            <button
+              type="button"
+              onClick={() => {
+                resetCreateForm();
+                setShowCreateModal(true);
+              }}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Building2 className="w-4 h-4 shrink-0" />
+              <span>Thêm tòa nhà</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Quick District Filter Bar */}
@@ -728,6 +743,13 @@ export function BuildingsPage({
             </form>
           </div>
         </div>
+      )}
+
+      {showQuickSeoImport && buildings.length > 0 && (
+        <QuickSeoImportModal
+          initialBuildingId={activeBuildingId || buildings[0].id}
+          onClose={() => setShowQuickSeoImport(false)}
+        />
       )}
     </div>
   );

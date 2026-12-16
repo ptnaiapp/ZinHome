@@ -46,7 +46,9 @@ import {
   createSafeId,
   getDaysUntil,
   getDefaultPermissionsForRole,
+  getRoomSeoAvailability,
   inferHcmcDistrict,
+  isSeoRestrictedAccount,
   normalizeAccountPermissions,
   normalizeBillingDay,
   normalizeBuildingFloors,
@@ -67,7 +69,7 @@ import {
   testFirestoreConnection,
 } from '../lib/firebase';
 import { deleteLocalFileData } from '../lib/documentStorage';
-import { clearPersistedNavState } from '../lib/navStatePersistence';
+import { clearPersistedNavState, updatePersistedNavState } from '../lib/navStatePersistence';
 import {
   BUILDING_EXTERIOR_SAMPLE,
   DEFAULT_HOUSE_RULES,
@@ -84,6 +86,14 @@ const DEFAULT_OWNER_ID = 'zinhome_shared';
 interface StoredAuthSession {
   accountId: string;
   username: string;
+  fullName?: string;
+  role?: AccountRole;
+  roleLabel?: string;
+  buildingScope?: StaffAccount['buildingScope'];
+  allowedBuildingIds?: string[];
+  permissions?: AccountPermissions;
+  seoTeamId?: string;
+  createdBy?: string;
   activeSessionId: string;
   signedInAt: string;
 }
@@ -143,7 +153,20 @@ function readStoredAuthSession(): StoredAuthSession | null {
     if (!parsed || !parsed.accountId || !parsed.activeSessionId) return null;
     return {
       accountId: parsed.accountId,
-      username: parsed.username || SUPER_ADMIN_USERNAME,
+      username: parsed.username || '',
+      fullName: typeof parsed.fullName === 'string' ? parsed.fullName : undefined,
+      role: parsed.role,
+      roleLabel: typeof parsed.roleLabel === 'string' ? parsed.roleLabel : undefined,
+      buildingScope: parsed.buildingScope,
+      allowedBuildingIds: Array.isArray(parsed.allowedBuildingIds)
+        ? parsed.allowedBuildingIds
+        : undefined,
+      permissions:
+        parsed.permissions && typeof parsed.permissions === 'object'
+          ? (parsed.permissions as AccountPermissions)
+          : undefined,
+      seoTeamId: typeof parsed.seoTeamId === 'string' ? parsed.seoTeamId : undefined,
+      createdBy: typeof parsed.createdBy === 'string' ? parsed.createdBy : undefined,
       activeSessionId: parsed.activeSessionId,
       signedInAt: parsed.signedInAt || new Date().toISOString(),
     };
@@ -195,6 +218,7 @@ interface StoreContextValue extends WorkspaceData {
   allBuildings: Building[];
   activeAccount: StaffAccount;
   activePermissions: AccountPermissions;
+  accountResolved: boolean;
   authLoading: boolean;
   isAuthenticated: boolean;
   forcedLogoutNotice: string | null;
@@ -221,7 +245,36 @@ interface StoreContextValue extends WorkspaceData {
   toggleAccountStatus: (accountId: string, status: AccountStatus) => Promise<void>;
   deleteAccount: (accountId: string) => Promise<void>;
 
+  seoTeamMembers: StaffAccount[];
+  saveSeoTeamMember: (
+    member: {
+      id?: string;
+      fullName: string;
+      username: string;
+      email?: string;
+      phone?: string;
+      password?: string;
+      status: AccountStatus;
+      buildingScope: StaffAccount['buildingScope'];
+      allowedBuildingIds: string[];
+      note?: string;
+    },
+    isNew: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
+  toggleSeoTeamMemberStatus: (
+    memberId: string,
+    status: AccountStatus
+  ) => Promise<{ ok: boolean; error?: string }>;
+  deleteSeoTeamMember: (memberId: string) => Promise<{ ok: boolean; error?: string }>;
+  updateMyAccountProfile: (input: {
+    fullName: string;
+    phone: string;
+    currentPassword?: string;
+    newPassword?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+
   saveBuilding: (building: Building, isNew: boolean) => Promise<void>;
+  updateBuildingSeoCommission: (buildingId: string, seoCommission: string) => Promise<void>;
   saveBuildingFloors: (
     buildingId: string,
     floors: BuildingFloorConfig[],
@@ -231,6 +284,15 @@ interface StoreContextValue extends WorkspaceData {
 
   saveRoom: (room: Room, isNew: boolean) => Promise<void>;
   updateRoomStatus: (roomId: string, status: Room['status']) => Promise<void>;
+  quickToggleRoomSeo: (
+    roomId: string,
+    seoEnabled: boolean,
+    seoCommission?: string
+  ) => Promise<void>;
+  updateRoomRenewalStatus: (
+    roomId: string,
+    patch: { renewalConfirmed?: boolean; newTenantDeposited?: boolean }
+  ) => Promise<void>;
   updateRoomPaymentStatus: (roomId: string, paymentStatus: RoomPaymentStatus) => Promise<void>;
   updateRoomResidenceExpiry: (roomId: string, residenceExpiry: string) => Promise<void>;
   updateRoomBilling: (
@@ -417,6 +479,10 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
     leaseFiles: Array.isArray(b.leaseFiles) ? b.leaseFiles : fallback?.leaseFiles || [],
     pcccItems: Array.isArray(b.pcccItems) ? b.pcccItems : fallback?.pcccItems || [],
     houseRules: b.houseRules ?? fallback?.houseRules ?? DEFAULT_HOUSE_RULES,
+    seoCommission:
+      typeof b.seoCommission === 'string'
+        ? b.seoCommission
+        : fallback?.seoCommission ?? '',
   };
 }
 
@@ -526,6 +592,33 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
           : undefined,
     members,
     isPaidThisMonth: paymentStatus === 'paid',
+    seoEnabled:
+      status !== 'vacant'
+        ? false
+        : typeof r.seoEnabled === 'boolean'
+          ? r.seoEnabled
+          : typeof fallback?.seoEnabled === 'boolean'
+            ? fallback.seoEnabled
+            : true,
+    seoCommission:
+      typeof r.seoCommission === 'string'
+        ? r.seoCommission
+        : fallback?.seoCommission ?? '',
+    seoImages: Array.isArray(r.seoImages)
+      ? r.seoImages.filter((u): u is string => typeof u === 'string' && Boolean(u.trim()))
+      : fallback?.seoImages || (r.imageUrl ? [r.imageUrl] : []),
+    seoUpdatedAt:
+      typeof r.seoUpdatedAt === 'string'
+        ? r.seoUpdatedAt
+        : fallback?.seoUpdatedAt ?? '',
+    renewalConfirmed:
+      status === 'vacant'
+        ? false
+        : Boolean(r.renewalConfirmed ?? fallback?.renewalConfirmed ?? false),
+    newTenantDeposited:
+      status === 'vacant'
+        ? false
+        : Boolean(r.newTenantDeposited ?? fallback?.newTenantDeposited ?? false),
   };
 }
 
@@ -534,15 +627,30 @@ function normalizeAccountRecord(
   fallback?: StaffAccount
 ): StaffAccount {
   const rawRole = String(a.role || '').trim().toLowerCase();
+  const foldedRole = rawRole
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
   const role: AccountRole =
-    rawRole === 'admin' || rawRole === 'super admin' || rawRole === 'super_admin'
+    foldedRole === 'admin' || foldedRole === 'super admin' || foldedRole === 'super_admin'
       ? 'admin'
-      : rawRole === 'manager' ||
-          rawRole === 'accountant' ||
-          rawRole === 'staff' ||
-          rawRole === 'viewer'
-        ? (rawRole as AccountRole)
-        : fallback?.role || 'viewer';
+      : foldedRole === 'manager' ||
+          foldedRole === 'accountant' ||
+          foldedRole === 'staff' ||
+          foldedRole === 'seo_leader' ||
+          foldedRole === 'seo' ||
+          foldedRole === 'viewer'
+        ? (foldedRole as AccountRole)
+        : foldedRole.includes('truong nhom seo') || foldedRole.includes('seo_leader') || foldedRole.includes('seo leader')
+          ? 'seo_leader'
+          : foldedRole.includes('seo')
+            ? 'seo'
+            : foldedRole.includes('chi xem') ||
+                foldedRole.includes('ctv') ||
+                foldedRole.includes('collab') ||
+                foldedRole.includes('cong tac')
+              ? 'viewer'
+              : fallback?.role || 'viewer';
 
   const isLocked = a.active === false || a.status === 'locked';
   const status: AccountStatus = isLocked
@@ -579,6 +687,15 @@ function normalizeAccountRecord(
       ? SUPER_ADMIN_FULLNAME
       : a.fullName || fallback?.fullName || 'Người dùng Zin Home';
 
+  const resolvedSeoTeamId =
+    typeof a.seoTeamId === 'string' && a.seoTeamId.trim()
+      ? a.seoTeamId.trim()
+      : fallback?.seoTeamId || (role === 'seo_leader' ? `team_${a.id || fallback?.id || 'default'}` : undefined);
+  const resolvedCreatedBy =
+    typeof a.createdBy === 'string' && a.createdBy.trim()
+      ? a.createdBy.trim()
+      : fallback?.createdBy;
+
   return {
     id: a.id || fallback?.id || '',
     ownerId: a.ownerId || fallback?.ownerId || DEFAULT_OWNER_ID,
@@ -597,6 +714,8 @@ function normalizeAccountRecord(
     permissions: normalizeAccountPermissions(role, a.permissions || fallback?.permissions),
     note: a.note ?? fallback?.note ?? '',
     createdAt: coerceDateString(a.createdAt, fallback?.createdAt || '2026-12-12'),
+    seoTeamId: resolvedSeoTeamId,
+    createdBy: resolvedCreatedBy,
     activeSessionId: typeof a.activeSessionId === 'string' ? a.activeSessionId : fallback?.activeSessionId,
     lastLoginAt: typeof a.lastLoginAt === 'string' ? a.lastLoginAt : fallback?.lastLoginAt,
     lastDeviceInfo: typeof a.lastDeviceInfo === 'string' ? a.lastDeviceInfo : fallback?.lastDeviceInfo,
@@ -720,10 +839,12 @@ function loadLocalWorkspace(): WorkspaceData {
 }
 
 function loadStoredActiveAccountId(): string {
+  const session = readStoredAuthSession();
+  if (session?.accountId) return session.accountId;
   try {
-    return localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY) || 'acc_admin';
+    return localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY) || '';
   } catch {
-    return 'acc_admin';
+    return '';
   }
 }
 
@@ -1193,15 +1314,54 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     showToast('Đã khôi phục dữ liệu mẫu ban đầu');
   }, [showToast]);
 
+  const matchedActiveAccount = useMemo(
+    () => data.accounts.find((a) => a.id === activeAccountId) || null,
+    [data.accounts, activeAccountId]
+  );
+
+  const accountResolved = !isAuthenticated || Boolean(matchedActiveAccount);
+
   const activeAccount = useMemo<StaffAccount>(() => {
-    const found = data.accounts.find((a) => a.id === activeAccountId);
-    if (found) return found;
+    if (matchedActiveAccount) return matchedActiveAccount;
+    if (isAuthenticated && activeAccountId) {
+      const storedSession = readStoredAuthSession();
+      const provisionalRole: AccountRole =
+        storedSession?.role && storedSession.role !== 'admin'
+          ? storedSession.role
+          : activeAccountId === 'acc_admin'
+            ? 'admin'
+            : 'viewer';
+      const provisionalPermissions = normalizeAccountPermissions(
+        provisionalRole,
+        storedSession?.permissions || getDefaultPermissionsForRole(provisionalRole)
+      );
+      return {
+        id: activeAccountId,
+        ownerId: DEFAULT_OWNER_ID,
+        fullName: storedSession?.fullName || storedSession?.username || 'Tài khoản Zin Home',
+        username: storedSession?.username || 'user',
+        email: '',
+        phone: '',
+        accessCode: '',
+        role: provisionalRole,
+        roleLabel: storedSession?.roleLabel || ACCOUNT_ROLE_META[provisionalRole].shortLabel,
+        status: 'active',
+        active: true,
+        buildingScope: storedSession?.buildingScope || 'specific',
+        allowedBuildingIds: storedSession?.allowedBuildingIds || [],
+        permissions: provisionalPermissions,
+        note: '',
+        createdAt: '',
+        seoTeamId: storedSession?.seoTeamId,
+        createdBy: storedSession?.createdBy,
+      };
+    }
     const activeAdmin =
       data.accounts.find((a) => a.role === 'admin' && a.status === 'active') ||
       data.accounts[0];
     if (activeAdmin) return activeAdmin;
     return getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0];
-  }, [data.accounts, activeAccountId]);
+  }, [matchedActiveAccount, isAuthenticated, activeAccountId, data.accounts]);
 
   const activePermissions = useMemo<AccountPermissions>(
     () => normalizeAccountPermissions(activeAccount.role, activeAccount.permissions),
@@ -1209,9 +1369,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const scopedWorkspace = useMemo(() => {
-    const isUnrestricted =
-      activeAccount.role === 'admin' || activeAccount.buildingScope === 'all';
-    if (isUnrestricted) {
+    if (activeAccount.role === 'admin') {
       return {
         buildings: data.buildings,
         rooms: data.rooms,
@@ -1223,18 +1381,65 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         documents: data.documents,
       };
     }
-    const allowedSet = new Set(activeAccount.allowedBuildingIds);
+
+    let allowedSet: Set<string> | null =
+      activeAccount.buildingScope === 'all'
+        ? null
+        : new Set(activeAccount.allowedBuildingIds);
+
+    // If member belongs to an SEO team led by a seo_leader, clamp member access within leader's building scope
+    if (
+      (activeAccount.role === 'seo' || activeAccount.role === 'viewer') &&
+      activeAccount.seoTeamId
+    ) {
+      const teamLeader = data.accounts.find(
+        (a) => a.role === 'seo_leader' && a.seoTeamId === activeAccount.seoTeamId
+      );
+      if (teamLeader && teamLeader.buildingScope === 'specific') {
+        const leaderSet = new Set(teamLeader.allowedBuildingIds);
+        allowedSet =
+          allowedSet === null
+            ? leaderSet
+            : new Set(Array.from(allowedSet).filter((id) => leaderSet.has(id)));
+      }
+    }
+
+    if (allowedSet === null) {
+      return {
+        buildings: data.buildings,
+        rooms: data.rooms,
+        expenses: data.expenses,
+        invoices: data.invoices,
+        residences: data.residences,
+        assets: data.assets,
+        roomHistories: data.roomHistories,
+        documents: data.documents,
+      };
+    }
+
     return {
-      buildings: data.buildings.filter((b) => allowedSet.has(b.id)),
-      rooms: data.rooms.filter((r) => allowedSet.has(r.buildingId)),
-      expenses: data.expenses.filter((e) => allowedSet.has(e.buildingId)),
-      invoices: data.invoices.filter((inv) => allowedSet.has(inv.buildingId)),
-      residences: data.residences.filter((res) => allowedSet.has(res.buildingId)),
-      assets: data.assets.filter((a) => allowedSet.has(a.buildingId)),
-      roomHistories: data.roomHistories.filter((h) => allowedSet.has(h.buildingId)),
-      documents: data.documents.filter((d) => !d.buildingId || allowedSet.has(d.buildingId)),
+      buildings: data.buildings.filter((b) => allowedSet!.has(b.id)),
+      rooms: data.rooms.filter((r) => allowedSet!.has(r.buildingId)),
+      expenses: data.expenses.filter((e) => allowedSet!.has(e.buildingId)),
+      invoices: data.invoices.filter((inv) => allowedSet!.has(inv.buildingId)),
+      residences: data.residences.filter((res) => allowedSet!.has(res.buildingId)),
+      assets: data.assets.filter((a) => allowedSet!.has(a.buildingId)),
+      roomHistories: data.roomHistories.filter((h) => allowedSet!.has(h.buildingId)),
+      documents: data.documents.filter((d) => !d.buildingId || allowedSet!.has(d.buildingId)),
     };
   }, [data, activeAccount]);
+
+  const seoTeamMembers = useMemo<StaffAccount[]>(() => {
+    if (activeAccount.role !== 'seo_leader' || !activeAccount.seoTeamId) {
+      return [];
+    }
+    return data.accounts.filter(
+      (a) =>
+        a.id !== activeAccount.id &&
+        (a.role === 'seo' || a.role === 'viewer') &&
+        a.seoTeamId === activeAccount.seoTeamId
+    );
+  }, [data.accounts, activeAccount.id, activeAccount.role, activeAccount.seoTeamId]);
 
   const ensureAdminAccountSeeded = useCallback(async () => {
     const defaultAdmin = getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0];
@@ -1429,10 +1634,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // Allow login if network is momentarily degraded; live listener will reconcile once online
       }
 
+      const resolvedMatchPerms = normalizeAccountPermissions(
+        updatedMatch.role,
+        updatedMatch.permissions
+      );
+      if (isSeoRestrictedAccount(updatedMatch, resolvedMatchPerms)) {
+        updatePersistedNavState({ tab: 'seo_portal' });
+      }
+
       writeStoredAuthSession(
         {
           accountId: updatedMatch.id,
           username: updatedMatch.username,
+          fullName: updatedMatch.fullName,
+          role: updatedMatch.role,
+          roleLabel: updatedMatch.roleLabel,
+          buildingScope: updatedMatch.buildingScope,
+          allowedBuildingIds: updatedMatch.allowedBuildingIds,
+          permissions: resolvedMatchPerms,
+          seoTeamId: updatedMatch.seoTeamId,
+          createdBy: updatedMatch.createdBy,
           activeSessionId: newSessionId,
           signedInAt: loginTimestamp,
         },
@@ -1469,6 +1690,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           : [];
       const cleanPass = clampStr((account.password || account.accessCode || '').trim(), 64);
       const isAccountActive = account.status !== 'locked' && account.active !== false;
+      const resolvedSeoTeamId =
+        role === 'seo_leader'
+          ? clampStr((account.seoTeamId || '').trim(), 128) || createSafeId('team')
+          : (role === 'seo' || role === 'viewer') && account.seoTeamId?.trim()
+            ? clampStr(account.seoTeamId.trim(), 128)
+            : undefined;
+      const resolvedCreatedBy =
+        clampStr((account.createdBy || activeAccountId || '').trim(), 128) || undefined;
 
       const clean: StaffAccount = stripUndefined({
         id: account.id,
@@ -1488,6 +1717,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         permissions: cleanPermissions,
         note: clampStr(account.note.trim(), LIMITS.NOTE_MAX),
         createdAt: coerceDateString(account.createdAt, new Date().toISOString().slice(0, 10)),
+        seoTeamId: resolvedSeoTeamId,
+        createdBy: resolvedCreatedBy,
+        activeSessionId: account.activeSessionId,
+        lastLoginAt: account.lastLoginAt,
+        lastDeviceInfo: account.lastDeviceInfo,
       });
 
       setData((prev) => ({
@@ -1517,7 +1751,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [beginWrite, endWrite, showToast]
+    [activeAccountId, beginWrite, endWrite, showToast]
   );
 
   const toggleAccountStatus = useCallback(
@@ -1581,6 +1815,344 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [beginWrite, endWrite, showToast]
+  );
+
+  const saveSeoTeamMember = useCallback(
+    async (
+      member: {
+        id?: string;
+        fullName: string;
+        username: string;
+        email?: string;
+        phone?: string;
+        password?: string;
+        status: AccountStatus;
+        buildingScope: StaffAccount['buildingScope'];
+        allowedBuildingIds: string[];
+        note?: string;
+      },
+      isNew: boolean
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (activeAccount.role !== 'seo_leader' || !activeAccount.seoTeamId) {
+        return { ok: false, error: 'Chỉ Trưởng nhóm SEO mới có quyền quản lý thành viên nhóm.' };
+      }
+
+      const fullName = clampStr(member.fullName.trim(), LIMITS.NAME_MAX);
+      const username = clampStr(member.username.trim().toLowerCase().replace(/\s+/g, ''), 80);
+      const email = clampStr((member.email || '').trim(), 160);
+      const phone = clampStr((member.phone || '').trim(), LIMITS.PHONE_MAX);
+      const note = clampStr((member.note || '').trim(), LIMITS.NOTE_MAX);
+
+      if (!fullName) {
+        return { ok: false, error: 'Vui lòng nhập họ tên thành viên.' };
+      }
+      if (!username) {
+        return { ok: false, error: 'Vui lòng nhập tên đăng nhập cho thành viên.' };
+      }
+
+      const targetId = isNew ? createSafeId('acc') : (member.id || '').trim();
+      const existingTarget = !isNew
+        ? dataRef.current.accounts.find((a) => a.id === targetId)
+        : undefined;
+
+      if (!isNew) {
+        if (
+          !existingTarget ||
+          existingTarget.id === activeAccount.id ||
+          existingTarget.seoTeamId !== activeAccount.seoTeamId ||
+          (existingTarget.role !== 'seo' && existingTarget.role !== 'viewer')
+        ) {
+          return {
+            ok: false,
+            error: 'Không tìm thấy thành viên hợp lệ trong nhóm SEO của bạn.',
+          };
+        }
+      }
+
+      const duplicate = dataRef.current.accounts.find(
+        (a) =>
+          a.id !== targetId &&
+          (a.username.toLowerCase() === username ||
+            (email && a.email.toLowerCase() === email.toLowerCase()))
+      );
+      if (duplicate) {
+        return { ok: false, error: 'Tên đăng nhập hoặc email đã tồn tại trong hệ thống.' };
+      }
+
+      const rawPassword = (member.password ?? '').trim();
+      const resolvedPass = isNew
+        ? clampStr(rawPassword, 64)
+        : rawPassword
+          ? clampStr(rawPassword, 64)
+          : existingTarget?.password || existingTarget?.accessCode || '';
+
+      if (!resolvedPass) {
+        return { ok: false, error: 'Vui lòng nhập mật khẩu cho tài khoản mới.' };
+      }
+
+      let finalScope: StaffAccount['buildingScope'] = 'specific';
+      let finalBuildingIds: string[] = [];
+
+      if (activeAccount.buildingScope === 'all') {
+        finalScope = member.buildingScope === 'specific' ? 'specific' : 'all';
+        finalBuildingIds =
+          finalScope === 'specific'
+            ? Array.from(new Set(member.allowedBuildingIds)).slice(0, 50)
+            : [];
+        if (finalScope === 'specific' && finalBuildingIds.length === 0) {
+          return {
+            ok: false,
+            error: 'Vui lòng chọn ít nhất 1 tòa nhà hoặc chọn Tất cả tòa nhà.',
+          };
+        }
+      } else {
+        const leaderAllowedSet = new Set(activeAccount.allowedBuildingIds);
+        finalScope = 'specific';
+        finalBuildingIds =
+          member.buildingScope === 'all'
+            ? [...activeAccount.allowedBuildingIds]
+            : Array.from(new Set(member.allowedBuildingIds)).filter((id) =>
+                leaderAllowedSet.has(id)
+              );
+        if (finalBuildingIds.length === 0 && activeAccount.allowedBuildingIds.length > 0) {
+          return {
+            ok: false,
+            error: 'Vui lòng chọn ít nhất 1 tòa nhà nằm trong phạm vi nhóm của bạn.',
+          };
+        }
+      }
+
+      const isMemberActive = member.status !== 'locked';
+      const clean: StaffAccount = stripUndefined({
+        id: targetId,
+        ownerId: activeAccount.ownerId || DEFAULT_OWNER_ID,
+        fullName,
+        username,
+        email,
+        phone,
+        password: resolvedPass,
+        accessCode: resolvedPass,
+        role: 'seo',
+        roleLabel: ACCOUNT_ROLE_META.seo.shortLabel,
+        status: isMemberActive ? 'active' : 'locked',
+        active: isMemberActive,
+        buildingScope: finalScope,
+        allowedBuildingIds: finalBuildingIds,
+        permissions: getDefaultPermissionsForRole('seo'),
+        note,
+        createdAt: coerceDateString(
+          existingTarget?.createdAt,
+          new Date().toISOString().slice(0, 10)
+        ),
+        seoTeamId: activeAccount.seoTeamId,
+        createdBy: existingTarget?.createdBy || activeAccount.id,
+        activeSessionId: existingTarget?.activeSessionId,
+        lastLoginAt: existingTarget?.lastLoginAt,
+        lastDeviceInfo: existingTarget?.lastDeviceInfo,
+      });
+
+      setData((prev) => ({
+        ...prev,
+        accounts: isNew
+          ? [clean, ...prev.accounts]
+          : prev.accounts.map((a) => (a.id === clean.id ? clean : a)),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.users, clean.id),
+          {
+            ...clean,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast(
+          isNew
+            ? `Đã thêm thành viên SEO: ${clean.fullName}`
+            : `Đã cập nhật thành viên SEO: ${clean.fullName}`
+        );
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const toggleSeoTeamMemberStatus = useCallback(
+    async (
+      memberId: string,
+      status: AccountStatus
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (activeAccount.role !== 'seo_leader' || !activeAccount.seoTeamId) {
+        return { ok: false, error: 'Bạn không có quyền thao tác trên thành viên nhóm.' };
+      }
+      const target = dataRef.current.accounts.find((a) => a.id === memberId);
+      if (
+        !target ||
+        target.id === activeAccount.id ||
+        target.seoTeamId !== activeAccount.seoTeamId ||
+        (target.role !== 'seo' && target.role !== 'viewer')
+      ) {
+        return { ok: false, error: 'Không tìm thấy thành viên hợp lệ trong nhóm của bạn.' };
+      }
+
+      const nextActive = status === 'active';
+      setData((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.id === memberId ? { ...a, status, active: nextActive } : a
+        ),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.users, memberId),
+          stripUndefined({
+            ...target,
+            status,
+            active: nextActive,
+            _updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+        endWrite();
+        showToast(
+          status === 'locked'
+            ? `Đã tạm khóa thành viên ${target.fullName}`
+            : `Đã mở khóa thành viên ${target.fullName}`
+        );
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const deleteSeoTeamMember = useCallback(
+    async (memberId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (activeAccount.role !== 'seo_leader' || !activeAccount.seoTeamId) {
+        return { ok: false, error: 'Bạn không có quyền xóa thành viên nhóm.' };
+      }
+      const target = dataRef.current.accounts.find((a) => a.id === memberId);
+      if (
+        !target ||
+        target.id === activeAccount.id ||
+        target.seoTeamId !== activeAccount.seoTeamId ||
+        (target.role !== 'seo' && target.role !== 'viewer')
+      ) {
+        return { ok: false, error: 'Không tìm thấy thành viên hợp lệ trong nhóm của bạn.' };
+      }
+
+      setData((prev) => ({
+        ...prev,
+        accounts: prev.accounts.filter((a) => a.id !== memberId),
+      }));
+
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.users, memberId));
+        endWrite();
+        showToast(`Đã xóa thành viên ${target.fullName}`);
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const updateMyAccountProfile = useCallback(
+    async (input: {
+      fullName: string;
+      phone: string;
+      currentPassword?: string;
+      newPassword?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const target = matchedActiveAccount || activeAccount;
+      if (!target || !target.id) {
+        return { ok: false, error: 'Không xác định được tài khoản đang đăng nhập.' };
+      }
+
+      const cleanFullName = clampStr(input.fullName.trim(), LIMITS.NAME_MAX);
+      const cleanPhone = clampStr(input.phone.trim(), LIMITS.PHONE_MAX);
+      if (!cleanFullName) {
+        return { ok: false, error: 'Vui lòng nhập họ tên hiển thị.' };
+      }
+
+      const existingPass = target.password ?? target.accessCode ?? '';
+      const requestedNewPass = (input.newPassword || '').trim();
+      let finalPass = existingPass;
+
+      if (requestedNewPass) {
+        if ((input.currentPassword || '') !== existingPass) {
+          return { ok: false, error: 'Mật khẩu hiện tại không chính xác.' };
+        }
+        if (requestedNewPass.length < 4) {
+          return { ok: false, error: 'Mật khẩu mới cần tối thiểu 4 ký tự.' };
+        }
+        finalPass = clampStr(requestedNewPass, 64);
+      }
+
+      const updated: StaffAccount = stripUndefined({
+        ...target,
+        fullName: cleanFullName,
+        phone: cleanPhone,
+        password: finalPass,
+        accessCode: finalPass,
+      });
+
+      setData((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) => (a.id === updated.id ? updated : a)),
+      }));
+
+      const currentStored = readStoredAuthSession();
+      if (currentStored && currentStored.accountId === updated.id) {
+        const isPersistent = Boolean(localStorage.getItem(AUTH_SESSION_STORAGE_KEY));
+        writeStoredAuthSession(
+          {
+            ...currentStored,
+            fullName: updated.fullName,
+          },
+          isPersistent
+        );
+      }
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.users, updated.id),
+          stripUndefined({
+            fullName: cleanFullName,
+            phone: cleanPhone,
+            password: finalPass,
+            accessCode: finalPass,
+            _updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+        endWrite();
+        showToast(
+          requestedNewPass
+            ? 'Đã cập nhật thông tin cá nhân & mật khẩu mới'
+            : 'Đã cập nhật thông tin tài khoản cá nhân'
+        );
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [matchedActiveAccount, activeAccount, beginWrite, endWrite, showToast]
   );
 
   const saveBuilding = useCallback(
@@ -1664,6 +2236,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         leaseFiles: cleanLeaseFiles,
         pcccItems: cleanPccc,
         houseRules: clampStr((building.houseRules || '').trim(), LIMITS.HOUSE_RULES_MAX),
+        seoCommission: clampStr((building.seoCommission || '').trim(), LIMITS.COMMISSION_MAX),
       });
 
       if (!checkPayloadSize(clean)) {
@@ -1694,6 +2267,39 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [beginWrite, endWrite, checkPayloadSize, showToast]
+  );
+
+  const updateBuildingSeoCommission = useCallback(
+    async (buildingId: string, seoCommission: string) => {
+      const target = data.buildings.find((b) => b.id === buildingId);
+      if (!target) return;
+      const cleanCommission = clampStr(seoCommission.trim(), LIMITS.COMMISSION_MAX);
+
+      setData((prev) => ({
+        ...prev,
+        buildings: prev.buildings.map((b) =>
+          b.id === buildingId ? { ...b, seoCommission: cleanCommission } : b
+        ),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.buildings, buildingId),
+          stripUndefined({
+            ...target,
+            seoCommission: cleanCommission,
+            _updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+        endWrite();
+        showToast('Đã cập nhật hoa hồng & thưởng nóng mặc định tòa nhà');
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [data.buildings, beginWrite, endWrite, showToast]
   );
 
   const saveBuildingFloors = useCallback(
@@ -1916,6 +2522,97 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? previousRoom.sortOrder
             : undefined;
 
+      const rawSeoImages = Array.isArray(room.seoImages)
+        ? room.seoImages
+        : previousRoom?.seoImages || [];
+      const seenImg = new Set<string>();
+      const cleanSeoImages: string[] = [];
+      const pushRoomImg = (raw?: string) => {
+        const cleanU = clampStr((raw || '').trim(), LIMITS.URL_MAX);
+        if (!cleanU || seenImg.has(cleanU)) return;
+        seenImg.add(cleanU);
+        cleanSeoImages.push(cleanU);
+      };
+      pushRoomImg(room.imageUrl);
+      rawSeoImages.forEach((u) => pushRoomImg(u));
+      const finalSeoImages = cleanSeoImages.slice(0, 10);
+      const primaryImageUrl = clampStr(
+        (room.imageUrl || finalSeoImages[0] || '').trim(),
+        LIMITS.URL_MAX
+      );
+
+      const cleanSeoCommission = clampStr(
+        (room.seoCommission ?? previousRoom?.seoCommission ?? '').trim(),
+        LIMITS.COMMISSION_MAX
+      );
+      const becameVacant = Boolean(
+        room.status === 'vacant' && previousRoom && previousRoom.status !== 'vacant'
+      );
+      const nextSeoEnabled =
+        room.status !== 'vacant'
+          ? false
+          : becameVacant && room.seoEnabled === undefined
+            ? true
+            : room.seoEnabled !== undefined
+              ? Boolean(room.seoEnabled)
+              : previousRoom?.seoEnabled ?? true;
+
+      const cleanContractEnd = clampStr((room.contractEnd || '').trim(), LIMITS.DATE_MAX);
+      const nextTenantNameClean = clampStr(
+        (room.tenantName || repMember?.fullName || '').trim(),
+        LIMITS.NAME_MAX
+      );
+      const replacedTenantEarly = Boolean(
+        previousRoom?.tenantName?.trim() &&
+          nextTenantNameClean &&
+          nextTenantNameClean.toLowerCase() !== previousRoom.tenantName.trim().toLowerCase()
+      );
+      const nextContractDays = cleanContractEnd ? getDaysUntil(cleanContractEnd) : null;
+      const extendedBeyond30 = Boolean(
+        nextContractDays !== null &&
+          nextContractDays > 30 &&
+          cleanContractEnd !== (previousRoom?.contractEnd || '')
+      );
+      const nextRenewalConfirmed =
+        room.status === 'vacant' || replacedTenantEarly || extendedBeyond30
+          ? false
+          : room.renewalConfirmed !== undefined
+            ? Boolean(room.renewalConfirmed)
+            : Boolean(previousRoom?.renewalConfirmed ?? false);
+      const nextNewTenantDeposited =
+        room.status === 'vacant' || replacedTenantEarly
+          ? false
+          : room.newTenantDeposited !== undefined
+            ? Boolean(room.newTenantDeposited)
+            : Boolean(previousRoom?.newTenantDeposited ?? false);
+
+      const prevSeoAvailable = previousRoom
+        ? getRoomSeoAvailability(previousRoom).available
+        : false;
+      const nextSeoAvailable = getRoomSeoAvailability({
+        status: room.status,
+        seoEnabled: nextSeoEnabled,
+        contractEnd: cleanContractEnd,
+        renewalConfirmed: nextRenewalConfirmed,
+        newTenantDeposited: nextNewTenantDeposited,
+      }).available;
+
+      const seoContentChanged =
+        isNew ||
+        becameVacant ||
+        prevSeoAvailable !== nextSeoAvailable ||
+        previousRoom?.seoEnabled !== nextSeoEnabled ||
+        previousRoom?.rentPrice !== Math.max(0, Number(room.rentPrice) || 0) ||
+        (previousRoom?.seoCommission || '') !== cleanSeoCommission ||
+        (previousRoom?.description || '') !== clampStr((room.description || '').trim(), LIMITS.DESC_MAX) ||
+        (previousRoom?.imageUrl || '') !== primaryImageUrl ||
+        JSON.stringify(previousRoom?.seoImages || []) !== JSON.stringify(finalSeoImages);
+
+      const nextSeoUpdatedAt =
+        nextSeoAvailable && (!prevSeoAvailable || seoContentChanged)
+          ? new Date().toISOString()
+          : (room.seoUpdatedAt || previousRoom?.seoUpdatedAt || '');
+
       const cleanDraft: Room = {
         ...room,
         ownerId: room.ownerId || DEFAULT_OWNER_ID,
@@ -1931,14 +2628,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           0,
           Number(room.depositAmount ?? previousRoom?.depositAmount ?? 0) || 0
         ),
-        tenantName: clampStr((room.tenantName || repMember?.fullName || '').trim(), LIMITS.NAME_MAX),
+        tenantName: nextTenantNameClean,
         tenantPhone: clampStr((room.tenantPhone || repMember?.phone || '').trim(), LIMITS.PHONE_MAX),
         contractStart: clampStr((room.contractStart || '').trim(), LIMITS.DATE_MAX),
-        contractEnd: clampStr((room.contractEnd || '').trim(), LIMITS.DATE_MAX),
+        contractEnd: cleanContractEnd,
         residenceExpiry: clampStr((room.residenceExpiry || '').trim(), LIMITS.DATE_MAX),
         paymentStatus: cleanPaymentStatus,
         members: cleanMembers,
-        imageUrl: clampStr((room.imageUrl || '').trim(), LIMITS.URL_MAX),
+        imageUrl: primaryImageUrl,
         description: clampStr((room.description || '').trim(), LIMITS.DESC_MAX),
         elecOld: Math.max(0, Number(room.elecOld) || 0),
         elecNew: Math.max(0, Number(room.elecNew) || 0),
@@ -1952,6 +2649,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         parkingFee: Math.max(0, Number(room.parkingFee) || 0),
         isPaidThisMonth: isPaid,
         paidAmount: cleanPaidAmount,
+        seoEnabled: nextSeoEnabled,
+        seoCommission: cleanSeoCommission,
+        seoImages: finalSeoImages,
+        seoUpdatedAt: nextSeoUpdatedAt,
+        renewalConfirmed: nextRenewalConfirmed,
+        newTenantDeposited: nextNewTenantDeposited,
       };
       if (rawSortOrder === undefined) {
         delete cleanDraft.sortOrder;
@@ -2046,9 +2749,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const updateRoomStatus = useCallback(
     async (roomId: string, status: Room['status']) => {
       const targetRoom = data.rooms.find((r) => r.id === roomId);
+      const nextSeoEnabled = status === 'vacant';
+      const nextRenewalConfirmed = status === 'vacant' ? false : Boolean(targetRoom?.renewalConfirmed);
+      const nextNewTenantDeposited = status === 'vacant' ? false : Boolean(targetRoom?.newTenantDeposited);
+      const nextSeoUpdatedAt =
+        status === 'vacant' ? new Date().toISOString() : targetRoom?.seoUpdatedAt || '';
+
       setData((prev) => ({
         ...prev,
-        rooms: prev.rooms.map((r) => (r.id === roomId ? { ...r, status } : r)),
+        rooms: prev.rooms.map((r) =>
+          r.id === roomId
+            ? {
+                ...r,
+                status,
+                seoEnabled: nextSeoEnabled,
+                seoUpdatedAt: nextSeoUpdatedAt,
+                renewalConfirmed: nextRenewalConfirmed,
+                newTenantDeposited: nextNewTenantDeposited,
+              }
+            : r
+        ),
       }));
 
       beginWrite();
@@ -2056,17 +2776,164 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (targetRoom) {
           await setDoc(
             doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
-            stripUndefined({ ...targetRoom, status, _updatedAt: serverTimestamp() }),
+            stripUndefined({
+              ...targetRoom,
+              status,
+              seoEnabled: nextSeoEnabled,
+              seoUpdatedAt: nextSeoUpdatedAt,
+              renewalConfirmed: nextRenewalConfirmed,
+              newTenantDeposited: nextNewTenantDeposited,
+              _updatedAt: serverTimestamp(),
+            }),
             { merge: true }
           );
         } else {
           await updateDoc(doc(db, FIRESTORE_COLLECTIONS.rooms, roomId), {
             status,
+            seoEnabled: nextSeoEnabled,
+            seoUpdatedAt: nextSeoUpdatedAt,
+            renewalConfirmed: nextRenewalConfirmed,
+            newTenantDeposited: nextNewTenantDeposited,
             _updatedAt: serverTimestamp(),
           });
         }
         endWrite();
-        showToast('Đã cập nhật trạng thái phòng');
+        showToast(
+          status === 'vacant'
+            ? 'Đã chuyển Trống & tự động mở lên Thông tin SEO'
+            : 'Đã cập nhật trạng thái & áp dụng quy tắc SEO 2 mốc'
+        );
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [data.rooms, beginWrite, endWrite, showToast]
+  );
+
+  const quickToggleRoomSeo = useCallback(
+    async (roomId: string, seoEnabled: boolean, seoCommission?: string) => {
+      const targetRoom = data.rooms.find((r) => r.id === roomId);
+      if (!targetRoom) return;
+      const effectiveEnabled = targetRoom.status === 'vacant' ? seoEnabled : false;
+      const nowIso = new Date().toISOString();
+      const nextSeoUpdatedAt = effectiveEnabled
+        ? nowIso
+        : targetRoom.seoUpdatedAt || '';
+      const cleanCommission =
+        seoCommission !== undefined
+          ? clampStr(seoCommission.trim(), LIMITS.COMMISSION_MAX)
+          : targetRoom.seoCommission;
+
+      setData((prev) => ({
+        ...prev,
+        rooms: prev.rooms.map((r) =>
+          r.id === roomId
+            ? {
+                ...r,
+                seoEnabled: effectiveEnabled,
+                seoUpdatedAt: nextSeoUpdatedAt,
+                ...(cleanCommission !== undefined ? { seoCommission: cleanCommission } : {}),
+              }
+            : r
+        ),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
+          stripUndefined({
+            ...targetRoom,
+            seoEnabled: effectiveEnabled,
+            seoUpdatedAt: nextSeoUpdatedAt,
+            ...(cleanCommission !== undefined ? { seoCommission: cleanCommission } : {}),
+            _updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+        endWrite();
+        showToast(
+          effectiveEnabled
+            ? `Đã bật Mở cho SEO phòng ${targetRoom.code}`
+            : `Đã tắt đẩy SEO phòng ${targetRoom.code}`
+        );
+      } catch (err) {
+        endWrite(err);
+      }
+    },
+    [data.rooms, beginWrite, endWrite, showToast]
+  );
+
+  const updateRoomRenewalStatus = useCallback(
+    async (
+      roomId: string,
+      patch: { renewalConfirmed?: boolean; newTenantDeposited?: boolean }
+    ) => {
+      const targetRoom = data.rooms.find((r) => r.id === roomId);
+      if (!targetRoom) return;
+
+      const nextRenewalConfirmed =
+        patch.renewalConfirmed !== undefined
+          ? Boolean(patch.renewalConfirmed)
+          : Boolean(targetRoom.renewalConfirmed);
+      const nextNewTenantDeposited =
+        patch.newTenantDeposited !== undefined
+          ? Boolean(patch.newTenantDeposited)
+          : Boolean(targetRoom.newTenantDeposited);
+
+      const prevAvail = getRoomSeoAvailability(targetRoom).available;
+      const nextAvail = getRoomSeoAvailability({
+        ...targetRoom,
+        renewalConfirmed: nextRenewalConfirmed,
+        newTenantDeposited: nextNewTenantDeposited,
+      }).available;
+
+      const nextSeoUpdatedAt =
+        !prevAvail && nextAvail
+          ? new Date().toISOString()
+          : targetRoom.seoUpdatedAt || '';
+
+      const updatedRoom: Room = stripUndefined({
+        ...targetRoom,
+        renewalConfirmed: nextRenewalConfirmed,
+        newTenantDeposited: nextNewTenantDeposited,
+        seoUpdatedAt: nextSeoUpdatedAt,
+      });
+
+      setData((prev) => ({
+        ...prev,
+        rooms: prev.rooms.map((r) => (r.id === roomId ? updatedRoom : r)),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
+          {
+            ...updatedRoom,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+
+        if (patch.renewalConfirmed !== undefined) {
+          showToast(
+            nextRenewalConfirmed
+              ? `Đã xác nhận khách gia hạn phòng ${targetRoom.code} — không đẩy lên SEO`
+              : nextAvail
+                ? `Đã bỏ xác nhận gia hạn — phòng ${targetRoom.code} đã tự động đẩy sang SEO`
+                : `Đã bỏ xác nhận gia hạn phòng ${targetRoom.code}`
+          );
+        } else if (patch.newTenantDeposited !== undefined) {
+          showToast(
+            nextNewTenantDeposited
+              ? `Đã đánh dấu khách mới đặt cọc phòng ${targetRoom.code} — ẩn khỏi SEO`
+              : nextAvail
+                ? `Đã bỏ giữ chỗ — phòng ${targetRoom.code} đã tự động đẩy sang SEO`
+                : `Đã bỏ trạng thái cọc giữ chỗ phòng ${targetRoom.code}`
+          );
+        }
       } catch (err) {
         endWrite(err);
       }
@@ -2604,6 +3471,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         paidAmount: 0,
         elecOld: targetRoom.elecNew,
         waterOld: targetRoom.waterNew,
+        seoEnabled: true,
+        seoUpdatedAt: new Date().toISOString(),
+        renewalConfirmed: false,
+        newTenantDeposited: false,
       });
 
       setData((prev) => ({
@@ -3277,11 +4148,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         LIMITS.DATE_MAX
       );
 
+      const renewedDaysLeft = nextEnd ? getDaysUntil(nextEnd) : null;
       const updatedRoom: Room = stripUndefined({
         ...targetRoom,
         status: 'occupied',
         contractStart: nextStart,
         contractEnd: nextEnd,
+        renewalConfirmed: renewedDaysLeft !== null && renewedDaysLeft <= 30,
+        newTenantDeposited: false,
       });
 
       const resolvedTenant =
@@ -3603,6 +4477,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         allBuildings: data.buildings,
         activeAccount,
         activePermissions,
+        accountResolved,
         authLoading,
         isAuthenticated,
         forcedLogoutNotice,
@@ -3623,11 +4498,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         saveAccount,
         toggleAccountStatus,
         deleteAccount,
+        seoTeamMembers,
+        saveSeoTeamMember,
+        toggleSeoTeamMemberStatus,
+        deleteSeoTeamMember,
+        updateMyAccountProfile,
         saveBuilding,
+        updateBuildingSeoCommission,
         saveBuildingFloors,
         deleteBuilding,
         saveRoom,
         updateRoomStatus,
+        quickToggleRoomSeo,
+        updateRoomRenewalStatus,
         updateRoomPaymentStatus,
         updateRoomResidenceExpiry,
         updateRoomBilling,

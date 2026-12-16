@@ -11,11 +11,16 @@ import {
   Edit3,
   FileCheck2,
   History,
+  ImagePlus,
+  Link2,
   LogOut,
+  Megaphone,
   Phone,
   Plus,
   Receipt,
+  Star,
   Trash2,
+  Upload,
   UserCheck,
   Users,
   Wrench,
@@ -39,17 +44,23 @@ import {
   formatBuildingWaterDefaultLabel,
   formatVND,
   getContractExpiryInfo,
+  getDaysUntil,
   getDefaultFloorLabel,
   getEffectiveBuildingFloors,
+  getEffectiveRoomSeoCommission,
   getResidenceWarning,
   getRoomBillingDueInfo,
   getRoomPaymentStatus,
+  getRoomSeoAvailability,
+  getRoomSeoImages,
   normalizeBillingDay,
   normalizeRoomWaterBillingMode,
   resolveRoomWaterConfig,
 } from '../types';
 import { ROOM_PRESET_IMAGES } from '../data/sampleData';
 import { useStore } from '../context/StoreContext';
+import { compressImageFile } from '../lib/documentStorage';
+import { estimateFirestoreDocBytes, MAX_FIRESTORE_DOC_BYTES } from '../lib/firebase';
 
 export type RoomModalTab = 'edit' | 'members' | 'history';
 
@@ -141,6 +152,20 @@ export function RoomActionModal({
   );
   const [imageUrl, setImageUrl] = useState(room.imageUrl);
   const [description, setDescription] = useState(room.description);
+  const [seoEnabled, setSeoEnabled] = useState<boolean>(
+    room.status === 'vacant' ? room.seoEnabled !== false : false
+  );
+  const [seoCommission, setSeoCommission] = useState(room.seoCommission || '');
+  const [renewalConfirmed, setRenewalConfirmed] = useState<boolean>(
+    Boolean(room.renewalConfirmed)
+  );
+  const [newTenantDeposited, setNewTenantDeposited] = useState<boolean>(
+    Boolean(room.newTenantDeposited)
+  );
+  const [seoImages, setSeoImages] = useState<string[]>(() => getRoomSeoImages(room));
+  const [seoUrlInput, setSeoUrlInput] = useState('');
+  const [uploadingSeoImages, setUploadingSeoImages] = useState(false);
+  const seoPhotoInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Checkout states
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -339,6 +364,23 @@ export function RoomActionModal({
     });
   }, [room, status, contractEnd]);
 
+  const draftContractDaysLeft = useMemo(
+    () => getDaysUntil(contractEnd.trim()),
+    [contractEnd]
+  );
+
+  const draftSeoAvailability = useMemo(
+    () =>
+      getRoomSeoAvailability({
+        status,
+        seoEnabled,
+        contractEnd: contractEnd.trim(),
+        renewalConfirmed,
+        newTenantDeposited,
+      }),
+    [status, seoEnabled, contractEnd, renewalConfirmed, newTenantDeposited]
+  );
+
   const draftDueInfo = useMemo(() => {
     return getRoomBillingDueInfo({
       ...room,
@@ -493,6 +535,9 @@ export function RoomActionModal({
       ? calculateRoomMonthlyTotal(provisionalRoom, building).total
       : 0;
 
+    const mergedImages = seoImages.length > 0 ? seoImages : imageUrl.trim() ? [imageUrl.trim()] : [];
+    const primaryImg = (mergedImages[0] || imageUrl.trim()).trim();
+
     await saveRoom(
       {
         ...provisionalRoom,
@@ -505,7 +550,12 @@ export function RoomActionModal({
         isPaidThisMonth: isPaid,
         paidAmount: nextPaidAmount,
         members,
-        imageUrl: imageUrl.trim(),
+        imageUrl: primaryImg,
+        seoImages: mergedImages.slice(0, 10),
+        seoEnabled: status === 'vacant' ? seoEnabled : false,
+        seoCommission: seoCommission.trim(),
+        renewalConfirmed: status === 'vacant' ? false : renewalConfirmed,
+        newTenantDeposited: status === 'vacant' ? false : newTenantDeposited,
         description: description.trim(),
       },
       false
@@ -529,6 +579,10 @@ export function RoomActionModal({
   const handleExtendContractMonths = (months: number) => {
     const nextDate = addMonthsToDateStr(contractEnd, months);
     setContractEnd(nextDate);
+    const nextDays = getDaysUntil(nextDate);
+    if (nextDays !== null && nextDays > 30) {
+      setRenewalConfirmed(false);
+    }
   };
 
   const handleConfirmCheckout = async () => {
@@ -1042,7 +1096,11 @@ export function RoomActionModal({
                   <select
                     disabled={!canEditRoom}
                     value={status}
-                    onChange={(e) => setStatus(e.target.value as RoomStatus)}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value as RoomStatus;
+                      setStatus(nextStatus);
+                      setSeoEnabled(nextStatus === 'vacant');
+                    }}
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {(Object.keys(ROOM_STATUS_META) as RoomStatus[]).map((st) => (
@@ -1322,6 +1380,92 @@ export function RoomActionModal({
                   </div>
                 </div>
 
+                {/* 2-Milestone Renewal & Deposit Checkboxes (1-30 days remaining) */}
+                {(status === 'occupied' || status === 'expiring') &&
+                  draftContractDaysLeft !== null &&
+                  draftContractDaysLeft >= 1 &&
+                  draftContractDaysLeft <= 30 && (
+                    <div className="sm:col-span-2 rounded-2xl border border-[#F59E0B]/45 bg-[#FEF3C7]/45 p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-[#0F292E] inline-flex items-center gap-1.5">
+                          <CalendarClock className="w-4 h-4 text-[#D97706] shrink-0" />
+                          <span>
+                            Quy tắc 2 mốc đẩy SEO (HĐ còn {draftContractDaysLeft} ngày)
+                          </span>
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                            renewalConfirmed
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : newTenantDeposited
+                                ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                : draftContractDaysLeft <= 23
+                                  ? 'bg-[#F59E0B] text-white border-[#F59E0B]'
+                                  : 'bg-white text-amber-800 border-amber-300'
+                          }`}
+                        >
+                          {renewalConfirmed
+                            ? 'Đã XN gia hạn · Không đẩy SEO'
+                            : newTenantDeposited
+                              ? 'Khách mới đã đặt cọc · Không đẩy SEO'
+                              : draftContractDaysLeft <= 23
+                                ? 'Mốc ≤ 23 ngày · Tự động đẩy SEO'
+                                : 'Mốc 24–30 ngày · Chờ hỏi gia hạn'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label
+                          className={`flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-xs transition-colors ${
+                            renewalConfirmed
+                              ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950'
+                              : 'bg-white border-amber-200/80 text-slate-800'
+                          } ${canEditRoom ? 'cursor-pointer hover:border-[#0FA9B3]' : 'opacity-65'}`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!canEditRoom}
+                            checked={renewalConfirmed}
+                            onChange={(e) => setRenewalConfirmed(e.target.checked)}
+                            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3]"
+                          />
+                          <span className="leading-snug">
+                            <strong className="block font-bold">
+                              Khách xác nhận gia hạn (Không đẩy SEO)
+                            </strong>
+                            <span className="text-[11px] text-slate-600">
+                              Khóa không đẩy phòng sang Trang thông tin SEO khi đến mốc ≤ 23 ngày.
+                            </span>
+                          </span>
+                        </label>
+
+                        <label
+                          className={`flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-xs transition-colors ${
+                            newTenantDeposited
+                              ? 'bg-sky-50/90 border-sky-300 text-sky-950'
+                              : 'bg-white border-amber-200/80 text-slate-800'
+                          } ${canEditRoom ? 'cursor-pointer hover:border-[#0FA9B3]' : 'opacity-65'}`}
+                        >
+                          <input
+                            type="checkbox"
+                            disabled={!canEditRoom}
+                            checked={newTenantDeposited}
+                            onChange={(e) => setNewTenantDeposited(e.target.checked)}
+                            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3]"
+                          />
+                          <span className="leading-snug">
+                            <strong className="block font-bold">
+                              Khách mới đã đặt cọc giữ chỗ
+                            </strong>
+                            <span className="text-[11px] text-slate-600">
+                              Ẩn phòng ngay khỏi Trang thông tin SEO vì đã có khách cọc giữ.
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
                 {/* 7. Hết hạn tạm trú — Chọn ảnh mẫu phòng */}
                 <div className="min-w-0">
                   <div className="flex items-center justify-between gap-2 mb-1">
@@ -1373,7 +1517,14 @@ export function RoomActionModal({
                   <select
                     disabled={!canEditRoom}
                     value={imageUrl}
-                    onChange={(e) => setImageUrl(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setImageUrl(val);
+                      setSeoImages((prev) => {
+                        const rest = prev.filter((u) => u !== val);
+                        return val ? [val, ...rest].slice(0, 10) : rest;
+                      });
+                    }}
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {ROOM_PRESET_IMAGES.map((img) => (
@@ -1417,6 +1568,231 @@ export function RoomActionModal({
                     onChange={(e) => setDescription(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
+                </div>
+
+                {/* Đồng bộ Đội SEO & Bộ ảnh HD */}
+                <div className="sm:col-span-2 rounded-2xl border border-[#B2E5E8] bg-gradient-to-br from-[#E6F7F8]/65 via-white to-[#FEF3C7]/25 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-8 h-8 rounded-xl bg-[#0FA9B3] text-white flex items-center justify-center shrink-0">
+                        <Megaphone className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-bold text-[#0F292E]">
+                          Mở cho SEO & Nguồn hàng đăng tin
+                        </p>
+                        <p className="text-[11px] text-slate-600">
+                          {status === 'vacant'
+                            ? seoEnabled
+                              ? 'Phòng đang mở hiển thị trên trang Thông tin SEO.'
+                              : 'Đang tắt — phòng sẽ không hiện cho Đội SEO.'
+                            : draftSeoAvailability.available && draftSeoAvailability.kind === 'expiring_soon'
+                              ? `Tự động đẩy SEO: Sắp trống · Còn ${draftSeoAvailability.daysLeft} ngày (Từ ${draftSeoAvailability.availableFromDisplay}).`
+                              : (status === 'occupied' || status === 'expiring') && renewalConfirmed
+                                ? 'Đã khóa đẩy SEO vì khách xác nhận gia hạn hợp đồng.'
+                                : (status === 'occupied' || status === 'expiring') && newTenantDeposited
+                                  ? 'Đã khóa đẩy SEO vì đã có khách mới đặt cọc giữ chỗ.'
+                                  : (status === 'occupied' || status === 'expiring') &&
+                                      draftContractDaysLeft !== null &&
+                                      draftContractDaysLeft >= 24 &&
+                                      draftContractDaysLeft <= 30
+                                    ? `Mốc hỏi gia hạn (${draftContractDaysLeft} ngày): Chưa đẩy SEO cho đến mốc ≤ 23 ngày.`
+                                    : 'Phòng đang thuê chỉ tự động đẩy SEO khi hợp đồng còn ≤ 23 ngày (chưa gia hạn & chưa cọc mới).'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={status === 'vacant' && seoEnabled}
+                      disabled={!canEditRoom || status !== 'vacant'}
+                      onClick={() => setSeoEnabled((prev) => !prev)}
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 ${
+                        status === 'vacant' && seoEnabled ? 'bg-[#0FA9B3]' : 'bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                          status === 'vacant' && seoEnabled ? 'translate-x-6' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  {/* Hoa hồng & Thưởng nóng */}
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <label className="text-xs font-bold text-amber-900">
+                        Hoa hồng & Thưởng nóng (Nội bộ SEO)
+                      </label>
+                      {building.seoCommission && !seoCommission.trim() && (
+                        <span className="text-[11px] font-medium text-amber-800">
+                          Đang kế thừa tòa nhà: {getEffectiveRoomSeoCommission(null, building)}
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      disabled={!canEditRoom}
+                      value={seoCommission}
+                      onChange={(e) => setSeoCommission(e.target.value)}
+                      placeholder={
+                        building.seoCommission ||
+                        'VD: Hoa hồng 50-70-100%, thưởng nóng 1tr (để trống = dùng mức tòa nhà)'
+                      }
+                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-amber-200 bg-white disabled:bg-slate-50 text-xs sm:text-sm focus:outline-none focus:border-[#F59E0B]"
+                    />
+                  </div>
+
+                  {/* Bộ ảnh HD phòng */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#0F292E] inline-flex items-center gap-1.5">
+                        <ImagePlus className="w-3.5 h-3.5 text-[#0FA9B3]" />
+                        <span>Bộ ảnh HD cho SEO ({seoImages.length}/10)</span>
+                      </span>
+                      {canEditRoom && (
+                        <>
+                          <input
+                            ref={seoPhotoInputRef}
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            onChange={async (e) => {
+                              const files = Array.from(e.target.files || []);
+                              e.target.value = '';
+                              if (files.length === 0) return;
+                              setUploadingSeoImages(true);
+                              try {
+                                const next = [...seoImages];
+                                for (const file of files) {
+                                  if (next.length >= 10) break;
+                                  const compressed = await compressImageFile(file, 145_000);
+                                  if (
+                                    estimateFirestoreDocBytes({
+                                      ...room,
+                                      seoImages: [...next, compressed],
+                                    }) >
+                                    MAX_FIRESTORE_DOC_BYTES - 60_000
+                                  ) {
+                                    showToast(
+                                      'Đã đạt giới hạn dung lượng Firestore cho bộ ảnh — dùng link URL để thêm thêm ảnh HD.'
+                                    );
+                                    break;
+                                  }
+                                  next.push(compressed);
+                                }
+                                setSeoImages(next);
+                                if (next[0]) setImageUrl(next[0]);
+                              } catch {
+                                showToast('Không thể đọc ảnh vừa chọn');
+                              } finally {
+                                setUploadingSeoImages(false);
+                              }
+                            }}
+                            className="hidden"
+                          />
+                          <button
+                            type="button"
+                            disabled={uploadingSeoImages || seoImages.length >= 10}
+                            onClick={() => seoPhotoInputRef.current?.click()}
+                            className="min-h-[32px] px-2.5 py-1 rounded-lg bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1"
+                          >
+                            <Upload className="w-3 h-3" />
+                            <span>{uploadingSeoImages ? 'Đang nén...' : 'Tải nhiều ảnh'}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    {seoImages.length > 0 && (
+                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                        {seoImages.map((img, idx) => (
+                          <div
+                            key={`${idx}_${img.slice(0, 24)}`}
+                            className={`relative w-20 h-14 rounded-lg overflow-hidden border-2 shrink-0 bg-slate-100 ${
+                              idx === 0 ? 'border-[#0FA9B3]' : 'border-[#D9EFF1]'
+                            }`}
+                          >
+                            <img
+                              src={img}
+                              alt={`Ảnh ${idx + 1}`}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                            {canEditRoom && idx !== 0 && (
+                              <button
+                                type="button"
+                                title="Đặt làm ảnh chính"
+                                onClick={() => {
+                                  const picked = seoImages[idx];
+                                  const reordered = [
+                                    picked,
+                                    ...seoImages.filter((_, i) => i !== idx),
+                                  ];
+                                  setSeoImages(reordered);
+                                  setImageUrl(picked);
+                                }}
+                                className="absolute top-0.5 left-0.5 w-5 h-5 rounded bg-white/90 text-[#0FA9B3] flex items-center justify-center"
+                              >
+                                <Star className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                            {canEditRoom && (
+                              <button
+                                type="button"
+                                aria-label="Xóa ảnh"
+                                onClick={() => {
+                                  const next = seoImages.filter((_, i) => i !== idx);
+                                  setSeoImages(next);
+                                  if (next[0] && imageUrl === img) setImageUrl(next[0]);
+                                }}
+                                className="absolute top-0.5 right-0.5 w-5 h-5 rounded bg-white/90 text-rose-600 flex items-center justify-center"
+                              >
+                                <Trash2 className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {canEditRoom && (
+                      <div className="flex gap-1.5">
+                        <div className="relative flex-1">
+                          <Link2 className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="url"
+                            value={seoUrlInput}
+                            onChange={(e) => setSeoUrlInput(e.target.value)}
+                            placeholder="Dán link ảnh HD (https://...)"
+                            className="w-full min-h-[34px] pl-8 pr-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs focus:outline-none focus:border-[#0FA9B3]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const clean = seoUrlInput.trim();
+                            if (!clean) return;
+                            if (!/^https?:\/\//i.test(clean)) {
+                              showToast('Link ảnh cần bắt đầu bằng http:// hoặc https://');
+                              return;
+                            }
+                            if (!seoImages.includes(clean)) {
+                              const next = [...seoImages, clean].slice(0, 10);
+                              setSeoImages(next);
+                              if (!imageUrl) setImageUrl(clean);
+                            }
+                            setSeoUrlInput('');
+                          }}
+                          className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 whitespace-nowrap"
+                        >
+                          + Link
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 

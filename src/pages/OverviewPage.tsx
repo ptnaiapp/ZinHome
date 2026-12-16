@@ -21,6 +21,7 @@ import {
   Home,
   LayoutGrid,
   MapPin,
+  Megaphone,
   MessageSquareText,
   Plus,
   Receipt,
@@ -49,6 +50,8 @@ import {
   getDaysUntil,
   getEffectiveBuildingDistrict,
   getEffectiveOccupants,
+  getRoomSeoAvailability,
+  isSeoRestrictedAccount,
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { ZinHomeBrandMark } from '../components/ZinHomeBrandMark';
@@ -122,6 +125,7 @@ export function OverviewPage({
     saveResidence,
     completeResidenceAlert,
     renewRoomContract,
+    updateRoomRenewalStatus,
     showToast,
     activePermissions,
     activeAccount,
@@ -146,6 +150,12 @@ export function OverviewPage({
   const canCreateBuilding = activePermissions.buildings.create;
   const canViewDocuments =
     activeAccount.role === 'admin' || (activePermissions.documents?.view ?? true);
+  const canViewSeoPortal =
+    activeAccount.role === 'admin' ||
+    activeAccount.role === 'seo_leader' ||
+    activeAccount.role === 'seo' ||
+    activeAccount.role === 'viewer' ||
+    (activePermissions.seo?.view ?? activeAccount.role !== 'accountant');
   const canManageAccounts =
     activeAccount.role === 'admin' && activePermissions.accounts.manage;
 
@@ -976,6 +986,8 @@ export function OverviewPage({
         tenantPhone: '',
         contractEnd: '',
         residenceExpiry: '',
+        renewalConfirmed: false,
+        newTenantDeposited: false,
       },
       false
     );
@@ -1129,6 +1141,10 @@ export function OverviewPage({
   const scrollToActionCenter = () => {
     actionCenterRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+
+  if (isSeoRestrictedAccount(activeAccount, activePermissions)) {
+    return null;
+  }
 
   return (
     <div className="space-y-6">
@@ -1902,80 +1918,159 @@ export function OverviewPage({
                     </div>
 
                     <div className="divide-y divide-slate-100 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/50">
-                      {operationalAlerts.contractAlerts.map((item) => (
-                        <div
-                          key={item.key}
-                          className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-                        >
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-sm font-bold text-[#0F292E]">
-                                {item.room.code}
-                              </span>
-                              <span className="text-xs text-slate-500 truncate">
-                                ({item.buildingName})
-                              </span>
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
-                                  item.isOverdue
-                                    ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                                    : 'bg-amber-50 text-amber-800 border border-amber-200'
-                                }`}
-                              >
-                                {item.isOverdue
-                                  ? 'Quá hạn HĐ'
-                                  : item.missingContractEnd
-                                    ? 'Thiếu hạn HĐ'
-                                    : 'HĐ sắp hết hạn'}
-                              </span>
-                            </div>
-                            <p className="text-xs text-slate-700 truncate">
-                              <span className="font-semibold text-[#0F292E]">
-                                {item.tenantDisplay}
-                              </span>{' '}
-                              ·{' '}
-                              <span
-                                className={`font-medium tabular-nums ${
-                                  item.isOverdue ? 'text-rose-700' : 'text-amber-700'
-                                }`}
-                              >
-                                {item.detailText}
-                              </span>
-                            </p>
-                          </div>
+                      {operationalAlerts.contractAlerts.map((item) => {
+                        const isRenewalWindow =
+                          item.daysLeft !== null &&
+                          item.daysLeft >= 1 &&
+                          item.daysLeft <= 30;
+                        const seoAvail = getRoomSeoAvailability(item.room);
+                        const renewalChecked = Boolean(item.room.renewalConfirmed);
+                        const depositedChecked = Boolean(item.room.newTenantDeposited);
 
-                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                            {canEditRoom && (
-                              <button
-                                type="button"
-                                onClick={() => handleOpenRenewContract(item.room)}
-                                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                                <span>Hoàn thành</span>
-                              </button>
-                            )}
-                            {canViewRooms && onOpenRoom && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenRoom(item.room.id)}
-                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
-                              >
-                                Xem phòng
-                              </button>
-                            )}
-                            {canEditRoom && (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmVacantRoom(item.room)}
-                                className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold transition-colors whitespace-nowrap"
-                              >
-                                Báo trống
-                              </button>
+                        return (
+                          <div
+                            key={item.key}
+                            className="p-3 flex flex-col gap-2.5"
+                          >
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-sm font-bold text-[#0F292E]">
+                                    {item.room.code}
+                                  </span>
+                                  <span className="text-xs text-slate-500 truncate">
+                                    ({item.buildingName})
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 rounded-md text-[11px] font-semibold ${
+                                      item.isOverdue
+                                        ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                                        : 'bg-amber-50 text-amber-800 border border-amber-200'
+                                    }`}
+                                  >
+                                    {item.isOverdue
+                                      ? 'Quá hạn HĐ'
+                                      : item.missingContractEnd
+                                        ? 'Thiếu hạn HĐ'
+                                        : 'HĐ sắp hết hạn'}
+                                  </span>
+                                  {isRenewalWindow && (
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                                        renewalChecked
+                                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                          : depositedChecked
+                                            ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                            : seoAvail.available
+                                              ? 'bg-[#F59E0B] text-white border-[#F59E0B]'
+                                              : 'bg-white text-amber-800 border-amber-300'
+                                      }`}
+                                    >
+                                      {renewalChecked
+                                        ? 'Đã XN gia hạn · Không đẩy SEO'
+                                        : depositedChecked
+                                          ? 'Đã có khách cọc · Không đẩy SEO'
+                                          : seoAvail.available
+                                            ? 'Đang tự động đẩy SEO (≤23n)'
+                                            : 'Chờ hỏi gia hạn (24–30n)'}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-700 truncate">
+                                  <span className="font-semibold text-[#0F292E]">
+                                    {item.tenantDisplay}
+                                  </span>{' '}
+                                  ·{' '}
+                                  <span
+                                    className={`font-medium tabular-nums ${
+                                      item.isOverdue ? 'text-rose-700' : 'text-amber-700'
+                                    }`}
+                                  >
+                                    {item.detailText}
+                                  </span>
+                                </p>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                {canEditRoom && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenRenewContract(item.room)}
+                                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Hoàn thành</span>
+                                  </button>
+                                )}
+                                {canViewRooms && onOpenRoom && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenRoom(item.room.id)}
+                                    className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                                  >
+                                    Xem phòng
+                                  </button>
+                                )}
+                                {canEditRoom && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmVacantRoom(item.room)}
+                                    className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold transition-colors whitespace-nowrap"
+                                  >
+                                    Báo trống
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {isRenewalWindow && (
+                              <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-200/70">
+                                <label
+                                  className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                                    renewalChecked
+                                      ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                                      : 'bg-white border-slate-200 text-slate-700'
+                                  } ${canEditRoom ? 'cursor-pointer hover:border-[#0FA9B3]' : 'opacity-65'}`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={!canEditRoom}
+                                    checked={renewalChecked}
+                                    onChange={(e) =>
+                                      void updateRoomRenewalStatus(item.room.id, {
+                                        renewalConfirmed: e.target.checked,
+                                      })
+                                    }
+                                    className="h-3.5 w-3.5 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3]"
+                                  />
+                                  <span>Khách xác nhận gia hạn (Không đẩy SEO)</span>
+                                </label>
+
+                                <label
+                                  className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                                    depositedChecked
+                                      ? 'bg-sky-50 border-sky-300 text-sky-900'
+                                      : 'bg-white border-slate-200 text-slate-700'
+                                  } ${canEditRoom ? 'cursor-pointer hover:border-[#0FA9B3]' : 'opacity-65'}`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={!canEditRoom}
+                                    checked={depositedChecked}
+                                    onChange={(e) =>
+                                      void updateRoomRenewalStatus(item.room.id, {
+                                        newTenantDeposited: e.target.checked,
+                                      })
+                                    }
+                                    className="h-3.5 w-3.5 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3]"
+                                  />
+                                  <span>Khách mới đã đặt cọc</span>
+                                </label>
+                              </div>
                             )}
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -2060,13 +2155,25 @@ export function OverviewPage({
           className="space-y-3.5 scroll-mt-16"
         >
           <div className="flex flex-col gap-3">
-            <div>
-              <h2 className="text-lg font-bold text-[#0F292E] tabular-nums">
-                Danh sách phòng trống ({vacantRooms.length})
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-500">
-                Chọn nhanh Quận để đội SEO sao chép tin đăng phòng trống lên Zalo, Facebook.
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-bold text-[#0F292E] tabular-nums">
+                  Danh sách phòng trống ({vacantRooms.length})
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-500">
+                  Chọn nhanh Quận để đội SEO sao chép tin đăng phòng trống lên Zalo, Facebook.
+                </p>
+              </div>
+              {canViewSeoPortal && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('seo_portal')}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#FEF3C7]/75 hover:bg-[#FEF3C7] border border-[#F59E0B]/40 text-[#92400E] text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto shrink-0 transition-colors whitespace-nowrap"
+                >
+                  <Megaphone className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  <span>Thông tin SEO</span>
+                </button>
+              )}
             </div>
 
             {/* Quick District Filter Row */}

@@ -15,6 +15,7 @@ export type NavTab =
   | 'residence'
   | 'assets'
   | 'documents'
+  | 'seo_portal'
   | 'accounts';
 export type WaterMode = 'meter' | 'per_person' | 'per_room';
 export type RoomWaterBillingMode =
@@ -24,7 +25,14 @@ export type RoomWaterBillingMode =
   | 'fixed_monthly';
 export type CloudSyncStatus = 'connecting' | 'connected' | 'empty' | 'syncing' | 'error';
 
-export type AccountRole = 'admin' | 'manager' | 'accountant' | 'staff' | 'viewer';
+export type AccountRole =
+  | 'admin'
+  | 'manager'
+  | 'accountant'
+  | 'staff'
+  | 'seo_leader'
+  | 'seo'
+  | 'viewer';
 export type AccountStatus = 'active' | 'locked';
 export type BuildingScopeMode = 'all' | 'specific';
 
@@ -66,6 +74,9 @@ export interface AccountPermissions {
     create: boolean;
     delete: boolean;
   };
+  seo?: {
+    view: boolean;
+  };
   accounts: {
     manage: boolean;
   };
@@ -89,6 +100,8 @@ export interface StaffAccount {
   permissions: AccountPermissions;
   note: string;
   createdAt: string;
+  seoTeamId?: string;
+  createdBy?: string;
   activeSessionId?: string;
   lastLoginAt?: string;
   lastDeviceInfo?: string;
@@ -167,6 +180,7 @@ export interface Building {
   leaseFiles: BuildingLeaseFile[];
   pcccItems: PcccItem[];
   houseRules: string;
+  seoCommission?: string;
 }
 
 export interface Room {
@@ -207,6 +221,12 @@ export interface Room {
   parkingFee: number;
   isPaidThisMonth: boolean;
   paidAmount: number;
+  seoEnabled?: boolean;
+  seoCommission?: string;
+  seoImages?: string[];
+  seoUpdatedAt?: string;
+  renewalConfirmed?: boolean;
+  newTenantDeposited?: boolean;
 }
 
 export type RoomHistoryType = 'invoice' | 'tenant' | 'maintenance' | 'contract_residence';
@@ -394,6 +414,7 @@ export const LIMITS = {
   PLATE_MAX: 32,
   VEHICLE_TYPE_MAX: 48,
   DISTRICT_MAX: 64,
+  COMMISSION_MAX: 160,
 } as const;
 
 export const ROOM_STATUS_META: Record<
@@ -516,7 +537,7 @@ export const HCMC_DISTRICTS = [
 
 export type HcmcDistrict = (typeof HCMC_DISTRICTS)[number];
 
-function foldVietnameseText(input: string): string {
+export function foldVietnameseText(input: string): string {
   return (input || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -1117,10 +1138,22 @@ export const ACCOUNT_ROLE_META: Record<
     description: 'Chốt chỉ số điện nước, cập nhật thành viên/xe, tạm trú và kiểm tra tài sản.',
     badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
   },
+  seo_leader: {
+    label: 'Trưởng nhóm SEO',
+    shortLabel: 'Trưởng nhóm SEO',
+    description: 'Khóa cứng Trang thông tin SEO theo phạm vi tòa nhà được cấp và quản lý nhóm Thành viên SEO riêng.',
+    badgeClass: 'bg-[#E6F7F8] text-[#0B8A93] border-[#0FA9B3]/45',
+  },
+  seo: {
+    label: 'Thành viên SEO',
+    shortLabel: 'Thành viên SEO',
+    description: 'Khóa cứng trang Thông tin SEO: xem phòng trống mở SEO, ảnh HD, hoa hồng, copy tin và sửa hồ sơ cá nhân.',
+    badgeClass: 'bg-[#FEF3C7]/85 text-[#B45309] border-[#F59E0B]/40',
+  },
   viewer: {
-    label: 'Chỉ xem / Cộng tác viên',
-    shortLabel: 'Chỉ xem',
-    description: 'Chỉ xem thông tin phòng trống, cơ bản theo tòa nhà được cấp.',
+    label: 'Chỉ xem / Cộng tác viên SEO',
+    shortLabel: 'CTV SEO',
+    description: 'Tự động khóa cứng trang Thông tin SEO theo phạm vi tòa nhà được cấp, ẩn toàn bộ dữ liệu nội bộ.',
     badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
   },
 };
@@ -1140,11 +1173,12 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
           editMembers: true,
           calculateBilling: true,
         },
-    residence: { view: true, create: true, edit: true, delete: true },
-    assets: { view: true, create: true, edit: true, delete: true },
-    documents: { view: true, create: true, delete: true },
-    accounts: { manage: true },
-  };
+        residence: { view: true, create: true, edit: true, delete: true },
+        assets: { view: true, create: true, edit: true, delete: true },
+        documents: { view: true, create: true, delete: true },
+        seo: { view: true },
+        accounts: { manage: true },
+      };
     case 'manager':
       return {
         overview: { view: true, viewProfitAndExpenses: false },
@@ -1161,6 +1195,7 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
         residence: { view: true, create: true, edit: true, delete: false },
         assets: { view: true, create: true, edit: true, delete: false },
         documents: { view: true, create: true, delete: false },
+        seo: { view: true },
         accounts: { manage: false },
       };
     case 'accountant':
@@ -1179,6 +1214,7 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
         residence: { view: true, create: false, edit: false, delete: false },
         assets: { view: true, create: false, edit: false, delete: false },
         documents: { view: true, create: false, delete: false },
+        seo: { view: false },
         accounts: { manage: false },
       };
     case 'staff':
@@ -1197,15 +1233,18 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
         residence: { view: true, create: true, edit: true, delete: false },
         assets: { view: true, create: false, edit: true, delete: false },
         documents: { view: true, create: true, delete: false },
+        seo: { view: true },
         accounts: { manage: false },
       };
+    case 'seo_leader':
+    case 'seo':
     case 'viewer':
     default:
       return {
-        overview: { view: true, viewProfitAndExpenses: false },
-        buildings: { view: true, create: false, edit: false, delete: false, viewLandlordAndLease: false },
+        overview: { view: false, viewProfitAndExpenses: false },
+        buildings: { view: false, create: false, edit: false, delete: false, viewLandlordAndLease: false },
         rooms: {
-          view: true,
+          view: false,
           create: false,
           edit: false,
           delete: false,
@@ -1214,11 +1253,43 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
           calculateBilling: false,
         },
         residence: { view: false, create: false, edit: false, delete: false },
-        assets: { view: true, create: false, edit: false, delete: false },
-        documents: { view: true, create: false, delete: false },
+        assets: { view: false, create: false, edit: false, delete: false },
+        documents: { view: false, create: false, delete: false },
+        seo: { view: true },
         accounts: { manage: false },
       };
   }
+}
+
+export function hasAnyManagementPermission(
+  permissions?: Partial<AccountPermissions> | null
+): boolean {
+  if (!permissions) return false;
+  return Boolean(
+    permissions.overview?.view ||
+      permissions.overview?.viewProfitAndExpenses ||
+      permissions.buildings?.view ||
+      permissions.buildings?.create ||
+      permissions.buildings?.edit ||
+      permissions.buildings?.delete ||
+      permissions.buildings?.viewLandlordAndLease ||
+      permissions.rooms?.view ||
+      permissions.rooms?.create ||
+      permissions.rooms?.edit ||
+      permissions.rooms?.delete ||
+      permissions.rooms?.updatePayment ||
+      permissions.rooms?.editMembers ||
+      permissions.rooms?.calculateBilling ||
+      permissions.residence?.view ||
+      permissions.residence?.create ||
+      permissions.residence?.edit ||
+      permissions.residence?.delete ||
+      permissions.assets?.view ||
+      permissions.assets?.create ||
+      permissions.assets?.edit ||
+      permissions.assets?.delete ||
+      permissions.accounts?.manage
+  );
 }
 
 export function normalizeAccountPermissions(
@@ -1226,8 +1297,11 @@ export function normalizeAccountPermissions(
   raw?: Partial<AccountPermissions> | null
 ): AccountPermissions {
   const base = getDefaultPermissionsForRole(role);
+  if (role === 'seo_leader' || role === 'seo' || role === 'viewer') {
+    return base;
+  }
   if (!raw) return base;
-  return {
+  const normalized: AccountPermissions = {
     overview: {
       view: raw.overview?.view ?? base.overview.view,
       viewProfitAndExpenses:
@@ -1267,10 +1341,45 @@ export function normalizeAccountPermissions(
       create: raw.documents?.create ?? base.documents?.create ?? false,
       delete: raw.documents?.delete ?? base.documents?.delete ?? false,
     },
+    seo: {
+      view: raw.seo?.view ?? base.seo?.view ?? (role !== 'accountant'),
+    },
     accounts: {
       manage: role === 'admin',
     },
   };
+
+  if (
+    role !== 'admin' &&
+    !hasAnyManagementPermission(normalized) &&
+    normalized.seo?.view === true
+  ) {
+    normalized.documents = { view: false, create: false, delete: false };
+  }
+
+  return normalized;
+}
+
+export function isSeoTeamLeader(
+  account?: Pick<StaffAccount, 'role'> | null
+): boolean {
+  return account?.role === 'seo_leader';
+}
+
+export function isSeoRestrictedAccount(
+  account?: Pick<StaffAccount, 'role' | 'permissions'> | null,
+  permissions?: AccountPermissions | null
+): boolean {
+  if (!account) return false;
+  if (account.role === 'admin') return false;
+  if (account.role === 'seo_leader' || account.role === 'seo' || account.role === 'viewer') {
+    return true;
+  }
+
+  const effectivePerms = permissions ?? account.permissions;
+  if (!effectivePerms) return false;
+
+  return !hasAnyManagementPermission(effectivePerms) && Boolean(effectivePerms.seo?.view);
 }
 
 export function normalizeLicensePlate(raw?: string | null): string {
@@ -1435,3 +1544,137 @@ export function parseFloorNameInput(
   const maxExisting = existingFloors.reduce((mx, item) => Math.max(mx, item.floor), 0);
   return { floor: Math.min(99, maxExisting + 1), name: trimmed };
 }
+
+export function formatIsoToDdMmYyyy(isoDate?: string | null): string {
+  const clean = (isoDate || '').trim();
+  if (!clean) return '';
+  const match = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return clean;
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+export type RoomSeoAvailabilityKind = 'vacant' | 'expiring_soon' | 'none';
+
+export interface RoomSeoAvailability {
+  available: boolean;
+  kind: RoomSeoAvailabilityKind;
+  daysLeft: number | null;
+  availableFromIso: string;
+  availableFromDisplay: string;
+}
+
+export function getRoomSeoAvailability(
+  room: Pick<
+    Room,
+    'status' | 'seoEnabled' | 'contractEnd' | 'renewalConfirmed' | 'newTenantDeposited'
+  >
+): RoomSeoAvailability {
+  if (room.status === 'vacant') {
+    if (room.seoEnabled !== false) {
+      return {
+        available: true,
+        kind: 'vacant',
+        daysLeft: null,
+        availableFromIso: '',
+        availableFromDisplay: '',
+      };
+    }
+    return {
+      available: false,
+      kind: 'none',
+      daysLeft: null,
+      availableFromIso: '',
+      availableFromDisplay: '',
+    };
+  }
+
+  if (room.status === 'occupied' || room.status === 'expiring') {
+    if (room.renewalConfirmed || room.newTenantDeposited) {
+      return {
+        available: false,
+        kind: 'none',
+        daysLeft: getDaysUntil(room.contractEnd || ''),
+        availableFromIso: '',
+        availableFromDisplay: '',
+      };
+    }
+
+    const contractEndIso = (room.contractEnd || '').trim();
+    const daysLeft = getDaysUntil(contractEndIso);
+    if (daysLeft !== null && daysLeft >= 1 && daysLeft <= 23) {
+      return {
+        available: true,
+        kind: 'expiring_soon',
+        daysLeft,
+        availableFromIso: contractEndIso,
+        availableFromDisplay: formatIsoToDdMmYyyy(contractEndIso),
+      };
+    }
+
+    return {
+      available: false,
+      kind: 'none',
+      daysLeft,
+      availableFromIso: '',
+      availableFromDisplay: '',
+    };
+  }
+
+  return {
+    available: false,
+    kind: 'none',
+    daysLeft: null,
+    availableFromIso: '',
+    availableFromDisplay: '',
+  };
+}
+
+export function isRoomAvailableForSeo(
+  room: Pick<
+    Room,
+    'status' | 'seoEnabled' | 'contractEnd' | 'renewalConfirmed' | 'newTenantDeposited'
+  >
+): boolean {
+  return getRoomSeoAvailability(room).available;
+}
+
+export function getEffectiveRoomSeoCommission(
+  room?: Pick<Room, 'seoCommission'> | null,
+  building?: Pick<Building, 'seoCommission'> | null
+): string {
+  const roomVal = (room?.seoCommission || '').trim();
+  if (roomVal) return roomVal;
+  return (building?.seoCommission || '').trim();
+}
+
+export function getRoomSeoImages(
+  room?: Pick<Room, 'imageUrl' | 'seoImages'> | null
+): string[] {
+  if (!room) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const pushImg = (raw?: string) => {
+    const clean = (raw || '').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    result.push(clean);
+  };
+  pushImg(room.imageUrl);
+  if (Array.isArray(room.seoImages)) {
+    room.seoImages.forEach((img) => pushImg(img));
+  }
+  return result;
+}
+
+export function isRoomNewlyUpdatedForSeo(
+  room?: Pick<Room, 'seoUpdatedAt'> | null,
+  hoursThreshold = 48
+): boolean {
+  const raw = (room?.seoUpdatedAt || '').trim();
+  if (!raw) return false;
+  const ts = Date.parse(raw);
+  if (Number.isNaN(ts)) return false;
+  const diffMs = Date.now() - ts;
+  return diffMs >= 0 && diffMs <= hoursThreshold * 3600 * 1000;
+}
+

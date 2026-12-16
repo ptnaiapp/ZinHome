@@ -13,9 +13,10 @@ import { RoomHistoryPage } from './pages/RoomHistoryPage';
 import { ResidencePage } from './pages/ResidencePage';
 import { AssetsPage } from './pages/AssetsPage';
 import { DocumentArchivePage } from './pages/DocumentArchivePage';
+import { SeoPortalPage } from './pages/SeoPortalPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { RoomModalTab } from './components/RoomActionModal';
-import { ACCOUNT_ROLE_META, NavTab } from './types';
+import { ACCOUNT_ROLE_META, NavTab, isSeoRestrictedAccount } from './types';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -36,6 +37,7 @@ function MainAppContent() {
   const {
     authLoading,
     isAuthenticated,
+    accountResolved,
     loadingData,
     activeAccount,
     activePermissions,
@@ -44,7 +46,15 @@ function MainAppContent() {
 
   const wasAuthenticatedRef = useRef(isAuthenticated);
 
+  const isSeoLocked = useMemo(
+    () => isSeoRestrictedAccount(activeAccount, activePermissions),
+    [activeAccount, activePermissions]
+  );
+
   const permittedTabs = useMemo<NavTab[]>(() => {
+    if (isSeoLocked) {
+      return ['seo_portal'];
+    }
     const tabs: NavTab[] = [];
     if (activePermissions.overview.view) tabs.push('overview');
     if (activePermissions.buildings.view) tabs.push('buildings');
@@ -61,11 +71,20 @@ function MainAppContent() {
     if (activeAccount.role === 'admin' || (activePermissions.documents?.view ?? true)) {
       tabs.push('documents');
     }
+    if (
+      activeAccount.role === 'admin' ||
+      activeAccount.role === 'seo_leader' ||
+      activeAccount.role === 'seo' ||
+      activeAccount.role === 'viewer' ||
+      (activePermissions.seo?.view ?? activeAccount.role !== 'accountant')
+    ) {
+      tabs.push('seo_portal');
+    }
     if (activeAccount.role === 'admin' && activePermissions.accounts.manage) {
       tabs.push('accounts');
     }
     return tabs;
-  }, [activePermissions, activeAccount.role]);
+  }, [isSeoLocked, activePermissions, activeAccount.role]);
 
   // Reset active tab cleanly when user logs out (or session ends)
   useEffect(() => {
@@ -75,10 +94,29 @@ function MainAppContent() {
     wasAuthenticatedRef.current = isAuthenticated;
   }, [isAuthenticated]);
 
-  // Only enforce permittedTabs and sync URL after authentication & permissions finish loading
+  // Hard-lock SEO/collaborator accounts straight into seo_portal as soon as authenticated
   useEffect(() => {
-    if (authLoading || !isAuthenticated || loadingData) return;
+    if (authLoading || !isAuthenticated || !accountResolved) return;
+    if (isSeoLocked) {
+      if (activeTab !== 'seo_portal') {
+        setActiveTab('seo_portal');
+      }
+      updatePersistedNavState({ tab: 'seo_portal' });
+    }
+  }, [authLoading, isAuthenticated, accountResolved, isSeoLocked, activeTab]);
+
+  // Enforce permittedTabs and sync URL after authentication & permissions finish loading
+  useEffect(() => {
+    if (authLoading || !isAuthenticated || !accountResolved || loadingData) return;
     if (permittedTabs.length === 0) return;
+
+    if (isSeoLocked) {
+      if (activeTab !== 'seo_portal') {
+        setActiveTab('seo_portal');
+      }
+      updatePersistedNavState({ tab: 'seo_portal' });
+      return;
+    }
 
     if (!permittedTabs.includes(activeTab)) {
       const fallback = permittedTabs[0];
@@ -88,14 +126,23 @@ function MainAppContent() {
     }
 
     updatePersistedNavState({ tab: activeTab });
-  }, [authLoading, isAuthenticated, loadingData, permittedTabs, activeTab]);
+  }, [authLoading, isAuthenticated, accountResolved, loadingData, isSeoLocked, permittedTabs, activeTab]);
 
-  const handleSelectTab = useCallback((nextTab: NavTab) => {
-    setActiveTab(nextTab);
-    updatePersistedNavState({ tab: nextTab });
-  }, []);
+  const handleSelectTab = useCallback(
+    (nextTab: NavTab) => {
+      if (isSeoLocked) {
+        setActiveTab('seo_portal');
+        updatePersistedNavState({ tab: 'seo_portal' });
+        return;
+      }
+      if (!permittedTabs.includes(nextTab)) return;
+      setActiveTab(nextTab);
+      updatePersistedNavState({ tab: nextTab });
+    },
+    [isSeoLocked, permittedTabs]
+  );
 
-  if (authLoading) {
+  if (authLoading || (isAuthenticated && !accountResolved)) {
     return <BrandSplashScreen />;
   }
 
@@ -104,21 +151,21 @@ function MainAppContent() {
   }
 
   const handleOpenResidence = (residenceId: string | null, roomId?: string) => {
-    if (!activePermissions.residence.view) return;
+    if (isSeoLocked || !activePermissions.residence.view) return;
     setTargetResidenceId(residenceId);
     setTargetResidenceRoomId(roomId || null);
     handleSelectTab('residence');
   };
 
   const handleOpenRoom = (roomId: string, tab: RoomModalTab = 'edit') => {
-    if (!activePermissions.rooms.view) return;
+    if (isSeoLocked || !activePermissions.rooms.view) return;
     setTargetRoomId(roomId);
     setTargetRoomTab(tab);
     handleSelectTab('rooms');
   };
 
   const handleOpenQuickExcel = (buildingId?: string) => {
-    if (!activePermissions.rooms.view) return;
+    if (isSeoLocked || !activePermissions.rooms.view) return;
     setTargetRoomsBuildingId(buildingId || null);
     updatePersistedNavState({
       tab: 'utility_closing',
@@ -129,14 +176,14 @@ function MainAppContent() {
   };
 
   const handleOpenVehicles = () => {
-    if (!activePermissions.rooms.view && !activePermissions.residence.view) return;
+    if (isSeoLocked || (!activePermissions.rooms.view && !activePermissions.residence.view)) return;
     setTargetTenantsVehicleOnly(true);
     updatePersistedNavState({ tab: 'tenants', tenVeh: 'with_vehicle' });
     setActiveTab('tenants');
   };
 
   const handleOpenAddBuilding = () => {
-    if (!activePermissions.buildings.view) return;
+    if (isSeoLocked || !activePermissions.buildings.view) return;
     setTargetAddBuilding(true);
     handleSelectTab('buildings');
   };
@@ -173,11 +220,15 @@ function MainAppContent() {
     );
   }
 
-  const effectiveTab = permittedTabs.includes(activeTab) ? activeTab : permittedTabs[0];
+  const effectiveTab: NavTab = isSeoLocked
+    ? 'seo_portal'
+    : permittedTabs.includes(activeTab)
+      ? activeTab
+      : permittedTabs[0] || 'overview';
 
   return (
     <Layout
-      activeTab={effectiveTab || 'overview'}
+      activeTab={effectiveTab}
       onChangeTab={handleSelectTab}
       onOpenQuickExcel={() => handleOpenQuickExcel()}
     >
@@ -205,7 +256,7 @@ function MainAppContent() {
         </div>
       ) : (
         <>
-          {effectiveTab === 'overview' && activePermissions.overview.view && (
+          {!isSeoLocked && effectiveTab === 'overview' && activePermissions.overview.view && (
             <OverviewPage
               onNavigate={handleSelectTab}
               onOpenResidence={handleOpenResidence}
@@ -215,13 +266,14 @@ function MainAppContent() {
               onOpenAddBuilding={handleOpenAddBuilding}
             />
           )}
-          {effectiveTab === 'buildings' && activePermissions.buildings.view && (
+          {!isSeoLocked && effectiveTab === 'buildings' && activePermissions.buildings.view && (
             <BuildingsPage
               initialOpenCreate={targetAddBuilding}
               onConsumeInitial={() => setTargetAddBuilding(false)}
             />
           )}
-          {effectiveTab === 'tenants' &&
+          {!isSeoLocked &&
+            effectiveTab === 'tenants' &&
             (activePermissions.rooms.view || activePermissions.residence.view) && (
               <TenantsPage
                 initialVehicleOnly={targetTenantsVehicleOnly}
@@ -229,7 +281,7 @@ function MainAppContent() {
                 onOpenRoom={handleOpenRoom}
               />
             )}
-          {effectiveTab === 'rooms' && activePermissions.rooms.view && (
+          {!isSeoLocked && effectiveTab === 'rooms' && activePermissions.rooms.view && (
             <RoomsPage
               onNavigate={handleSelectTab}
               initialRoomId={targetRoomId}
@@ -242,19 +294,21 @@ function MainAppContent() {
               }}
             />
           )}
-          {effectiveTab === 'utility_closing' && activePermissions.rooms.view && (
-            <UtilityClosingPage
-              onNavigate={handleSelectTab}
-              initialBuildingId={targetRoomsBuildingId}
-              onConsumeInitial={() => {
-                setTargetRoomsBuildingId(null);
-              }}
-            />
-          )}
-          {effectiveTab === 'room_history' && activePermissions.rooms.view && (
+          {!isSeoLocked &&
+            effectiveTab === 'utility_closing' &&
+            activePermissions.rooms.view && (
+              <UtilityClosingPage
+                onNavigate={handleSelectTab}
+                initialBuildingId={targetRoomsBuildingId}
+                onConsumeInitial={() => {
+                  setTargetRoomsBuildingId(null);
+                }}
+              />
+            )}
+          {!isSeoLocked && effectiveTab === 'room_history' && activePermissions.rooms.view && (
             <RoomHistoryPage onOpenRoom={handleOpenRoom} />
           )}
-          {effectiveTab === 'residence' && activePermissions.residence.view && (
+          {!isSeoLocked && effectiveTab === 'residence' && activePermissions.residence.view && (
             <ResidencePage
               initialResidenceId={targetResidenceId}
               initialRoomId={targetResidenceRoomId}
@@ -264,12 +318,19 @@ function MainAppContent() {
               }}
             />
           )}
-          {effectiveTab === 'assets' && activePermissions.assets.view && <AssetsPage />}
-          {effectiveTab === 'documents' &&
+          {!isSeoLocked && effectiveTab === 'assets' && activePermissions.assets.view && (
+            <AssetsPage />
+          )}
+          {!isSeoLocked &&
+            effectiveTab === 'documents' &&
             (activeAccount.role === 'admin' || (activePermissions.documents?.view ?? true)) && (
               <DocumentArchivePage />
             )}
-          {effectiveTab === 'accounts' &&
+          {effectiveTab === 'seo_portal' && permittedTabs.includes('seo_portal') && (
+            <SeoPortalPage />
+          )}
+          {!isSeoLocked &&
+            effectiveTab === 'accounts' &&
             activeAccount.role === 'admin' &&
             activePermissions.accounts.manage && <AccountsPage />}
         </>
