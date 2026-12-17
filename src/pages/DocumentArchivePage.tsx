@@ -33,6 +33,7 @@ import {
   isAdminOrSuperAdmin,
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
 import {
   formatFileSize,
   getLocalDocImage,
@@ -1429,60 +1430,34 @@ export function DocumentArchivePage() {
       )}
 
       {/* Confirm Delete Dialog */}
-      {confirmDeleteItem && (
-        <div
-          className="fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-[2px] flex items-center justify-center p-4"
-          onClick={() => setConfirmDeleteItem(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white w-full max-w-sm rounded-2xl border border-[#D9EFF1] shadow-xl p-5 space-y-4"
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-base font-bold text-[#0F292E]">Xác nhận xóa hồ sơ</h3>
-                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                  Bạn có chắc muốn xóa tệp{' '}
-                  <span className="font-semibold text-[#0F292E]">
-                    {confirmDeleteItem.fileName}
-                  </span>{' '}
-                  khỏi Lưu trữ hồ sơ không?
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteItem(null)}
-                className="min-h-[38px] px-4 py-1.5 rounded-xl border border-[#D9EFF1] text-xs font-semibold text-slate-700 hover:bg-[#F4FAFB]"
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const id = confirmDeleteItem.id;
-                  setConfirmDeleteItem(null);
-                  setSelectedIds((prev) => {
-                    const next = new Set(prev);
-                    next.delete(id);
-                    return next;
-                  });
-                  void deleteArchiveDocument(id);
-                }}
-                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-              >
-                Xóa tệp
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDeleteModal
+        open={Boolean(confirmDeleteItem)}
+        title="Xóa hồ sơ lưu trữ"
+        description={
+          confirmDeleteItem ? (
+            <>
+              Tệp{' '}
+              <strong className="text-[#0F292E] break-all">
+                {confirmDeleteItem.fileName}
+              </strong>{' '}
+              sẽ bị xóa khỏi Lưu trữ hồ sơ trên toàn hệ thống.
+            </>
+          ) : null
+        }
+        confirmText={confirmDeleteItem?.fileName.trim() || 'XOA TEP'}
+        onClose={() => setConfirmDeleteItem(null)}
+        onConfirm={async () => {
+          if (!confirmDeleteItem) return;
+          const id = confirmDeleteItem.id;
+          await deleteArchiveDocument(id);
+          setSelectedIds((prev) => {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          });
+          setConfirmDeleteItem(null);
+        }}
+      />
     </div>
   );
 }

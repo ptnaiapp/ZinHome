@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, LogOut, ShieldAlert } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { ConfirmDeleteProvider } from './components/ConfirmDeleteModal';
 import { Layout } from './components/Layout';
 import { BrandSplashScreen, LoginScreen } from './components/LoginScreen';
 import { StoreProvider, useStore } from './context/StoreContext';
@@ -343,7 +344,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <StoreProvider>
-        <MainAppContent />
+        <ConfirmDeleteProvider>
+          <MainAppContent />
+        </ConfirmDeleteProvider>
       </StoreProvider>
     </ErrorBoundary>
   );

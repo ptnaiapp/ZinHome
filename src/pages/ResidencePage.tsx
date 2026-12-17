@@ -23,6 +23,7 @@ import {
   getLocalDocImage,
 } from '../lib/documentStorage';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import { useConfirmDelete } from '../components/ConfirmDeleteModal';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -62,6 +63,7 @@ export function ResidencePage({
     deleteResidence,
     showToast,
   } = useStore();
+  const { requestDelete } = useConfirmDelete();
 
   const canCreate = activePermissions.residence.create;
   const canEdit = activePermissions.residence.edit;
@@ -798,9 +800,23 @@ export function ResidencePage({
                 {editingRecord && canDelete ? (
                   <button
                     type="button"
-                    onClick={async () => {
-                      await deleteResidence(editingRecord.id);
-                      setModalOpen(false);
+                    onClick={() => {
+                      const confirmName = editingRecord.tenantName.trim() || 'XOA HO SO';
+                      requestDelete({
+                        title: 'Xóa hồ sơ tạm trú',
+                        subtitle: editingRecord.tenantName || undefined,
+                        description: (
+                          <>
+                            Hồ sơ tạm trú của khách{' '}
+                            <strong>{editingRecord.tenantName || confirmName}</strong> cùng ảnh giấy tờ đính kèm sẽ bị xóa khỏi hệ thống.
+                          </>
+                        ),
+                        confirmText: confirmName,
+                        onConfirm: async () => {
+                          await deleteResidence(editingRecord.id);
+                          setModalOpen(false);
+                        },
+                      });
                     }}
                     className="min-h-[44px] px-3.5 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-semibold inline-flex items-center gap-1.5"
                   >

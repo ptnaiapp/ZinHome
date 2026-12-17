@@ -61,6 +61,7 @@ import { ROOM_PRESET_IMAGES } from '../data/sampleData';
 import { useStore } from '../context/StoreContext';
 import { compressImageFile } from '../lib/documentStorage';
 import { estimateFirestoreDocBytes, MAX_FIRESTORE_DOC_BYTES } from '../lib/firebase';
+import { useConfirmDelete } from './ConfirmDeleteModal';
 
 export type RoomModalTab = 'edit' | 'members' | 'history';
 
@@ -117,8 +118,8 @@ export function RoomActionModal({
   const canEditResExpiry =
     activePermissions.rooms.edit || activePermissions.residence.edit;
 
+  const { requestDelete } = useConfirmDelete();
   const [activeTab, setActiveTab] = useState<RoomModalTab>(initialTab);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [copiedBill, setCopiedBill] = useState(false);
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [showBillingPanel, setShowBillingPanel] = useState(false);
@@ -296,11 +297,27 @@ export function RoomActionModal({
   };
 
   const handleRemoveMember = (memberId: string) => {
-    const filtered = members.filter((m) => m.id !== memberId);
-    if (filtered.length > 0 && !filtered.some((m) => m.isRepresentative)) {
-      filtered[0] = { ...filtered[0], isRepresentative: true };
-    }
-    applyMembersUpdate(filtered);
+    const memberIndex = members.findIndex((m) => m.id === memberId);
+    const target = memberIndex >= 0 ? members[memberIndex] : undefined;
+    const displayName =
+      target?.fullName.trim() || `Thành viên #${memberIndex >= 0 ? memberIndex + 1 : 1}`;
+    requestDelete({
+      title: `Xóa thành viên phòng ${room.code}`,
+      subtitle: building.name,
+      description: (
+        <>
+          Thành viên <strong>{displayName}</strong> cùng thông tin liên hệ và phương tiện của người này sẽ bị xóa khỏi phòng <strong>{room.code}</strong>.
+        </>
+      ),
+      confirmText: displayName,
+      onConfirm: () => {
+        const filtered = members.filter((m) => m.id !== memberId);
+        if (filtered.length > 0 && !filtered.some((m) => m.isRepresentative)) {
+          filtered[0] = { ...filtered[0], isRepresentative: true };
+        }
+        applyMembersUpdate(filtered);
+      },
+    });
   };
 
   const parsedCustomWaterPrice =
@@ -1719,18 +1736,32 @@ export function RoomActionModal({
                                   type="button"
                                   aria-label="Xóa ảnh"
                                   onClick={() => {
-                                    const next = seoImages.filter((_, i) => i !== idx);
-                                    if (next.length === 0 && !presetUrls.has(img) && selectedPresetValue) {
-                                      setSeoImages([selectedPresetValue]);
-                                      setImageUrl(selectedPresetValue);
-                                    } else {
-                                      setSeoImages(next);
-                                      if (next[0] && imageUrl === img) {
-                                        setImageUrl(next[0]);
-                                      } else if (next.length === 0) {
-                                        setImageUrl('');
-                                      }
-                                    }
+                                    const label = `Ảnh ${idx + 1}`;
+                                    requestDelete({
+                                      title: `Xóa ${label.toLowerCase()} phòng ${room.code}`,
+                                      subtitle: building.name,
+                                      description: (
+                                        <>
+                                          <strong>{label}</strong> trong bộ ảnh phòng{' '}
+                                          <strong>{room.code}</strong> sẽ bị xóa khỏi phòng và Trang thông tin SEO sau khi lưu.
+                                        </>
+                                      ),
+                                      confirmText: label,
+                                      onConfirm: () => {
+                                        const next = seoImages.filter((_, i) => i !== idx);
+                                        if (next.length === 0 && !presetUrls.has(img) && selectedPresetValue) {
+                                          setSeoImages([selectedPresetValue]);
+                                          setImageUrl(selectedPresetValue);
+                                        } else {
+                                          setSeoImages(next);
+                                          if (next[0] && imageUrl === img) {
+                                            setImageUrl(next[0]);
+                                          } else if (next.length === 0) {
+                                            setImageUrl('');
+                                          }
+                                        }
+                                      },
+                                    });
                                   }}
                                   className="absolute top-0.5 right-0.5 w-5 h-5 rounded bg-white/90 text-rose-600 flex items-center justify-center shadow-xs"
                                 >
@@ -1969,40 +2000,32 @@ export function RoomActionModal({
                     </button>
                   )}
 
-                  {canDeleteRoom &&
-                    (!confirmDelete ? (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(true)}
-                        className="min-h-[44px] px-3.5 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                        <span>Xóa phòng</span>
-                      </button>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold text-rose-700">
-                          Xóa phòng {room.code}?
-                        </span>
-                        <button
-                          type="button"
-                          onClick={async () => {
+                  {canDeleteRoom && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const confirmName = room.code.trim() || 'XOA PHONG';
+                        requestDelete({
+                          title: `Xóa phòng ${room.code}`,
+                          subtitle: building.name,
+                          description: (
+                            <>
+                              Phòng <strong>{room.code}</strong> cùng dữ liệu thành viên, chỉ số điện nước, lịch sử và tài sản gắn với phòng này sẽ bị xóa khỏi hệ thống.
+                            </>
+                          ),
+                          confirmText: confirmName,
+                          onConfirm: async () => {
                             await deleteRoom(room.id);
                             onClose();
-                          }}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-                        >
-                          Đồng ý xóa
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDelete(false)}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] text-xs font-medium text-slate-700"
-                        >
-                          Hủy
-                        </button>
-                      </div>
-                    ))}
+                          },
+                        });
+                      }}
+                      className="min-h-[44px] px-3.5 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span>Xóa phòng</span>
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex justify-end gap-2.5">
@@ -2574,7 +2597,24 @@ export function RoomActionModal({
                               {canEditRoom && (
                                 <button
                                   type="button"
-                                  onClick={() => deleteRoomHistory(entry.id)}
+                                  onClick={() => {
+                                    const confirmName =
+                                      `Hợp đồng ${entry.occurredAt || ''}`.trim() || 'XOA LICH SU';
+                                    requestDelete({
+                                      title: 'Xóa ghi nhận lịch sử',
+                                      subtitle: `Phòng ${room.code} · ${building.name}`,
+                                      description: (
+                                        <>
+                                          Ghi nhận <strong>Hợp đồng &amp; Tạm trú</strong> ngày{' '}
+                                          <strong>{entry.occurredAt || 'không rõ'}</strong> sẽ bị xóa khỏi lịch sử phòng.
+                                        </>
+                                      ),
+                                      confirmText: confirmName,
+                                      onConfirm: async () => {
+                                        await deleteRoomHistory(entry.id);
+                                      },
+                                    });
+                                  }}
                                   title="Xóa ghi nhận lịch sử"
                                   aria-label="Xóa ghi nhận lịch sử"
                                   className="min-h-[30px] min-w-[30px] rounded-lg border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-400 flex items-center justify-center transition-colors bg-white"
@@ -2622,7 +2662,24 @@ export function RoomActionModal({
                             {canEditRoom && (
                               <button
                                 type="button"
-                                onClick={() => deleteRoomHistory(entry.id)}
+                                onClick={() => {
+                                  const confirmName =
+                                    `Bảo trì ${entry.occurredAt || ''}`.trim() || 'XOA BAO TRI';
+                                  requestDelete({
+                                    title: 'Xóa ghi nhận bảo trì',
+                                    subtitle: `Phòng ${room.code} · ${building.name}`,
+                                    description: (
+                                      <>
+                                        Ghi nhận <strong>Bảo trì / Sửa chữa</strong> ngày{' '}
+                                        <strong>{entry.occurredAt || 'không rõ'}</strong> sẽ bị xóa khỏi lịch sử phòng.
+                                      </>
+                                    ),
+                                    confirmText: confirmName,
+                                    onConfirm: async () => {
+                                      await deleteRoomHistory(entry.id);
+                                    },
+                                  });
+                                }}
                                 title="Xóa ghi nhận bảo trì"
                                 aria-label="Xóa ghi nhận bảo trì"
                                 className="min-h-[30px] min-w-[30px] rounded-lg border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-400 flex items-center justify-center transition-colors"

@@ -61,8 +61,8 @@ export function DistrictFilterBar({
   const btnPadding = compact ? 'min-h-[34px] px-3 py-1 text-xs' : 'min-h-[38px] px-3.5 py-1.5 text-xs sm:text-[13px]';
 
   return (
-    <div className="space-y-2">
-      <div className="flex items-center gap-2 flex-nowrap overflow-x-auto pb-1">
+    <div className="space-y-2 min-w-0 max-w-full">
+      <div className="flex items-center gap-2 flex-nowrap overflow-x-auto pb-1 min-w-0 max-w-full">
         <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 whitespace-nowrap shrink-0 pr-0.5">
           <MapPin className="w-3.5 h-3.5 text-[#0FA9B3]" />
           <span>Quận:</span>

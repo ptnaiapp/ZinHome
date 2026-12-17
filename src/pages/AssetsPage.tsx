@@ -19,6 +19,7 @@ import {
   loadPersistedNavState,
   updatePersistedNavState,
 } from '../lib/navStatePersistence';
+import { useConfirmDelete } from '../components/ConfirmDeleteModal';
 
 const CONDITION_COLOR: Record<AssetCondition, string> = {
   good: 'text-[#0FA9B3]',
@@ -51,6 +52,7 @@ export function AssetsPage() {
     updateAssetCondition,
     deleteAsset,
   } = useStore();
+  const { requestDelete } = useConfirmDelete();
 
   const canCreate = activePermissions.assets.create;
   const canEdit = activePermissions.assets.edit;
@@ -342,7 +344,21 @@ export function AssetsPage() {
                       {canDelete && (
                         <button
                           type="button"
-                          onClick={() => deleteAsset(ast.id)}
+                          onClick={() => {
+                            const confirmName = ast.name.trim() || 'XOA TAI SAN';
+                            requestDelete({
+                              title: `Xóa tài sản ${ast.name}`,
+                              description: (
+                                <>
+                                  Tài sản <strong>{ast.name || confirmName}</strong> sẽ bị xóa khỏi danh sách quản lý tài sản.
+                                </>
+                              ),
+                              confirmText: confirmName,
+                              onConfirm: async () => {
+                                await deleteAsset(ast.id);
+                              },
+                            });
+                          }}
                           aria-label={`Xóa ${ast.name}`}
                           className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
                         >

@@ -40,6 +40,7 @@ import {
   loadPersistedNavState,
   updatePersistedNavState,
 } from '../lib/navStatePersistence';
+import { useConfirmDelete } from '../components/ConfirmDeleteModal';
 
 const ADMIN_ROLE_OPTIONS: AccountRole[] = [
   'admin',
@@ -74,7 +75,7 @@ export function AccountsPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>(
     () => (loadPersistedNavState().accStatus as 'all' | AccountStatus) || 'all'
   );
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const { requestDelete } = useConfirmDelete();
 
   useEffect(() => {
     updatePersistedNavState({
@@ -240,7 +241,6 @@ export function AccountsPage() {
     if (acc.id === activeAccount.id) return;
     if (isAdminOrSuperAdmin(acc) && acc.status === 'active' && activeAdminCount <= 1) return;
     await deleteAccount(acc.id);
-    setConfirmDeleteId(null);
   };
 
   const getScopeSummary = (acc: StaffAccount) => {
@@ -625,35 +625,28 @@ export function AccountsPage() {
                   </div>
 
                   {canDelete && (
-                    <div>
-                      {confirmDeleteId === acc.id ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleConfirmDelete(acc)}
-                            className="min-h-[36px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-                          >
-                            Xác nhận xóa
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] text-xs font-medium text-slate-600 hover:bg-[#F4FAFB]"
-                          >
-                            Hủy
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(acc.id)}
-                          className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Xóa</span>
-                        </button>
-                      )}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const confirmUsername = acc.username.trim() || 'XOA TAI KHOAN';
+                        requestDelete({
+                          title: `Xóa tài khoản @${acc.username}`,
+                          subtitle: acc.fullName,
+                          description: (
+                            <>
+                              Tài khoản <strong>{acc.fullName}</strong> (
+                              <strong>{acc.username}</strong>) sẽ bị xóa khỏi hệ thống và không thể đăng nhập nữa.
+                            </>
+                          ),
+                          confirmText: confirmUsername,
+                          onConfirm: () => handleConfirmDelete(acc),
+                        });
+                      }}
+                      className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Xóa</span>
+                    </button>
                   )}
                 </div>
               </div>

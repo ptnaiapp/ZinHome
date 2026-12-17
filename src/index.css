@@ -12,6 +12,12 @@
 }
 
 @layer base {
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #F4FAFB;
@@ -24,6 +30,7 @@
 }
 
 .zin-card {
+  max-width: 100%;
   background-color: #FFFFFF;
   border: 1px solid #D9EFF1;
   border-radius: 14px;

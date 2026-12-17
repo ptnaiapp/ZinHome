@@ -50,6 +50,7 @@ import { BUILDING_FLOORPLAN_SAMPLE, DEFAULT_HOUSE_RULES } from '../data/sampleDa
 import { DistrictPicker } from './DistrictPicker';
 import { BuildingSchematicPreview } from './BuildingSchematicPreview';
 import { QuickSeoImportModal } from './QuickSeoImportModal';
+import { useConfirmDelete } from './ConfirmDeleteModal';
 
 export type BuildingDetailTab = 'media' | 'info' | 'landlord' | 'pccc' | 'rules';
 
@@ -171,9 +172,9 @@ export function BuildingDetailModal({
     file: BuildingLeaseFile;
     dataUrl: string;
   } | null>(null);
+  const { requestDelete } = useConfirmDelete();
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [showQuickSeoImport, setShowQuickSeoImport] = useState(false);
 
@@ -340,21 +341,35 @@ export function BuildingDetailModal({
     await persistDraftImmediate(next);
   };
 
-  const handleRemoveSlideImage = async (idx: number) => {
-    const removed = draft.images[idx];
-    if (removed?.startsWith('idb_')) {
-      await deleteLocalFileData(removed);
-    }
-    const nextImages = draft.images.filter((_, i) => i !== idx);
-    const nextCover =
-      nextImages.length === 0
-        ? 0
-        : draft.coverImageIndex >= nextImages.length
-          ? 0
-          : draft.coverImageIndex;
-    const next = { ...draft, images: nextImages, coverImageIndex: nextCover };
-    setSlideIdx(Math.max(0, Math.min(idx, nextImages.length - 1)));
-    await persistDraftImmediate(next);
+  const handleRemoveSlideImage = (idx: number) => {
+    const label = `Ảnh ${idx + 1}`;
+    requestDelete({
+      title: `Xóa ${label.toLowerCase()} tòa nhà`,
+      subtitle: draft.name,
+      description: (
+        <>
+          <strong>{label}</strong> trong thư viện ảnh của tòa nhà{' '}
+          <strong>{draft.name}</strong> sẽ bị xóa khỏi hồ sơ và Trang thông tin SEO.
+        </>
+      ),
+      confirmText: label,
+      onConfirm: async () => {
+        const removed = draft.images[idx];
+        if (removed?.startsWith('idb_')) {
+          await deleteLocalFileData(removed);
+        }
+        const nextImages = draft.images.filter((_, i) => i !== idx);
+        const nextCover =
+          nextImages.length === 0
+            ? 0
+            : draft.coverImageIndex >= nextImages.length
+              ? 0
+              : draft.coverImageIndex;
+        const next = { ...draft, images: nextImages, coverImageIndex: nextCover };
+        setSlideIdx(Math.max(0, Math.min(idx, nextImages.length - 1)));
+        await persistDraftImmediate(next);
+      },
+    });
   };
 
   const handleUploadFloorPlan = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -481,13 +496,27 @@ export function BuildingDetailModal({
     document.body.removeChild(link);
   };
 
-  const handleDeleteLeaseFile = async (file: BuildingLeaseFile) => {
-    if (file.fileRef.startsWith('idb_')) {
-      await deleteLocalFileData(file.fileRef);
-    }
-    await persistDraftImmediate({
-      ...draft,
-      leaseFiles: draft.leaseFiles.filter((f) => f.id !== file.id),
+  const handleDeleteLeaseFile = (file: BuildingLeaseFile) => {
+    const confirmName = file.name.trim() || 'XOA HOP DONG';
+    requestDelete({
+      title: 'Xóa tệp hợp đồng thuê',
+      subtitle: draft.name,
+      description: (
+        <>
+          Tệp hợp đồng <strong>{file.name || confirmName}</strong> của tòa nhà{' '}
+          <strong>{draft.name}</strong> sẽ bị xóa khỏi hồ sơ.
+        </>
+      ),
+      confirmText: confirmName,
+      onConfirm: async () => {
+        if (file.fileRef.startsWith('idb_')) {
+          await deleteLocalFileData(file.fileRef);
+        }
+        await persistDraftImmediate({
+          ...draft,
+          leaseFiles: draft.leaseFiles.filter((f) => f.id !== file.id),
+        });
+      },
     });
   };
 
@@ -543,10 +572,25 @@ export function BuildingDetailModal({
     await persistDraftImmediate({ ...draft, pcccItems: nextList });
   };
 
-  const handleDeletePccc = async (id: string) => {
-    await persistDraftImmediate({
-      ...draft,
-      pcccItems: draft.pcccItems.filter((p) => p.id !== id),
+  const handleDeletePccc = (id: string) => {
+    const target = draft.pcccItems.find((p) => p.id === id);
+    const confirmName = target?.name.trim() || 'XOA PCCC';
+    requestDelete({
+      title: 'Xóa thiết bị PCCC',
+      subtitle: draft.name,
+      description: (
+        <>
+          Hạng mục PCCC <strong>{target?.name || confirmName}</strong> của tòa nhà{' '}
+          <strong>{draft.name}</strong> sẽ bị xóa khỏi danh sách theo dõi.
+        </>
+      ),
+      confirmText: confirmName,
+      onConfirm: async () => {
+        await persistDraftImmediate({
+          ...draft,
+          pcccItems: draft.pcccItems.filter((p) => p.id !== id),
+        });
+      },
     });
   };
 
@@ -900,11 +944,24 @@ export function BuildingDetailModal({
                             {canEdit && (
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  if (draft.floorPlanImage.startsWith('idb_')) {
-                                    await deleteLocalFileData(draft.floorPlanImage);
-                                  }
-                                  await persistDraftImmediate({ ...draft, floorPlanImage: '' });
+                                onClick={() => {
+                                  requestDelete({
+                                    title: 'Xóa ảnh mặt bằng tòa nhà',
+                                    subtitle: draft.name,
+                                    description: (
+                                      <>
+                                        Ảnh mặt bằng hiện tại của tòa nhà{' '}
+                                        <strong>{draft.name}</strong> sẽ bị xóa và quay lại hiển thị sơ đồ phòng tự động.
+                                      </>
+                                    ),
+                                    confirmText: 'Ảnh mặt bằng',
+                                    onConfirm: async () => {
+                                      if (draft.floorPlanImage.startsWith('idb_')) {
+                                        await deleteLocalFileData(draft.floorPlanImage);
+                                      }
+                                      await persistDraftImmediate({ ...draft, floorPlanImage: '' });
+                                    },
+                                  });
                                 }}
                                 aria-label="Xóa ảnh mặt bằng để hiển thị sơ đồ phòng"
                                 title="Xóa ảnh mặt bằng để dùng sơ đồ phòng"
@@ -1956,39 +2013,33 @@ export function BuildingDetailModal({
         {/* Modal Footer */}
         <div className="px-5 py-3.5 border-t border-[#D9EFF1] bg-slate-50/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div>
-            {canDelete && (!confirmDelete ? (
+            {canDelete && (
               <button
                 type="button"
-                onClick={() => setConfirmDelete(true)}
+                onClick={() => {
+                  const confirmName = building.name.trim() || 'XOA TOA NHA';
+                  requestDelete({
+                    title: `Xóa tòa nhà ${building.name}`,
+                    subtitle: `${liveRoomCount} phòng thuộc tòa nhà này`,
+                    description: (
+                      <>
+                        Tòa nhà <strong>{building.name}</strong> cùng toàn bộ{' '}
+                        <strong className="tabular-nums">{liveRoomCount} phòng</strong>, thông tin khách thuê, chi phí, tạm trú và tài sản liên quan sẽ bị xóa khỏi hệ thống.
+                      </>
+                    ),
+                    confirmText: confirmName,
+                    onConfirm: async () => {
+                      await deleteBuilding(building.id);
+                      onClose();
+                    },
+                  });
+                }}
                 className="min-h-[42px] px-3.5 py-2 rounded-xl border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 text-xs font-semibold inline-flex items-center gap-1.5"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Xóa tòa nhà</span>
               </button>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-rose-700">
-                  Xóa tòa nhà và toàn bộ {liveRoomCount} phòng?
-                </span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await deleteBuilding(building.id);
-                    onClose();
-                  }}
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold"
-                >
-                  Xác nhận xóa
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(false)}
-                  className="min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs font-medium text-slate-700"
-                >
-                  Hủy
-                </button>
-              </div>
-            ))}
+            )}
           </div>
 
           <div className="flex items-center gap-2.5 ml-auto">

@@ -234,7 +234,7 @@ export function BuildingSchematicPreview({
             {/* Left Floor Tag Column */}
             <div
               className={`shrink-0 bg-[#E6F7F8]/80 border-r border-[#D9EFF1] flex flex-col items-center justify-center text-center ${
-                compact ? 'w-14 px-1 py-1.5 gap-0.5' : 'w-24 sm:w-28 px-2 py-2.5 gap-1'
+                compact ? 'w-14 px-1 py-1.5 gap-0.5' : 'w-20 sm:w-28 px-1.5 sm:px-2 py-2.5 gap-1'
               }`}
             >
               <span
@@ -256,19 +256,25 @@ export function BuildingSchematicPreview({
             {/* Right Floor Canvas: Rooms + Inline Features + Corridor Strips */}
             <div
               className={`flex-1 min-w-0 flex flex-col justify-between ${
-                compact ? 'p-1.5 gap-1' : 'p-2.5 gap-2'
+                compact ? 'p-1.5 gap-1' : 'p-2 sm:p-2.5 gap-2'
               }`}
             >
               {floorRooms.length === 0 && inlineItems.length === 0 ? (
                 <div
-                  className={`rounded-lg border border-dashed border-[#D9EFF1] bg-[#F4FAFB]/70 flex items-center justify-center text-slate-400 font-medium ${
+                  className={`rounded-lg border border-dashed border-[#D9EFF1] bg-[#F4FAFB]/70 flex items-center justify-center text-slate-400 font-medium text-center ${
                     compact ? 'min-h-[38px] text-[10px] px-2' : 'min-h-[64px] text-xs px-3'
                   }`}
                 >
                   Chưa có phòng ở {label}
                 </div>
               ) : (
-                <div className={`flex flex-wrap items-stretch ${compact ? 'gap-1' : 'gap-2'}`}>
+                <div
+                  className={
+                    compact
+                      ? 'flex flex-wrap items-stretch gap-1 min-w-0'
+                      : 'grid grid-cols-2 sm:grid-cols-3 gap-2 min-w-0'
+                  }
+                >
                   {inlineItems.map((item) => {
                     if (item.kind === 'room') {
                       const visual = getSchematicTileVisual(item.room);
@@ -278,7 +284,7 @@ export function BuildingSchematicPreview({
                           className={`rounded-lg flex flex-col justify-between min-w-0 ${visual.cardClass} ${
                             compact
                               ? 'flex-1 min-w-[66px] max-w-[128px] px-1.5 py-1 gap-0.5'
-                              : 'flex-1 min-w-[104px] px-2.5 py-2 gap-1'
+                              : 'w-full min-w-0 px-2 sm:px-2.5 py-1.5 sm:py-2 gap-1'
                           }`}
                         >
                           <div className="flex items-center justify-between gap-1 min-w-0">
@@ -330,7 +336,7 @@ export function BuildingSchematicPreview({
                           isHallway
                             ? 'border-[#0FA9B3]/60 bg-[#E6F7F8]/60'
                             : 'border-[#B2E5E8] bg-[#F4FAFB]'
-                        } ${compact ? 'w-[54px] px-1 py-1 gap-0.5' : 'w-[88px] px-1.5 py-2 gap-1'}`}
+                        } ${compact ? 'w-[54px] px-1 py-1 gap-0.5' : 'w-full min-w-0 px-1.5 py-2 gap-1'}`}
                       >
                         <div
                           className={`${
@@ -367,13 +373,15 @@ export function BuildingSchematicPreview({
               {stripFeatures.map((stripFt) => (
                 <div
                   key={stripFt.id}
-                  className={`rounded border border-dashed border-[#B2E5E8] bg-[#F4FAFB] text-[#0B8A93]/90 flex items-center justify-between font-bold uppercase tracking-[0.18em] ${
-                    compact ? 'h-4 px-2 text-[8px]' : 'h-6 px-3 text-[10px]'
+                  className={`rounded border border-dashed border-[#B2E5E8] bg-[#F4FAFB] text-[#0B8A93]/90 flex items-center justify-between font-bold uppercase min-w-0 overflow-hidden ${
+                    compact
+                      ? 'h-4 px-2 text-[8px] tracking-[0.14em]'
+                      : 'h-6 px-2 sm:px-3 text-[9px] sm:text-[10px] tracking-[0.12em] sm:tracking-[0.18em]'
                   }`}
                 >
-                  <span aria-hidden="true">•••</span>
-                  <span>{stripFt.label || 'HÀNH LANG'}</span>
-                  <span aria-hidden="true">•••</span>
+                  <span aria-hidden="true" className="shrink-0">•••</span>
+                  <span className="truncate px-1">{stripFt.label || 'HÀNH LANG'}</span>
+                  <span aria-hidden="true" className="shrink-0">•••</span>
                 </div>
               ))}
             </div>
@@ -383,8 +391,8 @@ export function BuildingSchematicPreview({
 
       {/* Basement Footer Strip: HẦM XE */}
       <div
-        className={`bg-[#0F292E] text-white flex items-center justify-between gap-2 shrink-0 ${
-          compact ? 'px-2.5 py-1.5' : 'px-4 py-2.5'
+        className={`bg-[#0F292E] text-white flex flex-wrap items-center justify-between gap-2 shrink-0 ${
+          compact ? 'px-2.5 py-1.5' : 'px-3 sm:px-4 py-2.5'
         }`}
       >
         <div className="flex items-center gap-1.5">

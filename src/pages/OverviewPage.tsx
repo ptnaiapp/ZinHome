@@ -56,6 +56,7 @@ import {
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { ZinHomeBrandMark } from '../components/ZinHomeBrandMark';
+import { useConfirmDelete } from '../components/ConfirmDeleteModal';
 
 interface OverviewPageProps {
   onNavigate: (tab: NavTab) => void;
@@ -135,6 +136,7 @@ export function OverviewPage({
     syncing,
     retryCloudConnection,
   } = useStore();
+  const { requestDelete } = useConfirmDelete();
 
   const canViewFinance = activePermissions.overview.viewProfitAndExpenses;
   const canCalcBilling = activePermissions.rooms.calculateBilling;
@@ -3081,7 +3083,24 @@ export function OverviewPage({
                             </span>
                             <button
                               type="button"
-                              onClick={() => deleteExpense(exp.id)}
+                              onClick={() => {
+                                const confirmName = exp.title.trim() || 'XOA CHI PHI';
+                                requestDelete({
+                                  title: 'Xóa khoản chi phí',
+                                  subtitle: `${bld?.name || 'Toàn hệ thống'} · ${formatVND(exp.amount)}`,
+                                  description: (
+                                    <>
+                                      Khoản chi <strong>{exp.title || confirmName}</strong> trị giá{' '}
+                                      <strong className="tabular-nums">{formatVND(exp.amount)}</strong>{' '}
+                                      ({exp.expenseDate}) sẽ bị xóa khỏi sổ thu chi lãi lỗ.
+                                    </>
+                                  ),
+                                  confirmText: confirmName,
+                                  onConfirm: async () => {
+                                    await deleteExpense(exp.id);
+                                  },
+                                });
+                              }}
                               aria-label={`Xóa khoản chi ${exp.title}`}
                               className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
                             >

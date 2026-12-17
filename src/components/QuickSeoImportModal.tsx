@@ -25,6 +25,7 @@ import { useStore } from '../context/StoreContext';
 import { compressImageFile } from '../lib/documentStorage';
 import { estimateFirestoreDocBytes, MAX_FIRESTORE_DOC_BYTES } from '../lib/firebase';
 import { parseRawSeoListingText } from '../lib/seoListingParser';
+import { useConfirmDelete } from './ConfirmDeleteModal';
 
 interface QuickSeoImportModalProps {
   initialBuildingId?: string;
@@ -44,6 +45,7 @@ export function QuickSeoImportModal({
     updateBuildingSeoCommission,
     showToast,
   } = useStore();
+  const { requestDelete } = useConfirmDelete();
 
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>(
     () => initialBuildingId || buildings[0]?.id || ''
@@ -666,9 +668,22 @@ export function QuickSeoImportModal({
                     )}
                     <button
                       type="button"
-                      onClick={() =>
-                        setImages((prev) => prev.filter((_, i) => i !== idx))
-                      }
+                      onClick={() => {
+                        const label = `Ảnh ${idx + 1}`;
+                        requestDelete({
+                          title: `Xóa ${label.toLowerCase()}`,
+                          subtitle: code.trim() ? `Phòng ${code.trim()}` : selectedBuilding?.name,
+                          description: (
+                            <>
+                              <strong>{label}</strong> sẽ bị xóa khỏi danh sách hình ảnh đang nhập.
+                            </>
+                          ),
+                          confirmText: label,
+                          onConfirm: () => {
+                            setImages((prev) => prev.filter((_, i) => i !== idx));
+                          },
+                        });
+                      }}
                       aria-label="Xóa ảnh"
                       className="absolute top-1 right-1 w-6 h-6 rounded-md bg-white/90 text-rose-600 flex items-center justify-center opacity-85 hover:opacity-100"
                     >

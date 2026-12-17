@@ -239,7 +239,7 @@ export function Layout({
   const isOverviewTab = activeTab === 'overview';
 
   return (
-    <div className={`min-h-screen bg-[#F4FAFB] text-[#0F292E] flex flex-col ${isSeoOnlyUser ? '' : 'md:flex-row'}`}>
+    <div className={`min-h-screen max-w-full overflow-x-clip bg-[#F4FAFB] text-[#0F292E] flex flex-col ${isSeoOnlyUser ? '' : 'md:flex-row'}`}>
       {/* Desktop / Tablet Left Sidebar (hidden for SEO-locked accounts) */}
       {!isSeoOnlyUser && (
         <aside className="hidden md:flex md:w-64 lg:w-68 shrink-0 flex-col bg-white border-r border-[#D9EFF1] sticky top-0 h-screen">
@@ -409,12 +409,12 @@ export function Layout({
       )}
 
       {/* Main Content Viewport */}
-      <main className={`flex-1 min-w-0 ${isSeoOnlyUser ? 'pb-28 md:pb-28' : 'pb-24 md:pb-10'}`}>
+      <main className={`flex-1 min-w-0 max-w-full overflow-x-clip ${isSeoOnlyUser ? 'pb-28 md:pb-28' : 'pb-28 md:pb-10'}`}>
         <div
           className={
             isOverviewTab
-              ? 'max-w-7xl mx-auto px-0 pt-0 pb-5 md:px-6 lg:px-8 lg:py-7 space-y-5'
-              : 'max-w-7xl mx-auto px-4 py-5 sm:px-6 lg:px-8 lg:py-7 space-y-5'
+              ? 'max-w-7xl w-full min-w-0 mx-auto px-0 pt-0 pb-5 md:px-6 lg:px-8 lg:py-7 space-y-5'
+              : 'max-w-7xl w-full min-w-0 mx-auto px-3.5 py-5 sm:px-6 lg:px-8 lg:py-7 space-y-5'
           }
         >
           {/* Firestore Error Banner */}
@@ -462,7 +462,7 @@ export function Layout({
                   type="button"
                   disabled={syncing}
                   onClick={syncLocalDataToFirebase}
-                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shrink-0 whitespace-nowrap"
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-60 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 shrink-0 whitespace-normal sm:whitespace-nowrap text-center"
                 >
                   <CloudUpload className="w-4 h-4 shrink-0" />
                   <span>

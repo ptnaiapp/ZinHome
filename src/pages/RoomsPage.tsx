@@ -51,6 +51,7 @@ import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
 import { BuildingDetailModal, BuildingDetailTab } from '../components/BuildingDetailModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { QuickSeoImportModal } from '../components/QuickSeoImportModal';
+import { ConfirmDeleteModal, useConfirmDelete } from '../components/ConfirmDeleteModal';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -218,6 +219,7 @@ export function RoomsPage({
     reorderRoomsLayout,
     showToast,
   } = useStore();
+  const { requestDelete } = useConfirmDelete();
 
   const canViewBuildings = activePermissions.buildings.view;
   const canEditBuilding = activePermissions.buildings.edit;
@@ -1141,7 +1143,7 @@ export function RoomsPage({
     );
   };
 
-  const handleDeleteFloorFeature = async (floorNum: number, featureId: string) => {
+  const handleDeleteFloorFeature = (floorNum: number, featureId: string) => {
     if (!activeBuilding || !canManageFloors) return;
     const roomsCount = buildingRooms.filter(
       (r) => Math.max(0, Math.round(Number(r.floor) || 0)) === floorNum
@@ -1151,22 +1153,39 @@ export function RoomsPage({
       name: getDefaultFloorLabel(floorNum),
     };
     const currentFeatures = getEffectiveFloorFeatures(floorCfg, roomsCount);
-    const nextFeatures = currentFeatures.filter((ft) => ft.id !== featureId);
+    const targetFeature = currentFeatures.find((ft) => ft.id === featureId);
+    if (!targetFeature) return;
+    const isHallway = targetFeature.type === 'hallway';
+    const featureLabel =
+      targetFeature.label?.trim() || (isHallway ? 'HÀNH LANG' : 'Thang bộ · Thang máy');
 
-    const nextFloors = buildingFloorConfigs.some((f) => f.floor === floorNum)
-      ? buildingFloorConfigs.map((f) =>
-          f.floor === floorNum ? { ...f, features: nextFeatures } : f
-        )
-      : [
-          ...buildingFloorConfigs,
-          { floor: floorNum, name: getDefaultFloorLabel(floorNum), features: nextFeatures },
-        ].sort((a, b) => a.floor - b.floor);
+    requestDelete({
+      title: `Xóa ${featureLabel}`,
+      subtitle: `${floorCfg.name} · ${activeBuilding.name}`,
+      description: (
+        <>
+          Khối tiện ích <strong>{featureLabel}</strong> tại <strong>{floorCfg.name}</strong> sẽ bị xóa khỏi sơ đồ mặt bằng.
+        </>
+      ),
+      confirmText: featureLabel,
+      onConfirm: async () => {
+        const nextFeatures = currentFeatures.filter((ft) => ft.id !== featureId);
+        const nextFloors = buildingFloorConfigs.some((f) => f.floor === floorNum)
+          ? buildingFloorConfigs.map((f) =>
+              f.floor === floorNum ? { ...f, features: nextFeatures } : f
+            )
+          : [
+              ...buildingFloorConfigs,
+              { floor: floorNum, name: getDefaultFloorLabel(floorNum), features: nextFeatures },
+            ].sort((a, b) => a.floor - b.floor);
 
-    await saveBuildingFloors(
-      activeBuilding.id,
-      nextFloors,
-      `Đã xóa khối tiện ích khỏi ${floorCfg.name}`
-    );
+        await saveBuildingFloors(
+          activeBuilding.id,
+          nextFloors,
+          `Đã xóa khối tiện ích khỏi ${floorCfg.name}`
+        );
+      },
+    });
   };
 
   const handleDragItemPointerDown = (
@@ -1469,7 +1488,7 @@ export function RoomsPage({
         aria-label={
           isSortMode ? `Kéo thả phòng ${room.code}` : `Mở chi tiết phòng ${room.code}`
         }
-        className={`relative flex-1 min-w-[104px] min-h-[82px] rounded-xl px-2.5 py-2 flex flex-col justify-between gap-1 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3] ${
+        className={`relative w-full min-w-0 min-h-[82px] rounded-xl px-2 sm:px-2.5 py-1.5 sm:py-2 flex flex-col justify-between gap-1 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3] ${
           visual.cardClass
         } ${
           isSortMode
@@ -1502,7 +1521,7 @@ export function RoomsPage({
             isSortMode ? 'pointer-events-none' : ''
           }`}
         >
-          <span className="text-sm font-extrabold text-[#0F292E] leading-tight truncate">
+          <span className="text-xs sm:text-sm font-extrabold text-[#0F292E] leading-tight truncate">
             {room.code}
           </span>
           {isSortMode ? (
@@ -1518,11 +1537,11 @@ export function RoomsPage({
             isSortMode ? 'pointer-events-none' : ''
           }`}
         >
-          <span className="text-xs font-extrabold text-[#0F292E] whitespace-nowrap">
+          <span className="text-[11px] sm:text-xs font-extrabold text-[#0F292E] whitespace-nowrap">
             {formatCompactRent(room.rentPrice)}
           </span>
           <span
-            className={`text-[10px] font-bold truncate ${visual.statusTextClass}`}
+            className={`text-[9px] sm:text-[10px] font-bold truncate ${visual.statusTextClass}`}
           >
             {visual.statusLabel}
           </span>
@@ -1534,7 +1553,7 @@ export function RoomsPage({
             isSortMode ? 'pointer-events-none' : ''
           }`}
         >
-          <p className="text-[11px] font-medium text-slate-600 truncate leading-tight">
+          <p className="text-[10px] sm:text-[11px] font-medium text-slate-600 truncate leading-tight">
             {visual.subText}
           </p>
           {room.status === 'vacant' &&
@@ -1672,7 +1691,7 @@ export function RoomsPage({
             showToast('Đã bật Sắp xếp sơ đồ — kéo thả hoặc bấm × để xóa khối tiện ích');
           }
         }}
-        className={`relative w-[84px] sm:w-[94px] min-h-[82px] shrink-0 rounded-xl border border-dashed px-1.5 py-2 flex flex-col items-center justify-center text-center gap-1 transition-all ${
+        className={`relative w-full min-w-0 min-h-[82px] rounded-xl border border-dashed px-1.5 py-2 flex flex-col items-center justify-center text-center gap-1 transition-all ${
           isHallway
             ? 'border-[#0FA9B3]/60 bg-[#E6F7F8]/55'
             : 'border-[#B2E5E8] bg-[#F4FAFB]/95'
@@ -1744,7 +1763,7 @@ export function RoomsPage({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 max-w-full overflow-x-clip">
       {/* Header */}
       <div>
         <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
@@ -1757,7 +1776,7 @@ export function RoomsPage({
 
       {/* District Quick Filter + Building Selector Tabs */}
       {buildings.length > 0 && (
-        <div className="space-y-2.5">
+        <div className="space-y-2.5 min-w-0 max-w-full">
           <DistrictFilterBar
             buildings={buildings}
             selectedDistrict={selectedDistrict}
@@ -1766,7 +1785,7 @@ export function RoomsPage({
           />
 
           {buildingsInDistrict.length > 0 && (
-            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 min-w-0 max-w-full">
               {buildingsInDistrict.map((bld) => {
                 const active = activeBuilding?.id === bld.id;
                 const roomCount = rooms.filter((r) => r.buildingId === bld.id).length;
@@ -1838,7 +1857,7 @@ export function RoomsPage({
       ) : (
         <>
           {/* Active Building Toolbar Strip + Sort Layout Toggle */}
-          <div className="zin-card px-4 py-3 sm:px-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+          <div className="zin-card max-w-full overflow-hidden px-4 py-3 sm:px-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
             <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 min-w-0">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-[#0F292E] min-w-0">
                 <MapPin className="w-4 h-4 text-[#0FA9B3] shrink-0" />
@@ -1849,61 +1868,57 @@ export function RoomsPage({
                 )}
                 <span className="truncate">{activeBuilding.address}</span>
               </div>
-              <span className="text-xs text-slate-500 tabular-nums whitespace-nowrap">
+              <span className="text-xs text-slate-500 tabular-nums">
                 {buildingRooms.length} phòng · {statusCounts.occupied + statusCounts.expiring} đang ở ·{' '}
                 {statusCounts.vacant} trống
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 w-full lg:w-auto">
-              {(canCreateRoom || canManageFloors) && (
-                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                  {canCreateRoom && (
+            <div className="flex flex-wrap items-center gap-2 min-w-0 w-full lg:w-auto lg:justify-end">
+              {canCreateRoom && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleOpenAddModal}
+                    className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span>Thêm phòng</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickSeoImport(true)}
+                    className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#FEF3C7]/85 hover:bg-[#FEF3C7] border border-[#F59E0B]/50 text-[#92400E] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap text-center"
+                  >
+                    <Megaphone className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+                    <span>+ Nhập nhanh nguồn hàng</span>
+                  </button>
+                </>
+              )}
+
+              {canManageFloors && (
+                <button
+                  type="button"
+                  onClick={handleToggleSortMode}
+                  aria-pressed={isSortMode}
+                  className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                    isSortMode
+                      ? 'bg-[#F59E0B] border-[#F59E0B] text-white hover:bg-amber-600'
+                      : 'bg-[#F4FAFB] border-[#B2E5E8] text-[#0B8A93] hover:bg-[#E6F7F8]'
+                  }`}
+                >
+                  {isSortMode ? (
                     <>
-                      <button
-                        type="button"
-                        onClick={handleOpenAddModal}
-                        className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <Plus className="w-4 h-4 shrink-0" />
-                        <span>Thêm phòng</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowQuickSeoImport(true)}
-                        className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#FEF3C7]/85 hover:bg-[#FEF3C7] border border-[#F59E0B]/50 text-[#92400E] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                      >
-                        <Megaphone className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
-                        <span>+ Nhập nhanh nguồn hàng</span>
-                      </button>
+                      <Check className="w-4 h-4 shrink-0" />
+                      <span>Xong sắp xếp</span>
+                    </>
+                  ) : (
+                    <>
+                      <ArrowUpDown className="w-4 h-4 shrink-0" />
+                      <span>Sắp xếp sơ đồ</span>
                     </>
                   )}
-
-                  {canManageFloors && (
-                    <button
-                      type="button"
-                      onClick={handleToggleSortMode}
-                      aria-pressed={isSortMode}
-                      className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                        isSortMode
-                          ? 'bg-[#F59E0B] border-[#F59E0B] text-white hover:bg-amber-600'
-                          : 'bg-[#F4FAFB] border-[#B2E5E8] text-[#0B8A93] hover:bg-[#E6F7F8]'
-                      }`}
-                    >
-                      {isSortMode ? (
-                        <>
-                          <Check className="w-4 h-4 shrink-0" />
-                          <span>Xong sắp xếp</span>
-                        </>
-                      ) : (
-                        <>
-                          <ArrowUpDown className="w-4 h-4 shrink-0" />
-                          <span>Sắp xếp sơ đồ</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
+                </button>
               )}
 
               {canViewBuildings && (activeBuilding || onNavigate) && (
@@ -1916,7 +1931,7 @@ export function RoomsPage({
                       onNavigate('buildings');
                     }
                   }}
-                  className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-white border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                  className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-white border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <Settings2 className="w-4 h-4 text-[#0FA9B3] shrink-0" />
                   <span>Giá & Hồ sơ tòa nhà</span>
@@ -1927,10 +1942,10 @@ export function RoomsPage({
 
           {/* Sort Mode Controls Banner */}
           {isSortMode && (
-            <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 text-xs sm:text-sm">
+            <div className="max-w-full overflow-hidden px-4 py-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 text-xs sm:text-sm">
               <div className="flex items-start sm:items-center gap-2 min-w-0">
                 <GripVertical className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5 sm:mt-0" />
-                <div className="space-y-0.5">
+                <div className="space-y-0.5 min-w-0">
                   <span>
                     <strong>Đang bật Sắp xếp sơ đồ:</strong> Chạm giữ và kéo phòng, thang máy hoặc hành lang để đổi vị trí hoặc chuyển tầng; dùng nút trên từng tầng để thêm/xóa khối tiện ích.
                   </span>
@@ -1955,11 +1970,11 @@ export function RoomsPage({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <div
                   role="group"
                   aria-label="Kiểu kéo thả"
-                  className="inline-flex items-center p-0.5 rounded-lg bg-white border border-amber-300"
+                  className="inline-flex flex-wrap items-center p-0.5 rounded-lg bg-white border border-amber-300 max-w-full"
                 >
                   <button
                     type="button"
@@ -2011,7 +2026,7 @@ export function RoomsPage({
 
           {/* Status Filter Strip */}
           {!isSortMode && (
-            <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto pb-1">
+            <div className="flex flex-wrap items-center gap-2 max-w-full">
               {(
                 [
                   { id: 'all', label: `Tất cả (${statusCounts.all})`, dot: 'bg-slate-400' },
@@ -2075,9 +2090,9 @@ export function RoomsPage({
           )}
 
           {/* Main Architectural Floor Plan (Left) + Building Policy Panel (Right) */}
-          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start min-w-0 max-w-full">
             {/* Left: Building Cross-Section Schematic + Color Legend */}
-            <div className="xl:col-span-8 space-y-3 min-w-0">
+            <div className="xl:col-span-8 space-y-3 min-w-0 max-w-full">
               {floorSections.length === 0 ? (
                 <div className="zin-card p-8 text-center space-y-3">
                   <p className="text-sm text-slate-500">
@@ -2092,23 +2107,23 @@ export function RoomsPage({
                   </button>
                 </div>
               ) : (
-                <div className="rounded-2xl border-2 border-[#0FA9B3]/40 bg-white overflow-hidden">
+                <div className="w-full max-w-full rounded-2xl border-2 border-[#0FA9B3]/40 bg-white overflow-hidden">
                   {/* Architectural Roof / Elevation Header */}
-                  <div className="bg-[#0F292E] text-white px-4 py-2.5 flex items-center justify-between gap-2">
+                  <div className="bg-[#0F292E] text-white px-3 sm:px-4 py-2.5 flex items-center justify-between gap-2 min-w-0">
                     <div className="flex items-center gap-2 min-w-0">
                       <Building2 className="w-4 h-4 text-[#0FA9B3] shrink-0" />
                       <span className="text-xs sm:text-sm font-bold tracking-wide uppercase truncate">
                         Mặt bằng tầng — {activeBuilding.name}
                       </span>
                     </div>
-                    <span className="text-[11px] font-semibold text-[#B2E5E8] whitespace-nowrap shrink-0 tabular-nums">
+                    <span className="text-[10px] sm:text-[11px] font-semibold text-[#B2E5E8] whitespace-nowrap shrink-0 tabular-nums">
                       {floorSections.length} tầng · {buildingRooms.length} phòng
                     </span>
                   </div>
 
-                  {/* Horizontally scrollable cross-section on narrow mobile screens */}
-                  <div ref={schematicScrollRef} className="overflow-x-auto">
-                    <div className="min-w-[540px] divide-y-2 divide-[#D9EFF1]">
+                  {/* Responsive cross-section fitting cleanly on mobile and desktop */}
+                  <div ref={schematicScrollRef} className="w-full max-w-full overflow-x-hidden">
+                    <div className="w-full max-w-full divide-y-2 divide-[#D9EFF1]">
                       {floorSections.map(
                         ({ floor, label, rooms: floorRooms, inlineItems, stripFeatures, stats }) => {
                           const isFloorHovered =
@@ -2118,7 +2133,7 @@ export function RoomsPage({
                             <div
                               key={floor}
                               data-floor-drop={floor}
-                              className={`flex items-stretch transition-colors ${
+                              className={`flex items-stretch min-w-0 transition-colors ${
                                 isFloorHovered
                                   ? 'bg-[#E6F7F8] ring-2 ring-inset ring-[#0FA9B3]'
                                   : 'bg-white'
@@ -2126,7 +2141,7 @@ export function RoomsPage({
                             >
                               {/* Left Column: Floor Label + Safe Delete Floor button */}
                               <div
-                                className={`w-24 sm:w-28 shrink-0 border-r-2 border-[#D9EFF1] px-2 py-2.5 flex flex-col items-center justify-center text-center gap-1 transition-colors ${
+                                className={`w-20 sm:w-28 shrink-0 border-r-2 border-[#D9EFF1] px-1.5 sm:px-2 py-2.5 flex flex-col items-center justify-center text-center gap-1 transition-colors ${
                                   isFloorHovered
                                     ? 'bg-[#0FA9B3] text-white'
                                     : floor === 0
@@ -2135,7 +2150,7 @@ export function RoomsPage({
                                 }`}
                               >
                                 <span
-                                  className={`text-xs sm:text-sm font-extrabold uppercase tracking-wide ${
+                                  className={`text-xs sm:text-sm font-extrabold uppercase tracking-wide leading-tight break-words w-full ${
                                     isFloorHovered
                                       ? 'text-white'
                                       : floor === 0
@@ -2162,7 +2177,7 @@ export function RoomsPage({
                                       handleOpenDeleteFloorModal(floor, label);
                                     }}
                                     title={`Xóa ${label}`}
-                                    className={`mt-0.5 px-2 py-0.5 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                                    className={`mt-0.5 px-1.5 sm:px-2 py-0.5 rounded-md border text-[9px] sm:text-[10px] font-semibold inline-flex items-center justify-center gap-1 whitespace-nowrap transition-colors ${
                                       isFloorHovered
                                         ? 'border-white/50 bg-white/15 text-white hover:bg-white/25'
                                         : 'border-rose-200 bg-white/90 text-rose-600 hover:bg-rose-50 hover:border-rose-300'
@@ -2175,11 +2190,11 @@ export function RoomsPage({
                               </div>
 
                               {/* Right Area: Ordered Rooms + Draggable Stairs/Hallway + Strip Hallways */}
-                              <div className="flex-1 p-2.5 flex flex-col justify-between gap-2 min-w-0">
+                              <div className="flex-1 p-2 sm:p-2.5 flex flex-col justify-between gap-2 min-w-0">
                                 {floorRooms.length === 0 && inlineItems.length <= 1 ? (
-                                  <div className="flex items-stretch gap-2">
+                                  <div className="flex flex-col sm:flex-row items-stretch gap-2 min-w-0">
                                     <div
-                                      className={`flex-1 min-h-[76px] rounded-xl border-2 border-dashed flex items-center justify-center text-xs font-semibold px-3 text-center ${
+                                      className={`flex-1 min-h-[76px] rounded-xl border-2 border-dashed flex items-center justify-center text-xs font-semibold px-3 py-2 text-center ${
                                         isFloorHovered
                                           ? 'border-[#0FA9B3] bg-white text-[#0B8A93]'
                                           : 'border-[#D9EFF1] bg-[#F4FAFB]/60 text-slate-400'
@@ -2189,14 +2204,18 @@ export function RoomsPage({
                                         ? `Kéo thả phòng vào ${label}`
                                         : `Trống — kéo phòng hoặc thêm phòng vào ${label}`}
                                     </div>
-                                    {inlineItems.map((item) =>
-                                      item.kind === 'room'
-                                        ? renderRoomTile(item.room, floor)
-                                        : renderInlineFeatureBlock(item.feature, floor)
+                                    {inlineItems.length > 0 && (
+                                      <div className="w-full sm:w-32 shrink-0 min-w-0">
+                                        {inlineItems.map((item) =>
+                                          item.kind === 'room'
+                                            ? renderRoomTile(item.room, floor)
+                                            : renderInlineFeatureBlock(item.feature, floor)
+                                        )}
+                                      </div>
                                     )}
                                   </div>
                                 ) : (
-                                  <div className="flex items-stretch gap-2 flex-wrap sm:flex-nowrap min-w-0">
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 min-w-0">
                                     {inlineItems.map((item) =>
                                       item.kind === 'room'
                                         ? renderRoomTile(item.room, floor)
@@ -2245,7 +2264,7 @@ export function RoomsPage({
                                           );
                                         }
                                       }}
-                                      className={`relative h-6 rounded-md border border-dashed px-3 flex items-center justify-between text-[10px] font-bold tracking-[0.2em] transition-all ${
+                                      className={`relative h-6 rounded-md border border-dashed px-2 sm:px-3 flex items-center justify-between text-[9px] sm:text-[10px] font-bold tracking-[0.12em] sm:tracking-[0.2em] min-w-0 overflow-hidden transition-all ${
                                         isSortMode
                                           ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0B8A93] cursor-grab active:cursor-grabbing touch-none select-none'
                                           : 'bg-[#F4FAFB] border-[#B2E5E8] text-[#0B8A93]/85 select-none'
@@ -2253,16 +2272,16 @@ export function RoomsPage({
                                         isStripSwapTarget ? 'ring-2 ring-[#F59E0B] bg-amber-100/70' : ''
                                       }`}
                                     >
-                                      <span className="inline-flex items-center gap-1 pointer-events-none">
+                                      <span className="inline-flex items-center gap-1 pointer-events-none shrink-0">
                                         {isSortMode && (
                                           <GripVertical className="w-3 h-3 text-[#F59E0B]" />
                                         )}
                                         <span aria-hidden="true">•••</span>
                                       </span>
-                                      <span className="pointer-events-none uppercase">
+                                      <span className="pointer-events-none uppercase truncate px-1">
                                         {stripFt.label || 'HÀNH LANG'}
                                       </span>
-                                      <div className="flex items-center gap-1.5">
+                                      <div className="flex items-center gap-1.5 shrink-0">
                                         <span aria-hidden="true" className="pointer-events-none">
                                           •••
                                         </span>
@@ -2316,8 +2335,8 @@ export function RoomsPage({
                       )}
 
                       {/* Basement Footer Band: HẦM XE */}
-                      <div className="bg-[#0F292E] text-white px-4 py-2.5 flex items-center justify-between gap-3">
-                        <div className="flex items-center gap-2">
+                      <div className="bg-[#0F292E] text-white px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 shrink-0">
                           <div className="w-7 h-7 rounded-lg bg-[#0FA9B3]/20 text-[#0FA9B3] flex items-center justify-center shrink-0">
                             <Bike className="w-4 h-4" />
                           </div>
@@ -2326,7 +2345,7 @@ export function RoomsPage({
                           </span>
                         </div>
 
-                        <div className="flex items-center gap-2.5 text-[11px] sm:text-xs text-[#D9EFF1] tabular-nums">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] sm:text-xs text-[#D9EFF1] tabular-nums">
                           <span>{buildingStats.totalVehicles} xe đang gửi</span>
                           <span aria-hidden="true">·</span>
                           <span>
@@ -2372,7 +2391,7 @@ export function RoomsPage({
             </div>
 
             {/* Right / Bottom Panel: Building Service Fees, Utilities & House Rules */}
-            <aside className="xl:col-span-4 zin-card p-4 sm:p-5 space-y-4">
+            <aside className="xl:col-span-4 min-w-0 max-w-full overflow-hidden zin-card p-4 sm:p-5 space-y-4">
               <div className="flex items-start justify-between gap-2 pb-3 border-b border-[#E8F4F5]">
                 <div className="min-w-0">
                   <h2 className="text-base font-bold text-[#0F292E] leading-snug">
@@ -2896,36 +2915,21 @@ export function RoomsPage({
       )}
 
       {/* Delete Room Confirmation Dialog */}
-      {roomPendingDelete && canDeleteRoom && (
-        <div className="fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-2xl border border-[#D9EFF1] shadow-xl p-5 space-y-4">
-            <div className="space-y-1.5">
-              <h2 className="text-base font-bold text-[#0F292E]">
-                Xóa phòng {roomPendingDelete.code}?
-              </h2>
-              <p className="text-sm text-slate-600 leading-relaxed">
-                Phòng {roomPendingDelete.code} cùng dữ liệu thành viên, chỉ số điện nước và tài sản gắn với phòng này sẽ bị xóa khỏi danh sách.
-              </p>
-            </div>
-            <div className="flex justify-end gap-2.5">
-              <button
-                type="button"
-                onClick={() => setRoomPendingDelete(null)}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700 hover:bg-[#F4FAFB]"
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDeleteRoom}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold"
-              >
-                Xác nhận xóa
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDeleteModal
+        open={Boolean(roomPendingDelete && canDeleteRoom)}
+        title={roomPendingDelete ? `Xóa phòng ${roomPendingDelete.code}` : 'Xóa phòng'}
+        subtitle={activeBuilding?.name}
+        description={
+          roomPendingDelete ? (
+            <>
+              Phòng <strong>{roomPendingDelete.code}</strong> cùng dữ liệu thành viên, chỉ số điện nước và tài sản gắn với phòng này sẽ bị xóa khỏi danh sách.
+            </>
+          ) : null
+        }
+        confirmText={roomPendingDelete?.code.trim() || 'XOA PHONG'}
+        onClose={() => setRoomPendingDelete(null)}
+        onConfirm={handleConfirmDeleteRoom}
+      />
 
       {/* Room Detail, Members, Billing & Edit Modal */}
       {syncedActiveRoom && activeBuilding && (
@@ -3094,43 +3098,37 @@ export function RoomsPage({
           .sort((a, b) => b.floor - a.floor);
         const hasRoomsOnFloor = floorPendingDelete.rooms.length > 0;
         const canMoveAndDelete = remainingFloors.length > 0;
+        const confirmLabelText = hasRoomsOnFloor
+          ? `Chuyển ${floorPendingDelete.rooms.length} phòng & Đồng ý xóa`
+          : 'Đồng ý xóa';
 
         return (
-          <div className="fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-            <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl p-5 space-y-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-                    <Trash2 className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-base font-bold text-[#0F292E]">
-                      Xóa {floorPendingDelete.label}?
-                    </h2>
-                    <p className="text-xs text-slate-500 truncate">{activeBuilding.name}</p>
-                  </div>
+          <ConfirmDeleteModal
+            open
+            title={`Xóa ${floorPendingDelete.label}`}
+            subtitle={activeBuilding.name}
+            confirmText={floorPendingDelete.label.trim() || `Tầng ${floorPendingDelete.floor}`}
+            confirmLabel={confirmLabelText}
+            confirmDisabled={isDeletingFloor}
+            hideConfirmInput={!canMoveAndDelete}
+            description={
+              !canMoveAndDelete ? (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
+                  <strong>Không thể xóa tầng duy nhất:</strong> Tòa nhà phải có ít nhất 1 tầng.
+                  {hasRoomsOnFloor
+                    ? ` Tầng này hiện còn ${floorPendingDelete.rooms.length} phòng.`
+                    : ''}{' '}
+                  Hãy bấm <strong>Thêm tầng mới</strong> để tạo tầng khác trước khi xóa{' '}
+                  <strong>{floorPendingDelete.label}</strong>.
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setFloorPendingDelete(null)}
-                  className="min-h-[38px] min-w-[38px] rounded-xl text-slate-500 hover:bg-slate-100 flex items-center justify-center"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {!canMoveAndDelete ? (
-                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2 leading-relaxed">
-                  <p>
-                    <strong>Không thể xóa tầng duy nhất:</strong> Tòa nhà phải có ít nhất 1 tầng.
-                    {hasRoomsOnFloor
-                      ? ` Tầng này hiện còn ${floorPendingDelete.rooms.length} phòng.`
-                      : ''}{' '}
-                    Hãy bấm <strong>+ Thêm tầng</strong> để tạo tầng khác trước khi xóa{' '}
-                    <strong>{floorPendingDelete.label}</strong>.
-                  </p>
-                </div>
-              ) : hasRoomsOnFloor ? (
+              ) : !hasRoomsOnFloor ? (
+                <>
+                  Tầng <strong>{floorPendingDelete.label}</strong> hiện chưa có phòng nào và sẽ bị xóa khỏi sơ đồ tòa nhà trên Cloud Firestore.
+                </>
+              ) : undefined
+            }
+            extraContent={
+              canMoveAndDelete && hasRoomsOnFloor ? (
                 <div className="space-y-3">
                   <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 space-y-2 leading-relaxed">
                     <p>
@@ -3169,49 +3167,26 @@ export function RoomsPage({
                     </select>
                   </div>
                 </div>
-              ) : (
-                <p className="text-sm text-slate-600 leading-relaxed">
-                  Tầng <strong>{floorPendingDelete.label}</strong> hiện chưa có phòng nào. Xác nhận xóa tầng này khỏi sơ đồ tòa nhà trên Cloud Firestore?
-                </p>
-              )}
-
-              <div className="flex justify-end gap-2.5 pt-1">
+              ) : undefined
+            }
+            primaryAction={
+              !canMoveAndDelete ? (
                 <button
                   type="button"
-                  onClick={() => setFloorPendingDelete(null)}
-                  className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700 hover:bg-[#F4FAFB]"
+                  onClick={() => {
+                    setFloorPendingDelete(null);
+                    handleOpenAddFloorModal();
+                  }}
+                  className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold inline-flex items-center gap-1.5"
                 >
-                  Hủy
+                  <Plus className="w-4 h-4" />
+                  <span>Thêm tầng mới</span>
                 </button>
-                {!canMoveAndDelete ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFloorPendingDelete(null);
-                      handleOpenAddFloorModal();
-                    }}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold inline-flex items-center gap-1.5"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Thêm tầng mới</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isDeletingFloor}
-                    onClick={() => void handleConfirmDeleteFloor()}
-                    className="min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold"
-                  >
-                    {isDeletingFloor
-                      ? 'Đang xử lý...'
-                      : hasRoomsOnFloor
-                        ? `Chuyển ${floorPendingDelete.rooms.length} phòng & Xóa tầng`
-                        : 'Xác nhận xóa tầng'}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
+              ) : undefined
+            }
+            onClose={() => setFloorPendingDelete(null)}
+            onConfirm={handleConfirmDeleteFloor}
+          />
         );
       })()}
 

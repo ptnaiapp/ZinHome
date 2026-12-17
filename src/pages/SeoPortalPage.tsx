@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import { useConfirmDelete } from '../components/ConfirmDeleteModal';
 import {
   ACCOUNT_ROLE_META,
   AccountStatus,
@@ -1635,7 +1636,7 @@ function SeoTeamManagementSection({
 }: SeoTeamManagementSectionProps) {
   const [searchText, setSearchText] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>('all');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const { requestDelete } = useConfirmDelete();
   const [editingMember, setEditingMember] = useState<StaffAccount | null>(null);
   const [isNewMember, setIsNewMember] = useState(false);
 
@@ -1958,38 +1959,30 @@ function SeoTeamManagementSection({
                   </button>
                 </div>
 
-                <div>
-                  {confirmDeleteId === m.id ? (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await onDeleteMember(m.id);
-                          setConfirmDeleteId(null);
-                        }}
-                        className="min-h-[36px] px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold"
-                      >
-                        Xác nhận xóa
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="min-h-[36px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] text-xs font-medium text-slate-600 hover:bg-[#F4FAFB]"
-                      >
-                        Hủy
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(m.id)}
-                      className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Xóa</span>
-                    </button>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const confirmUsername = m.username.trim() || 'XOA THANH VIEN';
+                    requestDelete({
+                      title: `Xóa thành viên SEO @${m.username}`,
+                      subtitle: m.fullName,
+                      description: (
+                        <>
+                          Tài khoản thành viên <strong>{m.fullName}</strong> (
+                          <strong>{m.username}</strong>) sẽ bị xóa khỏi nhóm SEO và không thể đăng nhập nữa.
+                        </>
+                      ),
+                      confirmText: confirmUsername,
+                      onConfirm: async () => {
+                        await onDeleteMember(m.id);
+                      },
+                    });
+                  }}
+                  className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Xóa</span>
+                </button>
               </div>
             </div>
           ))}
