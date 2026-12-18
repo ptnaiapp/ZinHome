@@ -236,28 +236,89 @@ export function RoomActionModal({
     };
   }, [members, occupants, manualVehicles]);
 
-  const applyMembersUpdate = (nextMembers: RoomMember[]) => {
+  const applyMembersUpdate = (
+    nextMembers: RoomMember[],
+    options?: {
+      syncRep?: boolean;
+      prevRepName?: string;
+      prevRepPhone?: string;
+      removedMemberName?: string;
+      removedWasRep?: boolean;
+    }
+  ): { autoStatusChanged: 'occupied' | 'vacant' | null } => {
     setMembers(nextMembers);
+    const namedMembers = nextMembers.filter((m) => m.fullName.trim().length > 0);
     const nextOcc = nextMembers.length;
     const nextVeh = countRoomVehicles(nextMembers);
     setOccupants(String(nextOcc));
     setManualVehicles(String(nextVeh));
+
+    const currentTenant = tenantName.trim();
+    const currentPhone = tenantPhone.trim();
+    let nextTenantName = tenantName;
+    let nextTenantPhone = tenantPhone;
+
+    if (nextMembers.length > 0) {
+      const rep = nextMembers.find((m) => m.isRepresentative) || nextMembers[0];
+      const matchesPrevRep = Boolean(
+        options?.prevRepName?.trim() &&
+          currentTenant.toLowerCase() === options.prevRepName.trim().toLowerCase()
+      );
+      const matchesPrevPhone = Boolean(
+        options?.prevRepPhone?.trim() && currentPhone === options.prevRepPhone.trim()
+      );
+      if (options?.syncRep || !currentTenant || matchesPrevRep) {
+        nextTenantName = rep.fullName;
+        setTenantName(rep.fullName);
+      }
+      if (options?.syncRep || !currentPhone || matchesPrevPhone || matchesPrevRep) {
+        nextTenantPhone = rep.phone;
+        setTenantPhone(rep.phone);
+      }
+    } else {
+      const removedMatchesTenant = Boolean(
+        options?.removedMemberName?.trim() &&
+          currentTenant.toLowerCase() === options.removedMemberName.trim().toLowerCase()
+      );
+      if (removedMatchesTenant || options?.removedWasRep) {
+        nextTenantName = '';
+        nextTenantPhone = '';
+        setTenantName('');
+        setTenantPhone('');
+      }
+    }
+
+    let nextStatus: RoomStatus = status;
+    let autoStatusChanged: 'occupied' | 'vacant' | null = null;
+    if (namedMembers.length > 0 && status === 'vacant') {
+      nextStatus = 'occupied';
+      setStatus('occupied');
+      setSeoEnabled(false);
+      autoStatusChanged = 'occupied';
+    } else if (
+      namedMembers.length === 0 &&
+      !nextTenantName.trim() &&
+      (status === 'occupied' || status === 'expiring')
+    ) {
+      nextStatus = 'vacant';
+      setStatus('vacant');
+      setSeoEnabled(room.status === 'vacant' ? room.seoEnabled !== false : true);
+      autoStatusChanged = 'vacant';
+    }
+
     const policyParking = calculateRoomParkingFee(
       {
         ...room,
-        status,
+        status: nextStatus,
+        tenantName: nextTenantName,
+        tenantPhone: nextTenantPhone,
         members: nextMembers,
         vehicleCount: nextVeh,
       },
       building
     );
     setParkingFee(String(policyParking.parkingFee));
-
-    if (nextMembers.length > 0) {
-      const rep = nextMembers.find((m) => m.isRepresentative) || nextMembers[0];
-      setTenantName(rep.fullName);
-      setTenantPhone(rep.phone);
-    }
+    return { autoStatusChanged };
   };
 
   const handleAddMember = (e: React.FormEvent) => {
@@ -275,17 +336,25 @@ export function RoomActionModal({
         isRepresentative: isFirst,
       },
     ];
-    applyMembersUpdate(next);
+    const { autoStatusChanged } = applyMembersUpdate(next);
     setNewMemberName('');
     setNewMemberPhone('');
     setNewMemberVehicleType('Xe tay ga');
     setNewMemberPlate('');
-    showToast('Đã thêm thành viên vào phòng (nhấn Lưu để cập nhật)');
+    showToast(
+      autoStatusChanged === 'occupied'
+        ? 'Đã thêm thành viên & chuyển phòng sang Đang ở (nhấn Lưu để đồng bộ Cloud)'
+        : 'Đã thêm thành viên vào phòng (nhấn Lưu để cập nhật)'
+    );
   };
 
   const handleUpdateMember = (memberId: string, patch: Partial<RoomMember>) => {
+    const prevRep = members.find((m) => m.isRepresentative) || members[0];
     const next = members.map((m) => (m.id === memberId ? { ...m, ...patch } : m));
-    applyMembersUpdate(next);
+    applyMembersUpdate(next, {
+      prevRepName: prevRep?.fullName,
+      prevRepPhone: prevRep?.phone,
+    });
   };
 
   const handleSetRepresentative = (memberId: string) => {
@@ -293,7 +362,7 @@ export function RoomActionModal({
       ...m,
       isRepresentative: m.id === memberId,
     }));
-    applyMembersUpdate(next);
+    applyMembersUpdate(next, { syncRep: true });
   };
 
   const handleRemoveMember = (memberId: string) => {
@@ -315,7 +384,15 @@ export function RoomActionModal({
         if (filtered.length > 0 && !filtered.some((m) => m.isRepresentative)) {
           filtered[0] = { ...filtered[0], isRepresentative: true };
         }
-        applyMembersUpdate(filtered);
+        const { autoStatusChanged } = applyMembersUpdate(filtered, {
+          prevRepName: target?.isRepresentative ? target.fullName : undefined,
+          prevRepPhone: target?.isRepresentative ? target.phone : undefined,
+          removedMemberName: target?.fullName || '',
+          removedWasRep: Boolean(target?.isRepresentative),
+        });
+        if (autoStatusChanged === 'vacant') {
+          showToast('Đã xóa hết thành viên · phòng sẽ chuyển sang Trống khi nhấn Lưu');
+        }
       },
     });
   };
@@ -540,6 +617,27 @@ export function RoomActionModal({
       floor.trim() !== '' && !Number.isNaN(Number(floor))
         ? Math.max(0, Math.round(Number(floor)))
         : 1;
+    const namedMembers = members.filter((m) => m.fullName.trim().length > 0);
+    const firstRep = namedMembers.find((m) => m.isRepresentative) || namedMembers[0];
+    const resolvedTenantName = tenantName.trim() || firstRep?.fullName.trim() || '';
+    const resolvedTenantPhone = tenantPhone.trim() || firstRep?.phone.trim() || '';
+    const hasOccupantNow = Boolean(resolvedTenantName) || namedMembers.length > 0;
+    const hadOccupantBefore =
+      Boolean(room.tenantName.trim()) ||
+      (room.members || []).some((m) => m.fullName.trim().length > 0);
+    let resolvedStatus: RoomStatus = status;
+    if (hasOccupantNow && resolvedStatus === 'vacant') {
+      resolvedStatus = 'occupied';
+    } else if (
+      !hasOccupantNow &&
+      hadOccupantBefore &&
+      (resolvedStatus === 'occupied' || resolvedStatus === 'expiring')
+    ) {
+      resolvedStatus = 'vacant';
+    }
+    const resolvedSeoEnabled =
+      resolvedStatus === 'vacant' ? (status !== 'vacant' ? true : seoEnabled) : false;
+
     const provisionalRoom: Room = {
       ...room,
       code: code.trim(),
@@ -550,7 +648,7 @@ export function RoomActionModal({
       rentPrice: Math.max(0, Number(rentPrice) || 0),
       billingDay: normalizeBillingDay(Number(billingDay)),
       depositAmount: Math.max(0, Number(depositAmount) || 0),
-      status,
+      status: resolvedStatus,
       parkingFee: nextParkingFee,
       serviceFee: Math.max(0, Number(serviceFee) || 0),
       elecOld: Math.max(0, Number(elecOld) || 0),
@@ -576,8 +674,8 @@ export function RoomActionModal({
     await saveRoom(
       {
         ...provisionalRoom,
-        tenantName: tenantName.trim(),
-        tenantPhone: tenantPhone.trim(),
+        tenantName: resolvedTenantName,
+        tenantPhone: resolvedTenantPhone,
         contractStart: contractStart.trim(),
         contractEnd: contractEnd.trim(),
         residenceExpiry: residenceExpiry.trim(),
@@ -587,10 +685,10 @@ export function RoomActionModal({
         members,
         imageUrl: primaryImg,
         seoImages: mergedImages.slice(0, 10),
-        seoEnabled: status === 'vacant' ? seoEnabled : false,
+        seoEnabled: resolvedSeoEnabled,
         seoCommission: seoCommission.trim(),
         renewalConfirmed: inRenewalWindow30 ? renewalConfirmed : false,
-        newTenantDeposited: status === 'vacant' && !inRenewalWindow30 ? false : newTenantDeposited,
+        newTenantDeposited: resolvedStatus === 'vacant' && !inRenewalWindow30 ? false : newTenantDeposited,
         description: description.trim(),
       },
       false
@@ -1202,6 +1300,9 @@ export function RoomActionModal({
                       if (nextStatus === status) return;
                       const currentSeoActive = status === 'vacant' && seoEnabled;
                       const nextSeoActive = nextStatus === 'vacant';
+                      const hasCurrentOccupants =
+                        Boolean(tenantName.trim()) ||
+                        members.some((m) => m.fullName.trim().length > 0);
                       const changes = [
                         {
                           label: 'Trạng thái phòng',
@@ -1209,6 +1310,15 @@ export function RoomActionModal({
                           to: ROOM_STATUS_META[nextStatus].label,
                         },
                       ];
+                      if (nextStatus === 'vacant' && hasCurrentOccupants) {
+                        changes.push({
+                          label: 'Người thuê & Thành viên',
+                          from:
+                            tenantName.trim() ||
+                            `${members.filter((m) => m.fullName.trim()).length} thành viên`,
+                          to: 'Xóa khỏi phòng (về trạng thái trống)',
+                        });
+                      }
                       if (currentSeoActive !== nextSeoActive) {
                         changes.push({
                           label: 'Mở cho SEO',
@@ -1223,10 +1333,20 @@ export function RoomActionModal({
                         tone: nextStatus === 'maintenance' ? 'danger' : nextStatus === 'vacant' ? 'teal' : 'amber',
                         changes,
                         description:
-                          'Thay đổi sẽ được áp dụng trên biểu mẫu. Hãy bấm "Lưu thay đổi" ở cuối khung để đồng bộ lên Cloud Firestore.',
+                          nextStatus === 'vacant' && hasCurrentOccupants
+                            ? 'Khi đồng ý, tên người đại diện và danh sách thành viên hiện tại sẽ được xóa khỏi phòng. Hãy bấm "Lưu thay đổi" ở cuối khung để đồng bộ lên Cloud Firestore.'
+                            : 'Thay đổi sẽ được áp dụng trên biểu mẫu. Hãy bấm "Lưu thay đổi" ở cuối khung để đồng bộ lên Cloud Firestore.',
                         onConfirm: () => {
                           setStatus(nextStatus);
                           setSeoEnabled(nextStatus === 'vacant');
+                          if (nextStatus === 'vacant') {
+                            setMembers([]);
+                            setTenantName('');
+                            setTenantPhone('');
+                            setOccupants('0');
+                            setManualVehicles('0');
+                            setParkingFee('0');
+                          }
                         },
                       });
                     }}
@@ -1406,7 +1526,19 @@ export function RoomActionModal({
                     type="text"
                     disabled={!canEditRoom}
                     value={tenantName}
-                    onChange={(e) => setTenantName(e.target.value)}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setTenantName(nextVal);
+                      const hasText = Boolean(nextVal.trim());
+                      const hasNamedMembers = members.some((m) => m.fullName.trim().length > 0);
+                      if (hasText && status === 'vacant') {
+                        setStatus('occupied');
+                        setSeoEnabled(false);
+                      } else if (!hasText && !hasNamedMembers && status === 'occupied') {
+                        setStatus('vacant');
+                        setSeoEnabled(room.status === 'vacant' ? room.seoEnabled !== false : true);
+                      }
+                    }}
                     placeholder="Chưa có khách"
                     className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />

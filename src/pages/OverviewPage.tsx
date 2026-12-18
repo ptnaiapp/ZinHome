@@ -28,6 +28,7 @@ import {
   Trash2,
   TrendingUp,
   Trophy,
+  UserCircle2,
   UserPlus,
   Users,
   Wallet,
@@ -55,6 +56,7 @@ import {
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { ZinHomeBrandMark } from '../components/ZinHomeBrandMark';
+import { UserAvatar } from '../components/UserAvatar';
 import { useConfirmDelete } from '../components/ConfirmDeleteModal';
 
 interface OverviewPageProps {
@@ -1089,6 +1091,10 @@ export function OverviewPage({
             status: 'vacant',
             tenantName: '',
             tenantPhone: '',
+            members: [],
+            occupants: 0,
+            vehicleCount: 0,
+            parkingFee: 0,
             contractEnd: '',
             residenceExpiry: '',
             renewalConfirmed: false,
@@ -1244,6 +1250,13 @@ export function OverviewPage({
           },
         ]
       : []),
+    {
+      id: 'my_profile',
+      label: 'Tài khoản của tôi',
+      icon: UserCircle2,
+      boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
+      onClick: () => onNavigate('profile'),
+    },
   ];
 
   const scrollToActionCenter = () => {
@@ -1282,9 +1295,9 @@ export function OverviewPage({
             ))}
           </svg>
 
-          <div className="relative z-10 flex items-center justify-between gap-3 flex-wrap">
+          <div className="relative z-10 flex items-center justify-between gap-2.5 sm:gap-3">
             {/* Left: Zin Home Logo + Greeting */}
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
               <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-white shadow-[0_6px_18px_rgba(15,41,46,0.14)] flex items-center justify-center shrink-0">
                 <ZinHomeBrandMark className="w-7 h-7 sm:w-8 sm:h-8" />
               </div>
@@ -1367,6 +1380,25 @@ export function OverviewPage({
                     {pendingActionCount > 99 ? '99+' : pendingActionCount}
                   </span>
                 )}
+              </button>
+
+              {/* Profile Avatar Shortcut */}
+              <button
+                type="button"
+                onClick={() => onNavigate('profile')}
+                aria-label="Tài khoản của tôi"
+                title="Tài khoản của tôi"
+                className="min-h-[38px] min-w-[38px] rounded-full ring-2 ring-white/45 hover:ring-white/85 flex items-center justify-center transition-all shrink-0"
+              >
+                <UserAvatar
+                  avatarUrl={activeAccount.avatarUrl}
+                  name={activeAccount.fullName}
+                  sizeClass="w-9 h-9"
+                  textClass="text-xs"
+                  iconClass="w-4 h-4"
+                  roundedClass="rounded-full"
+                  fallbackClassName="bg-white/20 text-white"
+                />
               </button>
             </div>
           </div>
@@ -1476,7 +1508,7 @@ export function OverviewPage({
 
       {/* MAIN BODY CONTENT (padded cleanly on mobile below full-bleed header) */}
       <div className="px-4 md:px-0 space-y-6">
-        {/* CHỨC NĂNG NHANH (8 MỤC CÂN ĐỐI: 4x2 trên cả Mobile & Desktop) */}
+        {/* CHỨC NĂNG NHANH (lưới 4 icon/hàng trên cả Mobile & Desktop) */}
         <section
           aria-label="Chức năng nhanh"
           className="zin-card max-w-full overflow-hidden px-3 py-4 sm:p-5 space-y-3.5"

@@ -80,7 +80,7 @@ import {
   stripUndefined,
   testFirestoreConnection,
 } from '../lib/firebase';
-import { deleteLocalFileData } from '../lib/documentStorage';
+import { deleteLocalFileData, sanitizeAvatarUrl } from '../lib/documentStorage';
 import { clearPersistedNavState, updatePersistedNavState } from '../lib/navStatePersistence';
 import {
   BUILDING_EXTERIOR_SAMPLE,
@@ -291,6 +291,8 @@ interface StoreContextValue extends WorkspaceData {
   updateMyAccountProfile: (input: {
     fullName: string;
     phone: string;
+    email?: string;
+    avatarUrl?: string;
     currentPassword?: string;
     newPassword?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
@@ -619,7 +621,15 @@ function normalizeShareholderReportRecord(
 }
 
 function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room): Room {
-  const status = r.status || fallback?.status || 'vacant';
+  const rawStatus = r.status || fallback?.status || 'vacant';
+  const rawTenantName =
+    typeof r.tenantName === 'string'
+      ? r.tenantName.trim()
+      : (fallback?.tenantName || '').trim();
+  const rawTenantPhone =
+    typeof r.tenantPhone === 'string'
+      ? r.tenantPhone.trim()
+      : (fallback?.tenantPhone || '').trim();
   const isPaid = Boolean(r.isPaidThisMonth);
   let paymentStatus: RoomPaymentStatus = fallback?.paymentStatus || (isPaid ? 'paid' : 'upcoming');
   if (r.paymentStatus === 'paid' || r.paymentStatus === 'upcoming' || r.paymentStatus === 'debt') {
@@ -633,21 +643,36 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
 
   let members: RoomMember[] = [];
   if (Array.isArray(r.members)) {
-    members = r.members;
+    members = r.members.filter(
+      (m): m is RoomMember => Boolean(m && typeof m === 'object' && (m.fullName || '').trim())
+    );
   } else if (fallback?.members && fallback.members.length > 0) {
-    members = fallback.members;
-  } else if ((status === 'occupied' || status === 'expiring') && r.tenantName) {
+    members = fallback.members.filter(
+      (m): m is RoomMember => Boolean(m && typeof m === 'object' && (m.fullName || '').trim())
+    );
+  }
+
+  const hasOccupant = members.length > 0 || Boolean(rawTenantName);
+  const status: Room['status'] = rawStatus === 'vacant' && hasOccupant ? 'occupied' : rawStatus;
+
+  if (members.length === 0 && (status === 'occupied' || status === 'expiring') && rawTenantName) {
     members = [
       {
         id: `mem_${r.id}_1`,
-        fullName: r.tenantName,
-        phone: r.tenantPhone || '',
+        fullName: rawTenantName,
+        phone: rawTenantPhone,
         vehicleType: (Number(r.parkingFee) || 0) > 0 ? 'Xe máy' : 'Không có xe',
         licensePlate: '',
         isRepresentative: true,
       },
     ];
+  } else if (members.length > 0 && !members.some((m) => m.isRepresentative)) {
+    members = members.map((m, idx) => (idx === 0 ? { ...m, isRepresentative: true } : m));
   }
+
+  const repMember = members.find((m) => m.isRepresentative) || members[0];
+  const resolvedTenantName = rawTenantName || repMember?.fullName.trim() || '';
+  const resolvedTenantPhone = rawTenantPhone || repMember?.phone.trim() || '';
 
   const occupants =
     members.length > 0
@@ -676,6 +701,8 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
     floor: normalizedFloor,
     ownerId: r.ownerId || fallback?.ownerId || DEFAULT_OWNER_ID,
     status,
+    tenantName: resolvedTenantName,
+    tenantPhone: resolvedTenantPhone,
     occupants,
     vehicleCount,
     contractStart:
@@ -856,6 +883,7 @@ function normalizeAccountRecord(
     username: a.username || fallback?.username || 'user',
     email: a.email ?? fallback?.email ?? '',
     phone: a.phone ?? fallback?.phone ?? '',
+    avatarUrl: sanitizeAvatarUrl(a.avatarUrl ?? fallback?.avatarUrl),
     password: resolvedPass,
     accessCode: resolvedPass,
     role,
@@ -2013,6 +2041,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         username: cleanUsername,
         email: cleanEmail,
         phone: clampStr(account.phone.trim(), LIMITS.PHONE_MAX),
+        avatarUrl: sanitizeAvatarUrl(account.avatarUrl),
         password: cleanPass,
         accessCode: cleanPass,
         role,
@@ -2034,6 +2063,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         lastLoginAt: account.lastLoginAt,
         lastDeviceInfo: account.lastDeviceInfo,
       });
+
+      if (estimateFirestoreDocBytes(clean) > MAX_FIRESTORE_DOC_BYTES) {
+        showToast('Dữ liệu tài khoản (bao gồm ảnh đại diện) vượt quá giới hạn 1 MB của Firestore. Vui lòng chọn ảnh nhẹ hơn.');
+        return;
+      }
 
       setData((prev) => ({
         ...prev,
@@ -2320,6 +2354,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ),
         seoTeamId: activeAccount.seoTeamId,
         createdBy: existingTarget?.createdBy || activeAccount.id,
+        avatarUrl: sanitizeAvatarUrl(existingTarget?.avatarUrl),
         activeSessionId: existingTarget?.activeSessionId,
         lastLoginAt: existingTarget?.lastLoginAt,
         lastDeviceInfo: existingTarget?.lastDeviceInfo,
@@ -2450,18 +2485,56 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     async (input: {
       fullName: string;
       phone: string;
+      email?: string;
+      avatarUrl?: string;
       currentPassword?: string;
       newPassword?: string;
     }): Promise<{ ok: boolean; error?: string }> => {
-      const target = matchedActiveAccount || activeAccount;
-      if (!target || !target.id) {
+      if (!isAuthenticated || !matchedActiveAccount || !matchedActiveAccount.id) {
         return { ok: false, error: 'Không xác định được tài khoản đang đăng nhập.' };
       }
+      const target = matchedActiveAccount;
 
       const cleanFullName = clampStr(input.fullName.trim(), LIMITS.NAME_MAX);
       const cleanPhone = clampStr(input.phone.trim(), LIMITS.PHONE_MAX);
+      const cleanEmail =
+        input.email !== undefined
+          ? clampStr(input.email.trim(), 160)
+          : clampStr((target.email || '').trim(), 160);
+
       if (!cleanFullName) {
         return { ok: false, error: 'Vui lòng nhập họ tên hiển thị.' };
+      }
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return { ok: false, error: 'Địa chỉ email không đúng định dạng.' };
+      }
+      if (cleanEmail) {
+        const emailTaken = dataRef.current.accounts.some(
+          (a) =>
+            a.id !== target.id &&
+            a.email &&
+            a.email.trim().toLowerCase() === cleanEmail.toLowerCase()
+        );
+        if (emailTaken) {
+          return { ok: false, error: 'Email này đã được sử dụng bởi tài khoản khác.' };
+        }
+      }
+
+      let cleanAvatarUrl = sanitizeAvatarUrl(target.avatarUrl);
+      if (input.avatarUrl !== undefined) {
+        const trimmedAvatar = input.avatarUrl.trim();
+        if (trimmedAvatar === '') {
+          cleanAvatarUrl = '';
+        } else {
+          const sanitized = sanitizeAvatarUrl(trimmedAvatar);
+          if (!sanitized) {
+            return {
+              ok: false,
+              error: 'Ảnh đại diện không hợp lệ hoặc vượt quá giới hạn đồng bộ.',
+            };
+          }
+          cleanAvatarUrl = sanitized;
+        }
       }
 
       const existingPass = target.password ?? target.accessCode ?? '';
@@ -2481,10 +2554,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const updated: StaffAccount = stripUndefined({
         ...target,
         fullName: cleanFullName,
+        email: cleanEmail,
         phone: cleanPhone,
+        avatarUrl: cleanAvatarUrl,
         password: finalPass,
         accessCode: finalPass,
       });
+
+      if (estimateFirestoreDocBytes(updated) > MAX_FIRESTORE_DOC_BYTES) {
+        return {
+          ok: false,
+          error: 'Dữ liệu hồ sơ (kèm ảnh đại diện) vượt quá giới hạn 1 MB của Firestore. Vui lòng chọn ảnh khác.',
+        };
+      }
+
+      const patchPayload: Record<string, unknown> = {
+        fullName: cleanFullName,
+        email: cleanEmail,
+        phone: cleanPhone,
+        avatarUrl: cleanAvatarUrl,
+        _updatedAt: serverTimestamp(),
+      };
+      if (requestedNewPass) {
+        patchPayload.password = finalPass;
+        patchPayload.accessCode = finalPass;
+      }
 
       setData((prev) => ({
         ...prev,
@@ -2507,13 +2601,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       try {
         await setDoc(
           doc(db, FIRESTORE_COLLECTIONS.users, updated.id),
-          stripUndefined({
-            fullName: cleanFullName,
-            phone: cleanPhone,
-            password: finalPass,
-            accessCode: finalPass,
-            _updatedAt: serverTimestamp(),
-          }),
+          stripUndefined(patchPayload),
           { merge: true }
         );
         endWrite();
@@ -2524,11 +2612,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         );
         return { ok: true };
       } catch (err) {
+        setData((prev) => ({
+          ...prev,
+          accounts: prev.accounts.map((a) => (a.id === target.id ? target : a)),
+        }));
         endWrite(err);
         return { ok: false, error: formatFirestoreErrorMessage(err) };
       }
     },
-    [matchedActiveAccount, activeAccount, beginWrite, endWrite, showToast]
+    [isAuthenticated, matchedActiveAccount, beginWrite, endWrite, showToast]
   );
 
   const saveBuilding = useCallback(
@@ -2814,32 +2906,70 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const saveRoom = useCallback(
     async (room: Room, isNew: boolean) => {
-      let cleanMembers: RoomMember[] = (room.members || []).slice(0, 20).map((m) => ({
-        id: clampStr(m.id || `mem_${Date.now()}`, 64),
-        fullName: clampStr((m.fullName || '').trim(), LIMITS.NAME_MAX),
-        phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
-        vehicleType: clampStr((m.vehicleType || 'Không có xe').trim(), LIMITS.VEHICLE_TYPE_MAX),
-        licensePlate: clampStr((m.licensePlate || '').trim().toUpperCase(), LIMITS.PLATE_MAX),
-        isRepresentative: Boolean(m.isRepresentative),
-      }));
+      const previousRoom = !isNew ? data.rooms.find((r) => r.id === room.id) : undefined;
+      const inputTenantName = clampStr((room.tenantName || '').trim(), LIMITS.NAME_MAX);
+      const inputTenantPhone = clampStr((room.tenantPhone || '').trim(), LIMITS.PHONE_MAX);
 
-      if (room.status === 'vacant' && !room.tenantName.trim()) {
+      let cleanMembers: RoomMember[] = (room.members || [])
+        .slice(0, 20)
+        .map((m) => ({
+          id: clampStr(m.id || `mem_${Date.now()}`, 64),
+          fullName: clampStr((m.fullName || '').trim(), LIMITS.NAME_MAX),
+          phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
+          vehicleType: clampStr((m.vehicleType || 'Không có xe').trim(), LIMITS.VEHICLE_TYPE_MAX),
+          licensePlate: clampStr((m.licensePlate || '').trim().toUpperCase(), LIMITS.PLATE_MAX),
+          isRepresentative: Boolean(m.isRepresentative),
+        }))
+        .filter((m) => m.fullName.length > 0);
+
+      const membersUntouchedRef =
+        room.members === undefined || room.members === previousRoom?.members;
+      const explicitVacantReset = Boolean(
+        room.status === 'vacant' &&
+          previousRoom &&
+          previousRoom.status !== 'vacant' &&
+          !inputTenantName &&
+          membersUntouchedRef
+      );
+      if (explicitVacantReset) {
         cleanMembers = [];
+      }
+
+      const hasOccupantNow = cleanMembers.length > 0 || Boolean(inputTenantName);
+      const hadOccupantBefore = Boolean(
+        previousRoom &&
+          (previousRoom.tenantName.trim() ||
+            (previousRoom.members || []).some((m) => (m.fullName || '').trim().length > 0))
+      );
+
+      let resolvedStatus: Room['status'] = room.status;
+      if (hasOccupantNow && resolvedStatus === 'vacant') {
+        resolvedStatus = 'occupied';
       } else if (
+        !hasOccupantNow &&
+        hadOccupantBefore &&
+        (resolvedStatus === 'occupied' || resolvedStatus === 'expiring')
+      ) {
+        resolvedStatus = 'vacant';
+      }
+
+      if (
         cleanMembers.length === 0 &&
-        (room.status === 'occupied' || room.status === 'expiring') &&
-        room.tenantName.trim()
+        (resolvedStatus === 'occupied' || resolvedStatus === 'expiring') &&
+        inputTenantName
       ) {
         cleanMembers = [
           {
             id: `mem_${room.id}_1`,
-            fullName: clampStr(room.tenantName.trim(), LIMITS.NAME_MAX),
-            phone: clampStr(room.tenantPhone.trim(), LIMITS.PHONE_MAX),
+            fullName: inputTenantName,
+            phone: inputTenantPhone,
             vehicleType: (Number(room.parkingFee) || 0) > 0 ? 'Xe máy' : 'Không có xe',
             licensePlate: '',
             isRepresentative: true,
           },
         ];
+      } else if (cleanMembers.length > 0 && !cleanMembers.some((m) => m.isRepresentative)) {
+        cleanMembers[0] = { ...cleanMembers[0], isRepresentative: true };
       }
 
       const repMember =
@@ -2848,14 +2978,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const cleanOccupants =
         cleanMembers.length > 0
           ? cleanMembers.length
-          : room.status === 'vacant' || room.status === 'maintenance'
-            ? Math.min(20, Math.max(0, Number(room.occupants) || 0))
+          : resolvedStatus === 'vacant' || resolvedStatus === 'maintenance'
+            ? 0
             : Math.min(20, Math.max(1, Number(room.occupants) || 1));
 
       const cleanVehicles =
         cleanMembers.length > 0
           ? countRoomVehicles(cleanMembers)
-          : Math.min(20, Math.max(0, Number(room.vehicleCount) || 0));
+          : resolvedStatus === 'vacant'
+            ? 0
+            : Math.min(20, Math.max(0, Number(room.vehicleCount) || 0));
 
       const cleanPaymentStatus: RoomPaymentStatus =
         room.paymentStatus === 'paid' ||
@@ -2869,6 +3001,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const targetBuilding = data.buildings.find((b) => b.id === room.buildingId);
       const provisionalRoom: Room = {
         ...room,
+        status: resolvedStatus,
         occupants: cleanOccupants,
         vehicleCount: cleanVehicles,
       };
@@ -2880,8 +3013,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               : calculateRoomMonthlyTotal(provisionalRoom, targetBuilding).total
           )
         : 0;
-
-      const previousRoom = !isNew ? data.rooms.find((r) => r.id === room.id) : undefined;
       const cleanWaterBillingMode: RoomWaterBillingMode = normalizeRoomWaterBillingMode(
         room.waterBillingType ?? room.waterBillingMode
       );
@@ -2937,10 +3068,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         LIMITS.COMMISSION_MAX
       );
       const becameVacant = Boolean(
-        room.status === 'vacant' && previousRoom && previousRoom.status !== 'vacant'
+        resolvedStatus === 'vacant' && previousRoom && previousRoom.status !== 'vacant'
       );
       const nextSeoEnabled =
-        room.status !== 'vacant'
+        resolvedStatus !== 'vacant'
           ? false
           : becameVacant && room.seoEnabled === undefined
             ? true
@@ -2950,8 +3081,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const cleanContractEnd = clampStr((room.contractEnd || '').trim(), LIMITS.DATE_MAX);
       const nextTenantNameClean = clampStr(
-        (room.tenantName || repMember?.fullName || '').trim(),
+        (inputTenantName || repMember?.fullName || '').trim(),
         LIMITS.NAME_MAX
+      );
+      const nextTenantPhoneClean = clampStr(
+        (inputTenantPhone || repMember?.phone || '').trim(),
+        LIMITS.PHONE_MAX
       );
       const replacedTenantEarly = Boolean(
         previousRoom?.tenantName?.trim() &&
@@ -2967,7 +3102,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           cleanContractEnd !== (previousRoom?.contractEnd || '')
       );
       const nextRenewalConfirmed =
-        (room.status === 'vacant' && !inRenewalWindow30) ||
+        (resolvedStatus === 'vacant' && !inRenewalWindow30) ||
         replacedTenantEarly ||
         extendedBeyond30
           ? false
@@ -2975,7 +3110,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? Boolean(room.renewalConfirmed)
             : Boolean(previousRoom?.renewalConfirmed ?? false);
       const nextNewTenantDeposited =
-        (room.status === 'vacant' && !inRenewalWindow30) || replacedTenantEarly
+        (resolvedStatus === 'vacant' && !inRenewalWindow30) || replacedTenantEarly
           ? false
           : room.newTenantDeposited !== undefined
             ? Boolean(room.newTenantDeposited)
@@ -2985,7 +3120,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ? getRoomSeoAvailability(previousRoom).available
         : false;
       const nextSeoAvailable = getRoomSeoAvailability({
-        status: room.status,
+        status: resolvedStatus,
         seoEnabled: nextSeoEnabled,
         contractEnd: cleanContractEnd,
         renewalConfirmed: nextRenewalConfirmed,
@@ -3010,6 +3145,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const cleanDraft: Room = {
         ...room,
+        status: resolvedStatus,
         ownerId: room.ownerId || DEFAULT_OWNER_ID,
         code: clampStr(room.code.trim(), LIMITS.CODE_MAX),
         floor: cleanFloor,
@@ -3024,7 +3160,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           Number(room.depositAmount ?? previousRoom?.depositAmount ?? 0) || 0
         ),
         tenantName: nextTenantNameClean,
-        tenantPhone: clampStr((room.tenantPhone || repMember?.phone || '').trim(), LIMITS.PHONE_MAX),
+        tenantPhone: nextTenantPhoneClean,
         contractStart: clampStr((room.contractStart || '').trim(), LIMITS.DATE_MAX),
         contractEnd: cleanContractEnd,
         residenceExpiry: clampStr((room.residenceExpiry || '').trim(), LIMITS.DATE_MAX),
@@ -3150,12 +3286,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const nextSeoUpdatedAt =
         status === 'vacant' ? new Date().toISOString() : targetRoom?.seoUpdatedAt || '';
 
+      const vacantResetPatch: Partial<Room> =
+        status === 'vacant'
+          ? {
+              tenantName: '',
+              tenantPhone: '',
+              members: [],
+              occupants: 0,
+              vehicleCount: 0,
+              parkingFee: 0,
+            }
+          : {};
+
       setData((prev) => ({
         ...prev,
         rooms: prev.rooms.map((r) =>
           r.id === roomId
             ? {
                 ...r,
+                ...vacantResetPatch,
                 status,
                 seoEnabled: nextSeoEnabled,
                 seoUpdatedAt: nextSeoUpdatedAt,
@@ -3173,6 +3322,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
             stripUndefined({
               ...targetRoom,
+              ...vacantResetPatch,
               status,
               seoEnabled: nextSeoEnabled,
               seoUpdatedAt: nextSeoUpdatedAt,
@@ -3184,6 +3334,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           );
         } else {
           await updateDoc(doc(db, FIRESTORE_COLLECTIONS.rooms, roomId), {
+            ...vacantResetPatch,
             status,
             seoEnabled: nextSeoEnabled,
             seoUpdatedAt: nextSeoUpdatedAt,
@@ -3585,14 +3736,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             : Math.max(0, Number(billing.customWaterPrice) || 0);
       }
       if (billing.members !== undefined) {
-        const cleanMembers = billing.members.slice(0, 20).map((m) => ({
-          id: clampStr(m.id || `mem_${Date.now()}`, 64),
-          fullName: clampStr((m.fullName || '').trim(), LIMITS.NAME_MAX),
-          phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
-          vehicleType: clampStr((m.vehicleType || 'Không có xe').trim(), LIMITS.VEHICLE_TYPE_MAX),
-          licensePlate: clampStr((m.licensePlate || '').trim().toUpperCase(), LIMITS.PLATE_MAX),
-          isRepresentative: Boolean(m.isRepresentative),
-        }));
+        const cleanMembers = billing.members
+          .slice(0, 20)
+          .map((m) => ({
+            id: clampStr(m.id || `mem_${Date.now()}`, 64),
+            fullName: clampStr((m.fullName || '').trim(), LIMITS.NAME_MAX),
+            phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
+            vehicleType: clampStr((m.vehicleType || 'Không có xe').trim(), LIMITS.VEHICLE_TYPE_MAX),
+            licensePlate: clampStr((m.licensePlate || '').trim().toUpperCase(), LIMITS.PLATE_MAX),
+            isRepresentative: Boolean(m.isRepresentative),
+          }))
+          .filter((m) => m.fullName.length > 0);
+        if (cleanMembers.length > 0 && !cleanMembers.some((m) => m.isRepresentative)) {
+          cleanMembers[0] = { ...cleanMembers[0], isRepresentative: true };
+        }
         cleanBilling.members = cleanMembers;
         if (cleanMembers.length > 0) {
           cleanBilling.occupants = cleanMembers.length;
@@ -3610,6 +3767,47 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
       if (billing.tenantPhone !== undefined) {
         cleanBilling.tenantPhone = clampStr(billing.tenantPhone.trim(), LIMITS.PHONE_MAX);
+      }
+
+      if (existingRoom && (billing.members !== undefined || billing.tenantName !== undefined)) {
+        const finalMembers =
+          cleanBilling.members !== undefined ? cleanBilling.members : existingRoom.members || [];
+        const namedFinalMembers = finalMembers.filter((m) => (m.fullName || '').trim().length > 0);
+        const repMember =
+          namedFinalMembers.find((m) => m.isRepresentative) || namedFinalMembers[0] || null;
+        let finalTenantName =
+          cleanBilling.tenantName !== undefined
+            ? cleanBilling.tenantName
+            : (existingRoom.tenantName || '').trim();
+        if (!finalTenantName && repMember) {
+          finalTenantName = repMember.fullName;
+          cleanBilling.tenantName = repMember.fullName;
+          const currentPhone =
+            cleanBilling.tenantPhone !== undefined
+              ? cleanBilling.tenantPhone
+              : (existingRoom.tenantPhone || '').trim();
+          if (!currentPhone && repMember.phone) {
+            cleanBilling.tenantPhone = repMember.phone;
+          }
+        }
+        const hasOccupantNow = namedFinalMembers.length > 0 || Boolean(finalTenantName);
+        const hadOccupantBefore =
+          Boolean((existingRoom.tenantName || '').trim()) ||
+          (existingRoom.members || []).some((m) => (m.fullName || '').trim().length > 0);
+        if (hasOccupantNow && existingRoom.status === 'vacant') {
+          cleanBilling.status = 'occupied';
+          cleanBilling.seoEnabled = false;
+        } else if (
+          !hasOccupantNow &&
+          hadOccupantBefore &&
+          (existingRoom.status === 'occupied' || existingRoom.status === 'expiring')
+        ) {
+          cleanBilling.status = 'vacant';
+          cleanBilling.seoEnabled = true;
+          cleanBilling.seoUpdatedAt = new Date().toISOString();
+          cleanBilling.occupants = 0;
+          cleanBilling.vehicleCount = 0;
+        }
       }
 
       const mergedRoom: Room | null = existingRoom

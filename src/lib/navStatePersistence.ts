@@ -76,6 +76,7 @@ const VALID_TABS: readonly NavTab[] = [
   'seo_portal',
   'shareholders',
   'accounts',
+  'profile',
 ];
 
 const VALID_OV_DIRS: readonly OverviewDirTab[] = ['vacant', 'unpaid', 'expiring', 'all'];

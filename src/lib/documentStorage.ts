@@ -126,6 +126,138 @@ export function compressImageFile(file: File, maxBytes = 165_000): Promise<strin
   });
 }
 
+export const MAX_AVATAR_FILE_BYTES = 200 * 1024 * 1024; // 200 MB
+export const MAX_AVATAR_URL_CHARS = 280_000;
+
+export function sanitizeAvatarUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_AVATAR_URL_CHARS) return '';
+  if (
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/')
+  ) {
+    return trimmed;
+  }
+  return '';
+}
+
+function encodeSquareAvatar(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number,
+  maxOutputBytes: number
+): string {
+  const safeW = Math.max(1, srcWidth);
+  const safeH = Math.max(1, srcHeight);
+  const cropSide = Math.min(safeW, safeH);
+  const sx = Math.floor((safeW - cropSide) / 2);
+  const sy = Math.floor((safeH - cropSide) / 2);
+
+  const attempts: { dim: number; quality: number }[] = [
+    { dim: 384, quality: 0.84 },
+    { dim: 320, quality: 0.76 },
+    { dim: 256, quality: 0.68 },
+    { dim: 192, quality: 0.58 },
+    { dim: 144, quality: 0.5 },
+  ];
+
+  let latest = '';
+  for (const { dim, quality } of attempts) {
+    const targetDim = Math.max(64, Math.min(dim, cropSide));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetDim;
+    canvas.height = targetDim;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) break;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetDim, targetDim);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(source, sx, sy, cropSide, cropSide, 0, 0, targetDim, targetDim);
+    latest = canvas.toDataURL('image/jpeg', quality);
+    if (latest.length <= maxOutputBytes) {
+      return latest;
+    }
+  }
+  return latest;
+}
+
+function loadImageFromObjectUrl(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Trình duyệt chưa hỗ trợ định dạng ảnh này. Vui lòng chọn ảnh JPG, PNG hoặc WebP.'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+export async function compressAvatarImageFile(
+  file: File,
+  maxOutputBytes = 120_000
+): Promise<string> {
+  if (!file || file.size <= 0) {
+    throw new Error('Tệp ảnh không hợp lệ hoặc bị rỗng.');
+  }
+  const isImage =
+    file.type.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i.test(file.name);
+  if (!isImage) {
+    throw new Error('Vui lòng chọn tệp hình ảnh (JPG, PNG, WebP...).');
+  }
+  if (file.size > MAX_AVATAR_FILE_BYTES) {
+    throw new Error(
+      `Ảnh đại diện vượt quá giới hạn tối đa 200 MB (tệp hiện tại ${formatFileSize(file.size)}). Vui lòng chọn ảnh nhỏ hơn.`
+    );
+  }
+
+  let encoded = '';
+  let bitmap: ImageBitmap | null = null;
+  try {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        bitmap =
+          file.size > 15 * 1024 * 1024
+            ? await createImageBitmap(file, { resizeWidth: 1024, resizeQuality: 'medium' })
+            : await createImageBitmap(file);
+      } catch {
+        bitmap = null;
+      }
+    }
+
+    if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+      encoded = encodeSquareAvatar(bitmap, bitmap.width, bitmap.height, maxOutputBytes);
+    } else {
+      const img = await loadImageFromObjectUrl(file);
+      encoded = encodeSquareAvatar(
+        img,
+        img.naturalWidth || img.width,
+        img.naturalHeight || img.height,
+        maxOutputBytes
+      );
+    }
+  } finally {
+    if (bitmap) {
+      bitmap.close();
+    }
+  }
+
+  const safeEncoded = sanitizeAvatarUrl(encoded);
+  if (!safeEncoded || safeEncoded.length > MAX_AVATAR_URL_CHARS) {
+    throw new Error('Không thể nén ảnh đại diện xuống dung lượng phù hợp. Vui lòng thử ảnh khác.');
+  }
+  return safeEncoded;
+}
+
 export async function readLeaseAttachmentFile(file: File): Promise<{
   dataUrl: string;
   mimeType: string;

@@ -21,6 +21,7 @@ import {
   RotateCcw,
   ShieldCheck,
   TableProperties,
+  UserCircle2,
   Users,
   X,
   Zap,
@@ -33,6 +34,7 @@ import {
 } from '../types';
 import { useStore } from '../context/StoreContext';
 import { ZinHomeBrandMark, ZinHomeWhiteIcon } from './ZinHomeBrandMark';
+import { UserAvatar } from './UserAvatar';
 import { useConfirmAction } from './ConfirmDeleteModal';
 
 interface LayoutProps {
@@ -59,6 +61,7 @@ const SIDEBAR_ITEMS: {
   { id: 'seo_portal', label: 'Thông tin SEO', icon: Megaphone },
   { id: 'shareholders', label: 'Cổ đông & Góp vốn', icon: PieChart },
   { id: 'accounts', label: 'Quản lý tài khoản', icon: ShieldCheck },
+  { id: 'profile', label: 'Tài khoản của tôi', icon: UserCircle2 },
 ];
 
 export function Layout({
@@ -139,6 +142,8 @@ export function Layout({
         return canAccessShareholders;
       case 'accounts':
         return isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage;
+      case 'profile':
+        return true;
       default:
         return false;
     }
@@ -160,7 +165,8 @@ export function Layout({
     activeTab === 'documents' ||
     activeTab === 'seo_portal' ||
     activeTab === 'shareholders' ||
-    activeTab === 'accounts';
+    activeTab === 'accounts' ||
+    activeTab === 'profile';
 
   const renderCloudBadge = (compact = false) => {
     if (cloudStatus === 'error') {
@@ -317,22 +323,36 @@ export function Layout({
         </nav>
 
         <div className="p-4 border-t border-[#D9EFF1] space-y-3">
-          <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] p-3 space-y-2.5">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-[#0F292E] truncate">
+          <div
+            className={`rounded-xl bg-[#F4FAFB] border p-3 space-y-2.5 transition-colors ${
+              activeTab === 'profile' ? 'border-[#0FA9B3] bg-[#E6F7F8]/55' : 'border-[#D9EFF1]'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => onChangeTab('profile')}
+              title="Mở Tài khoản của tôi"
+              className="w-full flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/80 transition-colors group"
+            >
+              <UserAvatar
+                avatarUrl={activeAccount.avatarUrl}
+                name={activeAccount.fullName}
+                sizeClass="w-9 h-9"
+                textClass="text-xs"
+                iconClass="w-4 h-4"
+                roundedClass="rounded-xl"
+                className="ring-1 ring-[#D9EFF1]"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-bold text-[#0F292E] truncate group-hover:text-[#0B8A93] transition-colors">
                   {activeAccount.fullName}
                 </p>
                 <p className="text-[11px] text-slate-500 truncate">
                   {roleMeta.shortLabel} · @{activeAccount.username}
                 </p>
               </div>
-              <span
-                className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${roleMeta.badgeClass}`}
-              >
-                {roleMeta.shortLabel}
-              </span>
-            </div>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#0FA9B3] shrink-0" />
+            </button>
             <button
               type="button"
               onClick={handleRequestLogout}
@@ -392,17 +412,45 @@ export function Layout({
 
       {/* SEO-locked minimal top header across all screen sizes: App name + Cloud icon + Thoát */}
       {isSeoOnlyUser ? (
-        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] px-4 sm:px-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] px-3.5 sm:px-6 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => onChangeTab('seo_portal')}
+            className="flex items-center gap-2.5 min-w-0 text-left"
+          >
             <div className="w-8 h-8 rounded-lg bg-white border border-[#B2E5E8] shadow-xs flex items-center justify-center shrink-0">
               <ZinHomeBrandMark className="w-6 h-6" />
             </div>
             <span className="text-base font-bold tracking-tight text-[#0F292E] whitespace-nowrap truncate">
               Zin Home
             </span>
-          </div>
+          </button>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onChangeTab(activeTab === 'profile' ? 'seo_portal' : 'profile')}
+              aria-label="Tài khoản của tôi"
+              title="Tài khoản của tôi"
+              className={`min-h-[36px] px-1.5 sm:px-2.5 rounded-xl border inline-flex items-center gap-1.5 text-xs font-semibold transition-colors shrink-0 ${
+                activeTab === 'profile'
+                  ? 'border-[#0FA9B3] bg-[#E6F7F8] text-[#0B8A93]'
+                  : 'border-[#D9EFF1] bg-[#F4FAFB] text-[#0F292E] hover:border-[#0FA9B3]/60'
+              }`}
+            >
+              <UserAvatar
+                avatarUrl={activeAccount.avatarUrl}
+                name={activeAccount.fullName}
+                sizeClass="w-6 h-6"
+                textClass="text-[10px]"
+                iconClass="w-3.5 h-3.5"
+                roundedClass="rounded-lg"
+              />
+              <span className="hidden sm:inline max-w-[120px] truncate">
+                {activeAccount.fullName}
+              </span>
+            </button>
+
             {renderCloudBadge(true)}
 
             <button
@@ -410,7 +458,7 @@ export function Layout({
               onClick={handleRequestLogout}
               aria-label="Thoát"
               title="Thoát"
-              className="min-h-[36px] px-3 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 transition-colors"
+              className="min-h-[36px] px-2.5 sm:px-3 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>Thoát</span>
@@ -435,6 +483,27 @@ export function Layout({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onChangeTab('profile')}
+                aria-label="Tài khoản của tôi"
+                title="Tài khoản của tôi"
+                className={`min-h-[36px] min-w-[36px] rounded-xl inline-flex items-center justify-center border transition-colors shrink-0 ${
+                  activeTab === 'profile'
+                    ? 'border-[#0FA9B3] ring-2 ring-[#0FA9B3]/25'
+                    : 'border-[#D9EFF1] hover:border-[#0FA9B3]/60'
+                }`}
+              >
+                <UserAvatar
+                  avatarUrl={activeAccount.avatarUrl}
+                  name={activeAccount.fullName}
+                  sizeClass="w-8 h-8"
+                  textClass="text-xs"
+                  iconClass="w-4 h-4"
+                  roundedClass="rounded-[10px]"
+                />
+              </button>
+
               {renderCloudBadge(true)}
 
               <button
@@ -683,11 +752,20 @@ export function Layout({
 
             {/* Sheet Header */}
             <div className="px-5 py-3 border-b border-[#D9EFF1] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-xl bg-[#E6F7F8] border border-[#B2E5E8] flex items-center justify-center shrink-0">
-                  <ZinHomeBrandMark className="w-6 h-6" />
-                </div>
-                <div className="min-w-0">
+              <button
+                type="button"
+                onClick={() => handleNavigateFromDrawer('profile')}
+                className="flex items-center gap-3 min-w-0 flex-1 text-left rounded-xl hover:bg-[#F4FAFB] p-1 -m-1 transition-colors"
+              >
+                <UserAvatar
+                  avatarUrl={activeAccount.avatarUrl}
+                  name={activeAccount.fullName}
+                  sizeClass="w-10 h-10"
+                  textClass="text-sm"
+                  roundedClass="rounded-xl"
+                  className="ring-1 ring-[#B2E5E8]"
+                />
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-bold text-[#0F292E] truncate">
                     {activeAccount.fullName}
                   </p>
@@ -695,7 +773,7 @@ export function Layout({
                     {roleMeta.shortLabel} · @{activeAccount.username}
                   </p>
                 </div>
-              </div>
+              </button>
               <button
                 type="button"
                 onClick={() => setShowMobileDrawer(false)}
@@ -930,6 +1008,31 @@ export function Layout({
                   <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => handleNavigateFromDrawer('profile')}
+                className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                  activeTab === 'profile'
+                    ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                    : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-[#0F292E]'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
+                    <UserCircle2 className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-[#0F292E] truncate">
+                      Tài khoản của tôi
+                    </p>
+                    <p className="text-xs text-slate-500 truncate">
+                      Thông tin cá nhân, ảnh đại diện & đổi mật khẩu
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
 
               <div className="pt-2">{renderCloudBadge(false)}</div>
             </div>

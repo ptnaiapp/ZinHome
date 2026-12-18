@@ -41,6 +41,8 @@ import {
   updatePersistedNavState,
 } from '../lib/navStatePersistence';
 import { useConfirmDelete } from '../components/ConfirmDeleteModal';
+import { UserAvatar } from '../components/UserAvatar';
+import { AvatarUploadField } from '../components/AvatarUploadField';
 
 const ADMIN_ROLE_OPTIONS: AccountRole[] = [
   'admin',
@@ -198,6 +200,7 @@ export function AccountsPage() {
       username: '',
       email: '',
       phone: '',
+      avatarUrl: '',
       password: '',
       accessCode: '',
       role: 'staff',
@@ -471,19 +474,26 @@ export function AccountsPage() {
                   {/* Top Row: Identity + Role + Status */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-3 min-w-0">
-                      <div
-                        className={`w-11 h-11 rounded-xl flex items-center justify-center font-bold text-base shrink-0 ${
+                      <UserAvatar
+                        avatarUrl={acc.avatarUrl}
+                        name={acc.fullName}
+                        sizeClass="w-11 h-11"
+                        textClass="text-base"
+                        iconClass="w-5 h-5"
+                        roundedClass="rounded-xl"
+                        className={
+                          acc.status !== 'locked' && targetIsSuperAdmin
+                            ? 'ring-2 ring-[#F59E0B]/60'
+                            : ''
+                        }
+                        fallbackClassName={
                           acc.status === 'locked'
                             ? 'bg-rose-100 text-rose-700'
-                            : targetIsSuperAdmin
-                              ? 'bg-[#0FA9B3] text-white ring-2 ring-[#F59E0B]/60'
-                              : acc.role === 'admin'
-                                ? 'bg-[#0FA9B3] text-white'
-                                : 'bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8]'
-                        }`}
-                      >
-                        {acc.fullName.trim().slice(0, 1).toUpperCase() || 'U'}
-                      </div>
+                            : targetIsSuperAdmin || acc.role === 'admin'
+                              ? 'bg-[#0FA9B3] text-white'
+                              : 'bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8]'
+                        }
+                      />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <h2 className="text-base font-bold text-[#0F292E] truncate">
@@ -737,6 +747,7 @@ function AccountEditorModal({
   const { requestConfirm } = useConfirmDelete();
   const [form, setForm] = useState<StaffAccount>(initialAccount);
   const [showCode, setShowCode] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -884,6 +895,7 @@ function AccountEditorModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (avatarBusy) return;
     const fullName = form.fullName.trim();
     const username = form.username.trim().toLowerCase();
     const email = form.email.trim();
@@ -941,6 +953,7 @@ function AccountEditorModal({
         username: resolvedUsername,
         email,
         phone,
+        avatarUrl: form.avatarUrl || '',
         password: cleanCode,
         accessCode: cleanCode,
         roleLabel: ACCOUNT_ROLE_META[form.role].shortLabel,
@@ -959,12 +972,12 @@ function AccountEditorModal({
     <div className="fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="bg-white w-full sm:max-w-3xl max-h-[92vh] sm:rounded-2xl rounded-t-2xl border border-[#D9EFF1] shadow-xl flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#D9EFF1] flex items-center justify-between gap-3 shrink-0">
-          <div>
-            <h2 className="text-lg font-bold text-[#0F292E]">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#D9EFF1] flex items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-[#0F292E] truncate">
               {isNew ? 'Cấp tài khoản người dùng mới' : `Chỉnh sửa & Phân quyền: ${initialAccount.fullName}`}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">
               Chọn vai trò mẫu hoặc tùy chỉnh chi tiết quyền từng menu và tòa nhà phụ trách.
             </p>
           </div>
@@ -972,14 +985,17 @@ function AccountEditorModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng"
-            className="w-9 h-9 rounded-xl border border-[#D9EFF1] flex items-center justify-center text-slate-500 hover:bg-[#F4FAFB]"
+            className="w-9 h-9 rounded-xl border border-[#D9EFF1] flex items-center justify-center text-slate-500 hover:bg-[#F4FAFB] shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Scrollable Body */}
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-6">
+        <form
+          onSubmit={handleSubmit}
+          className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 space-y-5 sm:space-y-6"
+        >
           {errorMsg && (
             <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-medium text-rose-700">
               {errorMsg}
@@ -987,12 +1003,21 @@ function AccountEditorModal({
           )}
 
           {/* Section 1: Basic Info */}
-          <div className="space-y-4">
+          <div className="space-y-3.5 min-w-0">
             <h3 className="text-sm font-bold text-[#0F292E]">1. Thông tin tài khoản</h3>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+            <AvatarUploadField
+              compact
+              avatarUrl={form.avatarUrl}
+              name={form.fullName || initialAccount.fullName}
+              disabled={saving}
+              onBusyChange={setAvatarBusy}
+              onChange={(nextUrl) => setForm((prev) => ({ ...prev, avatarUrl: nextUrl }))}
+            />
+
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5 items-start min-w-0">
+              <div className="min-w-0">
+                <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
                   Họ tên người dùng <span className="text-rose-500">*</span>
                 </label>
                 <input
@@ -1001,12 +1026,12 @@ function AccountEditorModal({
                   value={form.fullName}
                   onChange={(e) => setForm({ ...form, fullName: e.target.value })}
                   placeholder="VD: Nguyễn Minh Quân"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+                  className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <div className="min-w-0">
+                <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
                   Tên đăng nhập <span className="text-rose-500">*</span>
                 </label>
                 <input
@@ -1014,25 +1039,25 @@ function AccountEditorModal({
                   value={form.username}
                   onChange={(e) => setForm({ ...form, username: e.target.value.replace(/\s+/g, '') })}
                   placeholder="VD: quan.vanhanh"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+                  className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Email <span className="font-normal text-slate-400">(không bắt buộc)</span>
+              <div className="min-w-0">
+                <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                  Email
                 </label>
                 <input
                   type="email"
                   value={form.email}
                   onChange={(e) => setForm({ ...form, email: e.target.value })}
                   placeholder="Không bắt buộc..."
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+                  className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <div className="min-w-0">
+                <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
                   Số điện thoại
                 </label>
                 <input
@@ -1040,15 +1065,15 @@ function AccountEditorModal({
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
                   placeholder="VD: 0908 111 222"
-                  className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+                  className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <div className="min-w-0">
+                <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
                   Mật khẩu đăng nhập <span className="text-rose-500">*</span>
                 </label>
-                <div className="relative">
+                <div className="relative min-w-0">
                   <input
                     type={showCode ? 'text' : 'password'}
                     value={form.password ?? form.accessCode}
@@ -1056,20 +1081,21 @@ function AccountEditorModal({
                       setForm({ ...form, password: e.target.value, accessCode: e.target.value })
                     }
                     placeholder="Nhập mật khẩu..."
-                    className="w-full min-h-[42px] pl-3.5 pr-10 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 max-w-full min-h-[42px] pl-2.5 sm:pl-3.5 pr-9 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowCode((s) => !s)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
+                    aria-label={showCode ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 p-1"
                   >
                     {showCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              <div className="min-w-0">
+                <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
                   Trạng thái tài khoản
                 </label>
                 <select
@@ -1104,7 +1130,7 @@ function AccountEditorModal({
                       },
                     });
                   }}
-                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3] disabled:bg-slate-50 disabled:text-slate-500"
+                  className="w-full min-w-0 max-w-full min-h-[42px] px-2 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3] disabled:bg-slate-50 disabled:text-slate-500"
                 >
                   <option value="active">Đang hoạt động</option>
                   <option value="locked">Tạm khóa</option>
@@ -1112,14 +1138,16 @@ function AccountEditorModal({
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1.5">Ghi chú</label>
+            <div className="min-w-0">
+              <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                Ghi chú
+              </label>
               <input
                 type="text"
                 value={form.note}
                 onChange={(e) => setForm({ ...form, note: e.target.value })}
                 placeholder="VD: Phụ trách chốt điện nước ngày 25 hàng tháng..."
-                className="w-full min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+                className="w-full min-w-0 max-w-full min-h-[40px] px-2.5 sm:px-3.5 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
               />
             </div>
           </div>

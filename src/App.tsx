@@ -17,6 +17,7 @@ import { DocumentArchivePage } from './pages/DocumentArchivePage';
 import { SeoPortalPage } from './pages/SeoPortalPage';
 import { ShareholdersPage } from './pages/ShareholdersPage';
 import { AccountsPage } from './pages/AccountsPage';
+import { ProfilePage } from './pages/ProfilePage';
 import { RoomModalTab } from './components/RoomActionModal';
 import { ACCOUNT_ROLE_META, NavTab, isAdminOrSuperAdmin, isSeoRestrictedAccount } from './types';
 import {
@@ -56,7 +57,7 @@ function MainAppContent() {
 
   const permittedTabs = useMemo<NavTab[]>(() => {
     if (isSeoLocked) {
-      return ['seo_portal'];
+      return ['seo_portal', 'profile'];
     }
     const tabs: NavTab[] = [];
     if (activePermissions.overview.view) tabs.push('overview');
@@ -89,6 +90,7 @@ function MainAppContent() {
     if (isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage) {
       tabs.push('accounts');
     }
+    tabs.push('profile');
     return tabs;
   }, [isSeoLocked, activePermissions, activeAccount, canAccessShareholders]);
 
@@ -100,14 +102,15 @@ function MainAppContent() {
     wasAuthenticatedRef.current = isAuthenticated;
   }, [isAuthenticated]);
 
-  // Hard-lock SEO/collaborator accounts straight into seo_portal as soon as authenticated
+  // Hard-lock SEO/collaborator accounts into seo_portal (plus own profile) as soon as authenticated
   useEffect(() => {
     if (authLoading || !isAuthenticated || !accountResolved) return;
     if (isSeoLocked) {
-      if (activeTab !== 'seo_portal') {
-        setActiveTab('seo_portal');
+      const allowedSeoTab: NavTab = activeTab === 'profile' ? 'profile' : 'seo_portal';
+      if (activeTab !== allowedSeoTab) {
+        setActiveTab(allowedSeoTab);
       }
-      updatePersistedNavState({ tab: 'seo_portal' });
+      updatePersistedNavState({ tab: allowedSeoTab });
     }
   }, [authLoading, isAuthenticated, accountResolved, isSeoLocked, activeTab]);
 
@@ -117,10 +120,11 @@ function MainAppContent() {
     if (permittedTabs.length === 0) return;
 
     if (isSeoLocked) {
-      if (activeTab !== 'seo_portal') {
-        setActiveTab('seo_portal');
+      const allowedSeoTab: NavTab = activeTab === 'profile' ? 'profile' : 'seo_portal';
+      if (activeTab !== allowedSeoTab) {
+        setActiveTab(allowedSeoTab);
       }
-      updatePersistedNavState({ tab: 'seo_portal' });
+      updatePersistedNavState({ tab: allowedSeoTab });
       return;
     }
 
@@ -151,8 +155,9 @@ function MainAppContent() {
   const handleSelectTab = useCallback(
     (nextTab: NavTab) => {
       if (isSeoLocked) {
-        setActiveTab('seo_portal');
-        updatePersistedNavState({ tab: 'seo_portal' });
+        const targetSeoTab: NavTab = nextTab === 'profile' ? 'profile' : 'seo_portal';
+        setActiveTab(targetSeoTab);
+        updatePersistedNavState({ tab: targetSeoTab });
         return;
       }
       if (!permittedTabs.includes(nextTab)) return;
@@ -241,12 +246,14 @@ function MainAppContent() {
   }
 
   const effectiveTab: NavTab = isSeoLocked
-    ? 'seo_portal'
+    ? activeTab === 'profile'
+      ? 'profile'
+      : 'seo_portal'
     : activeTab === 'shareholders'
       ? 'shareholders'
       : permittedTabs.includes(activeTab)
         ? activeTab
-        : permittedTabs[0] || 'overview';
+        : permittedTabs[0] || 'profile';
 
   return (
     <Layout
@@ -362,6 +369,12 @@ function MainAppContent() {
             effectiveTab === 'accounts' &&
             isAdminOrSuperAdmin(activeAccount) &&
             activePermissions.accounts.manage && <AccountsPage />}
+          {effectiveTab === 'profile' && (
+            <ProfilePage
+              onBack={isSeoLocked ? () => handleSelectTab('seo_portal') : undefined}
+              backLabel="Quay lại Thông tin SEO"
+            />
+          )}
         </>
       )}
     </Layout>

@@ -17,7 +17,8 @@ export type NavTab =
   | 'documents'
   | 'seo_portal'
   | 'shareholders'
-  | 'accounts';
+  | 'accounts'
+  | 'profile';
 export type WaterMode = 'meter' | 'per_person' | 'per_room';
 export type RoomWaterBillingMode =
   | 'building_default'
@@ -91,6 +92,7 @@ export interface StaffAccount {
   username: string;
   email: string;
   phone: string;
+  avatarUrl?: string;
   password?: string;
   accessCode: string;
   role: AccountRole;

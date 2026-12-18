@@ -154,7 +154,10 @@ function getFloorPlanTileVisual(room: Room): TileVisualState {
     };
   }
 
-  const tenantDisplay = room.tenantName.trim() || 'Đang ở';
+  const repMember =
+    (room.members || []).find((m) => m.isRepresentative && m.fullName.trim()) ||
+    (room.members || []).find((m) => m.fullName.trim());
+  const tenantDisplay = room.tenantName.trim() || repMember?.fullName.trim() || 'Đang ở';
 
   if (dueInfo?.state === 'overdue') {
     const overdueDays = dueInfo.daysLeft < 0 ? Math.abs(dueInfo.daysLeft) : 0;
@@ -1315,8 +1318,9 @@ export function RoomsPage({
     e.preventDefault();
     if (!activeBuilding || !rCode.trim()) return;
 
-    const isOccupiedLike = rStatus === 'occupied' || rStatus === 'expiring';
     const hasTenant = Boolean(rTenantName.trim());
+    const effectiveStatus: RoomStatus = hasTenant && rStatus === 'vacant' ? 'occupied' : rStatus;
+    const isOccupiedLike = effectiveStatus === 'occupied' || effectiveStatus === 'expiring';
     const initialMembers =
       hasTenant || isOccupiedLike
         ? hasTenant
@@ -1397,7 +1401,7 @@ export function RoomsPage({
         rentPrice: Math.max(0, Number(rPrice) || 0),
         billingDay: normalizeBillingDay(Number(rBillingDay)),
         depositAmount: Math.max(0, Number(rDepositAmount) || 0),
-        status: rStatus,
+        status: effectiveStatus,
         tenantName: rTenantName.trim(),
         tenantPhone: rTenantPhone.trim(),
         contractStart: rContractStart.trim(),
@@ -1418,6 +1422,7 @@ export function RoomsPage({
         parkingFee: chargeableVehicles * vehicleUnitFee,
         isPaidThisMonth: finalPaymentStatus === 'paid',
         paidAmount: 0,
+        seoEnabled: effectiveStatus === 'vacant',
       },
       true
     );
@@ -2793,7 +2798,15 @@ export function RoomsPage({
                   <input
                     type="text"
                     value={rTenantName}
-                    onChange={(e) => setRTenantName(e.target.value)}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setRTenantName(nextVal);
+                      if (nextVal.trim() && rStatus === 'vacant') {
+                        setRStatus('occupied');
+                      } else if (!nextVal.trim() && rStatus === 'occupied') {
+                        setRStatus('vacant');
+                      }
+                    }}
                     placeholder="Nguyễn Văn A"
                     className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
