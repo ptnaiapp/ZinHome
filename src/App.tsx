@@ -28,6 +28,7 @@ import {
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
   isTenantAccount,
+  resolveAccountPortalKind,
 } from './types';
 import {
   loadPersistedNavState,
@@ -60,15 +61,19 @@ function MainAppContent() {
 
   const wasAuthenticatedRef = useRef(isAuthenticated);
 
-  const isTenantLocked = useMemo(
-    () => isTenantAccount(activeAccount),
-    [activeAccount]
+  // Strict ordered role routing:
+  // 1. super_admin / admin -> full management
+  // 2. tenant              -> mandatory Tenant Portal (3 tabs)
+  // 3. seo_leader / seo    -> SEO Portal only
+  // 4. shareholder-only    -> Shareholders portal
+  // 5. staff/manager/acct  -> permitted management tabs
+  const portalKind = useMemo(
+    () => resolveAccountPortalKind(activeAccount, activePermissions, canAccessShareholders),
+    [activeAccount, activePermissions, canAccessShareholders]
   );
 
-  const isSeoLocked = useMemo(
-    () => !isTenantLocked && isSeoRestrictedAccount(activeAccount, activePermissions),
-    [isTenantLocked, activeAccount, activePermissions]
-  );
+  const isTenantLocked = portalKind === 'tenant' || isTenantAccount(activeAccount);
+  const isSeoLocked = !isTenantLocked && (portalKind === 'seo' || isSeoRestrictedAccount(activeAccount, activePermissions));
 
   const permittedTabs = useMemo<NavTab[]>(() => {
     if (isTenantLocked) {
@@ -101,15 +106,16 @@ function MainAppContent() {
       tabs.push('documents');
     }
     if (
-      isAdminOrSuperAdmin(activeAccount) ||
-      activeAccount.role === 'seo_leader' ||
-      activeAccount.role === 'seo' ||
-      activeAccount.role === 'viewer' ||
-      (activePermissions.seo?.view ?? activeAccount.role !== 'accountant')
+      !isTenantLocked &&
+      (isAdminOrSuperAdmin(activeAccount) ||
+        activeAccount.role === 'seo_leader' ||
+        activeAccount.role === 'seo' ||
+        activeAccount.role === 'viewer' ||
+        (activePermissions.seo?.view ?? activeAccount.role !== 'accountant'))
     ) {
       tabs.push('seo_portal');
     }
-    if (canAccessShareholders) {
+    if (!isTenantLocked && canAccessShareholders) {
       tabs.push('shareholders');
     }
     if (isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage) {

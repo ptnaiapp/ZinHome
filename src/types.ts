@@ -1700,14 +1700,114 @@ export function isSeoTeamLeader(
   return account?.role === 'seo_leader';
 }
 
-export function isTenantAccount(
-  account?: Pick<StaffAccount, 'role'> | null
+export type AccountPortalKind = 'admin' | 'tenant' | 'seo' | 'shareholder' | 'staff';
+
+/**
+ * Detects tenant accounts robustly — including legacy/corrupted Firestore docs
+ * whose `role` was blank or accidentally saved as `viewer` / `seo` / `seo_member`.
+ * Never coerces explicit admin/manager/accountant/staff/seo_leader roles.
+ */
+export function hasTenantAccountMarkers(
+  account?: {
+    id?: string | null;
+    accountId?: string | null;
+    role?: string | null;
+    roleLabel?: string | null;
+    linkedRoomId?: string | null;
+    linkedMemberId?: string | null;
+    note?: string | null;
+  } | null
 ): boolean {
-  return account?.role === 'tenant';
+  if (!account) return false;
+  const foldedRole = String(account.role || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+
+  if (
+    foldedRole === 'super admin' ||
+    foldedRole === 'super_admin' ||
+    foldedRole === 'superadmin' ||
+    foldedRole === 'admin' ||
+    foldedRole === 'manager' ||
+    foldedRole === 'accountant' ||
+    foldedRole === 'staff' ||
+    foldedRole === 'seo_leader' ||
+    foldedRole === 'seo leader' ||
+    foldedRole.includes('truong nhom seo')
+  ) {
+    return false;
+  }
+
+  if (
+    foldedRole === 'tenant' ||
+    foldedRole.includes('nguoi thue') ||
+    foldedRole.includes('khach thue')
+  ) {
+    return true;
+  }
+
+  const accId = String(account.id || account.accountId || '').trim().toLowerCase();
+  if (accId.startsWith('acc_ten_')) return true;
+  if (String(account.linkedMemberId || '').trim()) return true;
+  if (String(account.linkedRoomId || '').trim()) return true;
+
+  const foldedLabel = String(account.roleLabel || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+  if (
+    foldedLabel.includes('nguoi thue') ||
+    foldedLabel.includes('khach thue') ||
+    foldedLabel === 'tenant'
+  ) {
+    return true;
+  }
+
+  const foldedNote = String(account.note || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd');
+  if (
+    foldedNote.includes('tu dong tao cho khach thue') ||
+    foldedNote.includes('tai khoan khach thue')
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isTenantAccount(
+  account?: Pick<
+    StaffAccount,
+    'id' | 'role' | 'roleLabel' | 'linkedRoomId' | 'linkedMemberId' | 'note'
+  > | null
+): boolean {
+  if (!account) return false;
+  if (account.role === 'tenant') return true;
+  return hasTenantAccountMarkers(account);
 }
 
 export function isSeoRestrictedAccount(
-  account?: Pick<StaffAccount, 'id' | 'role' | 'username' | 'isSuperAdmin' | 'permissions'> | null,
+  account?: Pick<
+    StaffAccount,
+    | 'id'
+    | 'role'
+    | 'roleLabel'
+    | 'username'
+    | 'isSuperAdmin'
+    | 'permissions'
+    | 'linkedRoomId'
+    | 'linkedMemberId'
+    | 'note'
+  > | null,
   permissions?: AccountPermissions | null
 ): boolean {
   if (!account) return false;
@@ -1721,6 +1821,30 @@ export function isSeoRestrictedAccount(
   if (!effectivePerms) return false;
 
   return !hasAnyManagementPermission(effectivePerms) && Boolean(effectivePerms.seo?.view);
+}
+
+/**
+ * Strict ordered role-routing classifier (never uses catch-all `else -> seo`):
+ *  1. super_admin / admin -> 'admin'
+ *  2. tenant              -> 'tenant' (locked Tenant Portal: Tiền phòng, Bảo trì, Tài khoản)
+ *  3. seo_leader / seo    -> 'seo'    (locked SEO Portal)
+ *  4. shareholder-only    -> 'shareholder'
+ *  5. manager/staff/acct  -> 'staff'
+ */
+export function resolveAccountPortalKind(
+  account?: StaffAccount | null,
+  permissions?: AccountPermissions | null,
+  canAccessShareholders = false
+): AccountPortalKind {
+  if (!account) return 'staff';
+  if (isAdminOrSuperAdmin(account)) return 'admin';
+  if (isTenantAccount(account)) return 'tenant';
+  if (isSeoRestrictedAccount(account, permissions)) return 'seo';
+  const effectivePerms = permissions ?? account.permissions;
+  if (canAccessShareholders && !hasAnyManagementPermission(effectivePerms)) {
+    return 'shareholder';
+  }
+  return 'staff';
 }
 
 export const TENANT_DEFAULT_PASSWORD = 'abc123';
@@ -1856,7 +1980,7 @@ export function planTenantAccountsSync(
     existingAccountIds.add(acc.id);
     const uname = (acc.username || '').trim().toLowerCase();
     if (uname) usedUsernames.add(uname);
-    if (acc.role === 'tenant') {
+    if (acc.role === 'tenant' || hasTenantAccountMarkers(acc)) {
       tenantAccounts.push(acc);
     }
   }
@@ -1954,6 +2078,11 @@ export function planTenantAccountsSync(
           (Boolean(room.buildingId) &&
             (matched.allowedBuildingIds.length !== 1 ||
               matched.allowedBuildingIds[0] !== room.buildingId));
+        const needsRoleRepair =
+          matched.role !== 'tenant' ||
+          matched.roleLabel !== ACCOUNT_ROLE_META.tenant.shortLabel ||
+          Boolean(matched.seoTeamId) ||
+          Boolean(matched.isSuperAdmin);
         const needsName = !(matched.fullName || '').trim() && Boolean(candidate.fullName);
         const needsPhone = !(matched.phone || '').trim() && Boolean(candidate.phone);
 
@@ -1962,11 +2091,16 @@ export function planTenantAccountsSync(
           needsRoomLink ||
           needsMemberLink ||
           needsScopeFix ||
+          needsRoleRepair ||
           needsName ||
           needsPhone
         ) {
           toUpdate.push({
             ...matched,
+            role: 'tenant',
+            roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
+            isSuperAdmin: false,
+            seoTeamId: undefined,
             fullName: needsName ? candidate.fullName : matched.fullName,
             phone: needsPhone ? candidate.phone : matched.phone,
             buildingScope: 'specific',

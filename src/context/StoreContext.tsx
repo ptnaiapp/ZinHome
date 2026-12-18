@@ -65,6 +65,7 @@ import {
   getDefaultPermissionsForRole,
   getResidenceContractRefs,
   getRoomSeoAvailability,
+  hasTenantAccountMarkers,
   inferHcmcDistrict,
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
@@ -1060,6 +1061,14 @@ function normalizeAccountRecord(
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd');
   const normalizedUsername = (a.username || fallback?.username || 'user').trim().toLowerCase();
+  const implicitTenant = hasTenantAccountMarkers({
+    id: a.id || fallback?.id,
+    role: a.role,
+    roleLabel: a.roleLabel || fallback?.roleLabel,
+    linkedRoomId: a.linkedRoomId || fallback?.linkedRoomId,
+    linkedMemberId: a.linkedMemberId || fallback?.linkedMemberId,
+    note: a.note || fallback?.note,
+  });
   const parsedRole: AccountRole =
     foldedRole === 'super admin' || foldedRole === 'super_admin' || foldedRole === 'superadmin'
       ? 'super_admin'
@@ -1068,23 +1077,22 @@ function normalizeAccountRecord(
         : foldedRole === 'manager' ||
             foldedRole === 'accountant' ||
             foldedRole === 'staff' ||
-            foldedRole === 'seo_leader' ||
-            foldedRole === 'seo' ||
-            foldedRole === 'viewer' ||
-            foldedRole === 'tenant'
+            foldedRole === 'seo_leader'
           ? (foldedRole as AccountRole)
-          : foldedRole.includes('nguoi thue') || foldedRole.includes('khach thue')
+          : implicitTenant
             ? 'tenant'
-            : foldedRole.includes('truong nhom seo') || foldedRole.includes('seo_leader') || foldedRole.includes('seo leader')
-              ? 'seo_leader'
-              : foldedRole.includes('seo')
-                ? 'seo'
-                : foldedRole.includes('chi xem') ||
-                    foldedRole.includes('ctv') ||
-                    foldedRole.includes('collab') ||
-                    foldedRole.includes('cong tac')
-                  ? 'viewer'
-                  : fallback?.role || 'viewer';
+            : foldedRole === 'seo' || foldedRole === 'viewer' || foldedRole === 'tenant'
+              ? (foldedRole as AccountRole)
+              : foldedRole.includes('truong nhom seo') || foldedRole.includes('seo leader')
+                ? 'seo_leader'
+                : foldedRole.includes('seo')
+                  ? 'seo'
+                  : foldedRole.includes('chi xem') ||
+                      foldedRole.includes('ctv') ||
+                      foldedRole.includes('collab') ||
+                      foldedRole.includes('cong tac')
+                    ? 'viewer'
+                    : fallback?.role || 'viewer';
 
   const isSuperAdmin =
     parsedRole === 'super_admin' ||
@@ -1165,7 +1173,11 @@ function normalizeAccountRecord(
     password: resolvedPass,
     accessCode: resolvedPass,
     role,
-    roleLabel: isSuperAdmin ? ACCOUNT_ROLE_META.super_admin.shortLabel : a.roleLabel || ACCOUNT_ROLE_META[role].shortLabel,
+    roleLabel: isSuperAdmin
+      ? ACCOUNT_ROLE_META.super_admin.shortLabel
+      : role === 'tenant'
+        ? ACCOUNT_ROLE_META.tenant.shortLabel
+        : a.roleLabel || ACCOUNT_ROLE_META[role].shortLabel,
     isSuperAdmin,
     status,
     active: status === 'active',
@@ -1355,6 +1367,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   localSessionIdRef.current = localSessionId;
 
   const sessionStartedAtRef = useRef<number>(0);
+  const tenantRoleRepairIdsRef = useRef<Set<string>>(new Set());
 
   const clearForcedLogoutNotice = useCallback(() => {
     setForcedLogoutNotice(null);
@@ -1665,17 +1678,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         .filter((r) => r && r.id && r.roomId)
         .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
+      const repairedIds = new Set<string>();
       const accounts =
         cloudCache.users.length > 0
-          ? cloudCache.users.map((raw) =>
-              normalizeAccountRecord(
-                raw as Partial<StaffAccount> & { id: string },
+          ? cloudCache.users.map((raw) => {
+              const typedRaw = raw as Partial<StaffAccount> & { id: string };
+              const normalized = normalizeAccountRecord(
+                typedRaw,
                 sampleAccountsById.get(String(raw.id || ''))
-              )
-            )
+              );
+              if (
+                normalized.role === 'tenant' &&
+                (typedRaw.role !== 'tenant' ||
+                  typedRaw.roleLabel !== ACCOUNT_ROLE_META.tenant.shortLabel ||
+                  typedRaw.buildingScope !== 'specific' ||
+                  Boolean(typedRaw.seoTeamId) ||
+                  Boolean(typedRaw.isSuperAdmin))
+              ) {
+                repairedIds.add(normalized.id);
+              }
+              return normalized;
+            })
           : dataRef.current.accounts.length > 0
             ? dataRef.current.accounts
             : getDefaultSampleAccounts(DEFAULT_OWNER_ID);
+      tenantRoleRepairIdsRef.current = repairedIds;
 
       setData({
         buildings,
@@ -1863,9 +1890,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         storedSession?.role === 'super_admin' ||
         activeAccountId === 'acc_admin' ||
         (storedSession?.username || '').trim().toLowerCase() === SUPER_ADMIN_USERNAME;
+      const provisionalIsTenant =
+        !provisionalIsSuperAdmin &&
+        hasTenantAccountMarkers({
+          accountId: activeAccountId,
+          role: storedSession?.role,
+          roleLabel: storedSession?.roleLabel,
+          linkedRoomId: storedSession?.linkedRoomId,
+          linkedMemberId: storedSession?.linkedMemberId,
+        });
       const provisionalRole: AccountRole = provisionalIsSuperAdmin
         ? 'super_admin'
-        : storedSession?.role || 'viewer';
+        : provisionalIsTenant
+          ? 'tenant'
+          : storedSession?.role || 'staff';
       const provisionalPermissions = normalizeAccountPermissions(
         provisionalRole,
         storedSession?.permissions || getDefaultPermissionsForRole(provisionalRole)
@@ -2064,7 +2102,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     activeAccount.id,
   ]);
 
-  const canAccessShareholders = isSuperAdmin || shareholderScope.buildings.length > 0;
+  const canAccessShareholders =
+    !isTenantAccount(activeAccount) &&
+    (isSuperAdmin || shareholderScope.buildings.length > 0);
 
   const ensureAdminAccountSeeded = useCallback(async () => {
     const defaultAdmin = getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0];
@@ -2212,6 +2252,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const deviceInfo = getDeviceInfoLabel();
 
       const isMatchSuperAdmin = isSuperAdminAccount(match);
+      const isMatchTenant = !isMatchSuperAdmin && isTenantAccount(match);
       const updatedMatch: StaffAccount = isMatchSuperAdmin
         ? {
             ...match,
@@ -2227,13 +2268,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             lastLoginAt: loginTimestamp,
             lastDeviceInfo: deviceInfo,
           }
-        : {
-            ...match,
-            isSuperAdmin: false,
-            activeSessionId: newSessionId,
-            lastLoginAt: loginTimestamp,
-            lastDeviceInfo: deviceInfo,
-          };
+        : isMatchTenant
+          ? {
+              ...match,
+              role: 'tenant',
+              roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
+              isSuperAdmin: false,
+              buildingScope: 'specific',
+              allowedBuildingIds: match.linkedBuildingId
+                ? [match.linkedBuildingId]
+                : match.allowedBuildingIds.slice(0, 1),
+              seoTeamId: undefined,
+              permissions: getDefaultPermissionsForRole('tenant'),
+              activeSessionId: newSessionId,
+              lastLoginAt: loginTimestamp,
+              lastDeviceInfo: deviceInfo,
+            }
+          : {
+              ...match,
+              isSuperAdmin: false,
+              activeSessionId: newSessionId,
+              lastLoginAt: loginTimestamp,
+              lastDeviceInfo: deviceInfo,
+            };
 
       localSessionIdRef.current = newSessionId;
       sessionStartedAtRef.current = Date.now();
@@ -2394,6 +2451,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const resolvedCreatedBy =
         clampStr((account.createdBy || activeAccountId || '').trim(), 128) || undefined;
 
+      const isTenantTarget = role === 'tenant';
+      const resolvedLinkedBuildingId =
+        account.linkedBuildingId ?? existingTarget?.linkedBuildingId;
+      const resolvedLinkedRoomId =
+        account.linkedRoomId ?? existingTarget?.linkedRoomId;
+      const resolvedLinkedMemberId =
+        account.linkedMemberId ?? existingTarget?.linkedMemberId;
+
       const clean: StaffAccount = stripUndefined({
         id: account.id,
         ownerId: account.ownerId || DEFAULT_OWNER_ID,
@@ -2409,16 +2474,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         isSuperAdmin: nextIsSuperAdmin,
         status: isAccountActive ? 'active' : 'locked',
         active: isAccountActive,
-        buildingScope:
-          nextIsSuperAdmin || role === 'admin' || account.buildingScope !== 'specific'
+        buildingScope: isTenantTarget
+          ? 'specific'
+          : nextIsSuperAdmin || role === 'admin' || account.buildingScope !== 'specific'
             ? 'all'
             : 'specific',
-        allowedBuildingIds: cleanBuildingIds,
-        permissions: cleanPermissions,
+        allowedBuildingIds: isTenantTarget
+          ? resolvedLinkedBuildingId
+            ? [resolvedLinkedBuildingId]
+            : cleanBuildingIds.slice(0, 1)
+          : cleanBuildingIds,
+        permissions: isTenantTarget ? getDefaultPermissionsForRole('tenant') : cleanPermissions,
         note: clampStr(account.note.trim(), LIMITS.NOTE_MAX),
         createdAt: coerceDateString(account.createdAt, new Date().toISOString().slice(0, 10)),
-        seoTeamId: resolvedSeoTeamId,
+        seoTeamId: isTenantTarget ? undefined : resolvedSeoTeamId,
         createdBy: resolvedCreatedBy,
+        linkedBuildingId: resolvedLinkedBuildingId,
+        linkedRoomId: resolvedLinkedRoomId,
+        linkedMemberId: resolvedLinkedMemberId,
         activeSessionId: account.activeSessionId,
         lastLoginAt: account.lastLoginAt,
         lastDeviceInfo: account.lastDeviceInfo,
@@ -6350,7 +6423,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdBy: activeAccountId || undefined,
       });
 
-      if (plan.toCreate.length === 0 && plan.toUpdate.length === 0) {
+      const rawRepairIds = tenantRoleRepairIdsRef.current;
+      const toUpdateMap = new Map<string, StaffAccount>(
+        plan.toUpdate.map((acc) => [acc.id, acc])
+      );
+      if (rawRepairIds.size > 0) {
+        snap.accounts.forEach((acc) => {
+          if (rawRepairIds.has(acc.id) && acc.role === 'tenant' && !toUpdateMap.has(acc.id)) {
+            toUpdateMap.set(acc.id, {
+              ...acc,
+              role: 'tenant',
+              roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
+              isSuperAdmin: false,
+              seoTeamId: undefined,
+              buildingScope: 'specific',
+              allowedBuildingIds: acc.linkedBuildingId
+                ? [acc.linkedBuildingId]
+                : acc.allowedBuildingIds.slice(0, 1),
+              permissions: getDefaultPermissionsForRole('tenant'),
+            });
+          }
+        });
+      }
+      const finalToUpdate = Array.from(toUpdateMap.values());
+
+      if (plan.toCreate.length === 0 && finalToUpdate.length === 0) {
         if (!options?.silent) {
           showToast('Tất cả khách thuê hiện có đã có tài khoản đầy đủ');
         }
@@ -6359,11 +6456,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const ops: Array<{ id: string; payload: StaffAccount }> = [
         ...plan.toCreate.map((acc) => ({ id: acc.id, payload: stripUndefined(acc) })),
-        ...plan.toUpdate.map((acc) => ({ id: acc.id, payload: stripUndefined(acc) })),
+        ...finalToUpdate.map((acc) => ({ id: acc.id, payload: stripUndefined(acc) })),
       ];
 
       setData((prev) => {
-        const updateMap = new Map(plan.toUpdate.map((a) => [a.id, a]));
+        const updateMap = new Map(finalToUpdate.map((a) => [a.id, a]));
         const existingIds = new Set<string>();
         const nextExisting = prev.accounts.map((a) => {
           existingIds.add(a.id);
@@ -6394,21 +6491,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           });
           await batch.commit();
         }
+        finalToUpdate.forEach((acc) => {
+          tenantRoleRepairIdsRef.current.delete(acc.id);
+        });
         endWrite();
         if (!options?.silent || plan.toCreate.length > 0) {
           const parts: string[] = [];
           if (plan.toCreate.length > 0) {
             parts.push(`tạo mới ${plan.toCreate.length} TK (MK mặc định: abc123)`);
           }
-          if (plan.toUpdate.length > 0) {
-            parts.push(`cập nhật liên kết ${plan.toUpdate.length} TK`);
+          if (finalToUpdate.length > 0) {
+            parts.push(`cập nhật liên kết ${finalToUpdate.length} TK`);
           }
           showToast(`Đã đồng bộ khách thuê: ${parts.join(', ')}`);
         }
         return {
           ok: true,
           created: plan.toCreate.length,
-          updated: plan.toUpdate.length,
+          updated: finalToUpdate.length,
         };
       } catch (err) {
         endWrite(err);
@@ -6436,7 +6536,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       ownerId: DEFAULT_OWNER_ID,
       createdBy: activeAccountId || undefined,
     });
-    if (plan.toCreate.length === 0 && plan.toUpdate.length === 0) return;
+    if (
+      plan.toCreate.length === 0 &&
+      plan.toUpdate.length === 0 &&
+      tenantRoleRepairIdsRef.current.size === 0
+    ) {
+      return;
+    }
     void syncExistingTenantAccounts({ silent: true });
   }, [
     isAuthenticated,

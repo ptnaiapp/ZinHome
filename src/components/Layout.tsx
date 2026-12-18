@@ -142,6 +142,7 @@ export function Layout({
           (activePermissions.documents?.view ?? true)
         );
       case 'seo_portal':
+        if (isTenantAccount(activeAccount)) return false;
         return (
           isAdminOrSuperAdmin(activeAccount) ||
           activeAccount.role === 'seo_leader' ||

@@ -1053,9 +1053,12 @@ function AccountEditorModal({
     setErrorMsg(null);
     setSaving(true);
     try {
-      const cleanPermissions = normalizeAccountPermissions(form.role, form.permissions);
+      const cleanPermissions = isTenantRole
+        ? getDefaultPermissionsForRole('tenant')
+        : normalizeAccountPermissions(form.role, form.permissions);
       await onSave({
         ...form,
+        role: isTenantRole ? 'tenant' : form.role,
         fullName,
         username: resolvedUsername,
         email,
@@ -1063,11 +1066,21 @@ function AccountEditorModal({
         avatarUrl: form.avatarUrl || '',
         password: cleanCode,
         accessCode: cleanCode,
-        roleLabel: ACCOUNT_ROLE_META[form.role].shortLabel,
-        isSuperAdmin: form.role === 'super_admin',
-        buildingScope: isAdminPreset ? 'all' : form.buildingScope,
-        allowedBuildingIds:
-          isAdminPreset || form.buildingScope === 'all' ? [] : form.allowedBuildingIds,
+        roleLabel: ACCOUNT_ROLE_META[isTenantRole ? 'tenant' : form.role].shortLabel,
+        isSuperAdmin: !isTenantRole && form.role === 'super_admin',
+        buildingScope: isTenantRole
+          ? 'specific'
+          : isAdminPreset
+            ? 'all'
+            : form.buildingScope,
+        allowedBuildingIds: isTenantRole
+          ? form.linkedBuildingId
+            ? [form.linkedBuildingId]
+            : form.allowedBuildingIds.slice(0, 1)
+          : isAdminPreset || form.buildingScope === 'all'
+            ? []
+            : form.allowedBuildingIds,
+        seoTeamId: isTenantRole ? undefined : form.seoTeamId,
         permissions: cleanPermissions,
       });
     } finally {
