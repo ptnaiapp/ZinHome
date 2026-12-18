@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Check,
+  Copy,
   Eye,
   EyeOff,
   KeyRound,
@@ -10,6 +11,7 @@ import {
   Pencil,
   Phone,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -29,11 +31,13 @@ import {
   AccountStatus,
   BuildingScopeMode,
   StaffAccount,
+  TENANT_DEFAULT_PASSWORD,
   createSafeId,
   getDefaultPermissionsForRole,
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
   isSuperAdminAccount,
+  isTenantAccount,
   normalizeAccountPermissions,
 } from '../types';
 import {
@@ -63,12 +67,17 @@ export function AccountsPage() {
   const {
     accounts,
     allBuildings,
+    rooms,
     activeAccount,
     activePermissions,
     saveAccount,
     toggleAccountStatus,
     deleteAccount,
+    syncExistingTenantAccounts,
+    showToast,
   } = useStore();
+  const [syncingTenants, setSyncingTenants] = useState(false);
+  const [copiedAccId, setCopiedAccId] = useState<string | null>(null);
 
   const [searchText, setSearchText] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | AccountRole>(
@@ -103,6 +112,11 @@ export function AccountsPage() {
     [allBuildings]
   );
 
+  const roomByIdMap = useMemo(
+    () => new Map(rooms.map((r) => [r.id, r])),
+    [rooms]
+  );
+
   const seoLeaderByTeamId = useMemo(() => {
     const map = new Map<string, StaffAccount>();
     visibleAccounts.forEach((a) => {
@@ -130,7 +144,8 @@ export function AccountsPage() {
 
   const filterRoleOptions = useMemo<AccountRole[]>(() => {
     const baseRoles = isCurrentUserSuperAdmin ? SUPER_ADMIN_ROLE_OPTIONS : ADMIN_ROLE_OPTIONS;
-    return hasLegacySeoAccounts ? [...baseRoles, ...LEGACY_SEO_ROLES] : baseRoles;
+    const withLegacy = hasLegacySeoAccounts ? [...baseRoles, ...LEGACY_SEO_ROLES] : baseRoles;
+    return withLegacy.includes('tenant') ? withLegacy : [...withLegacy, 'tenant'];
   }, [hasLegacySeoAccounts, isCurrentUserSuperAdmin]);
 
   const effectiveRoleFilter: 'all' | AccountRole =
@@ -317,8 +332,51 @@ export function AccountsPage() {
     if (p.residence.view) items.push('Tạm trú');
     if (p.assets.view) items.push('Tài sản & PCCC');
     if (p.seo?.view) items.push('Thông tin SEO');
+    if (isTenantAccount(acc)) {
+      return ['Tiền phòng & Nội quy (chỉ xem)', 'Bảo trì sự cố', 'Tài khoản của tôi'];
+    }
     if (isAdminOrSuperAdmin(acc) && p.accounts.manage) items.push('Quản lý tài khoản');
     return items;
+  };
+
+  const handleSyncExistingTenants = async () => {
+    if (syncingTenants) return;
+    setSyncingTenants(true);
+    try {
+      const res = await syncExistingTenantAccounts({ silent: false });
+      if (!res.ok && res.error) {
+        showToast(res.error);
+      }
+    } finally {
+      setSyncingTenants(false);
+    }
+  };
+
+  const handleCopyTenantCredentials = async (acc: StaffAccount) => {
+    const isDefaultPw = (acc.password || acc.accessCode || '') === TENANT_DEFAULT_PASSWORD;
+    const text = isDefaultPw
+      ? `Tài khoản: ${acc.username} | Mật khẩu: ${TENANT_DEFAULT_PASSWORD}`
+      : `Tài khoản: ${acc.username} (người thuê đã đổi mật khẩu)`;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedAccId(acc.id);
+      showToast('Đã sao chép thông tin đăng nhập');
+      window.setTimeout(() => setCopiedAccId((prev) => (prev === acc.id ? null : prev)), 1800);
+    } catch {
+      showToast('Không thể sao chép tự động');
+    }
   };
 
   return (
@@ -334,14 +392,26 @@ export function AccountsPage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenCreate}
-          className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
-        >
-          <UserPlus className="w-4 h-4" />
-          <span>Cấp tài khoản mới</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={syncingTenants}
+            onClick={() => void handleSyncExistingTenants()}
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/80 hover:bg-[#E6F7F8] disabled:opacity-60 text-[#0B8A93] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`w-4 h-4 shrink-0 ${syncingTenants ? 'animate-spin' : ''}`} />
+            <span>{syncingTenants ? 'Đang đồng bộ...' : 'Đồng bộ TK khách thuê'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenCreate}
+            className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Cấp tài khoản mới</span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Row */}
@@ -560,10 +630,12 @@ export function AccountsPage() {
                     <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] px-3 py-2.5">
                       <span className="text-slate-500 flex items-center gap-1">
                         <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                        Phạm vi tòa nhà
+                        {isTenantAccount(acc) ? 'Phòng & Tòa nhà' : 'Phạm vi tòa nhà'}
                       </span>
                       <p className="text-[#0F292E] font-semibold mt-1 line-clamp-2">
-                        {getScopeSummary(acc)}
+                        {isTenantAccount(acc) && acc.linkedRoomId && roomByIdMap.get(acc.linkedRoomId)
+                          ? `Phòng ${roomByIdMap.get(acc.linkedRoomId)?.code} · ${getScopeSummary(acc)}`
+                          : getScopeSummary(acc)}
                       </p>
                     </div>
                   </div>
@@ -585,9 +657,41 @@ export function AccountsPage() {
                     <span className="inline-flex items-center gap-1.5 text-slate-700 font-medium">
                       <KeyRound className="w-3.5 h-3.5 text-slate-400" />
                       <span>
-                        Mật khẩu: <strong className="tracking-widest">••••••••</strong>
+                        Mật khẩu:{' '}
+                        <strong
+                          className={
+                            isTenantAccount(acc) &&
+                            (acc.password || acc.accessCode || '') === TENANT_DEFAULT_PASSWORD
+                              ? 'font-mono text-amber-700'
+                              : 'tracking-widest'
+                          }
+                        >
+                          {isTenantAccount(acc) &&
+                          (acc.password || acc.accessCode || '') === TENANT_DEFAULT_PASSWORD
+                            ? TENANT_DEFAULT_PASSWORD
+                            : '••••••••'}
+                        </strong>
                       </span>
                     </span>
+                    {isTenantAccount(acc) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyTenantCredentials(acc)}
+                        className="min-h-[28px] px-2 py-0.5 rounded-md border border-[#B2E5E8] bg-[#E6F7F8]/70 hover:bg-[#E6F7F8] text-[#0B8A93] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        {copiedAccId === acc.id ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            <span>Đã copy</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy TK</span>
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
 
                   {/* Permission Summary */}
@@ -756,8 +860,10 @@ function AccountEditorModal({
     : ADMIN_ROLE_OPTIONS;
 
   const isAdminPreset = form.role === 'super_admin' || form.role === 'admin';
+  const isTenantRole = isTenantAccount(form);
 
   const handleRoleChange = (nextRole: AccountRole) => {
+    if (isTenantRole) return;
     if (nextRole === 'super_admin' && !isCurrentUserSuperAdmin) {
       setErrorMsg('Chỉ Super Admin mới có quyền cấp vai trò Super Admin.');
       return;
@@ -936,6 +1042,7 @@ function AccountEditorModal({
     }
     if (
       !isAdminPreset &&
+      !isTenantRole &&
       form.buildingScope === 'specific' &&
       form.allowedBuildingIds.length === 0
     ) {
@@ -1158,7 +1265,7 @@ function AccountEditorModal({
               <h3 className="text-sm font-bold text-[#0F292E]">
                 2. Vai trò mẫu & Phạm vi tòa nhà
               </h3>
-              {!isAdminPreset && (
+              {!isAdminPreset && !isTenantRole && (
                 <button
                   type="button"
                   onClick={handleApplyPreset}
@@ -1170,144 +1277,166 @@ function AccountEditorModal({
               )}
             </div>
 
-            {!isNew && (form.role === 'seo' || form.role === 'viewer') && (
-              <div className="rounded-xl border border-[#F59E0B]/45 bg-[#FEF3C7]/60 px-3.5 py-2.5 text-xs text-[#92400E] leading-relaxed">
-                <strong>Tài khoản thành viên SEO hiện có:</strong> Đang giữ vai trò{' '}
-                <strong>{ACCOUNT_ROLE_META[form.role].label}</strong>
-                {form.seoTeamId
-                  ? ` · Thuộc nhóm ${seoLeaderByTeamId.get(form.seoTeamId)?.fullName || form.seoTeamId}`
-                  : ''}
-                . Tài khoản con mới do <strong>Trưởng nhóm SEO</strong> tự tạo trong mục{' '}
-                <strong>Nhóm của tôi</strong>. Bạn có thể giữ nguyên hoặc chuyển sang vai trò khác bên dưới.
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {selectableRoles.map((roleKey) => {
-                const meta = ACCOUNT_ROLE_META[roleKey];
-                const selected = form.role === roleKey;
-                return (
-                  <button
-                    key={roleKey}
-                    type="button"
-                    onClick={() => handleRoleChange(roleKey)}
-                    className={`text-left rounded-xl p-3 border transition-colors ${
-                      selected
-                        ? 'border-[#0FA9B3] bg-[#E6F7F8]/70'
-                        : 'border-[#D9EFF1] bg-white hover:bg-[#F4FAFB]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-[#0F292E]">{meta.label}</span>
-                      {selected && <Check className="w-4 h-4 text-[#0FA9B3] shrink-0" />}
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                      {meta.description}
-                    </p>
-                  </button>
-                );
-              })}
-            </div>
-
-            {form.role === 'seo_leader' && (
-              <div className="rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/65 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="text-[#0F292E]">
-                  <span className="font-bold text-[#0B8A93]">Mã nhóm SEO riêng: </span>
-                  <span className="font-mono font-semibold bg-white px-2 py-0.5 rounded border border-[#D9EFF1]">
-                    {form.seoTeamId || 'Tự động tạo khi lưu'}
+            {isTenantRole ? (
+              <div className="rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/65 p-3.5 space-y-2 text-xs text-[#0F292E]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-md border font-semibold ${ACCOUNT_ROLE_META.tenant.badgeClass}`}>
+                    {ACCOUNT_ROLE_META.tenant.label}
+                  </span>
+                  <span className="text-slate-600">
+                    Tòa nhà:{' '}
+                    <strong>
+                      {allBuildings.find((b) => b.id === form.linkedBuildingId)?.name || 'Chưa liên kết'}
+                    </strong>
                   </span>
                 </div>
-                <span className="text-[11px] text-slate-600">
-                  Trưởng nhóm tự tạo & quản lý Thành viên SEO trong phạm vi tòa nhà được cấp.
-                </span>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Tài khoản người thuê được hệ thống tự động tạo khi thêm thành viên vào phòng hoặc đồng bộ khách thuê có sẵn. Vai trò và phòng liên kết được khóa cố định — chỉ mở 3 mục: <strong>Tiền phòng & Nội quy</strong> (chỉ xem), <strong>Bảo trì</strong> và <strong>Tài khoản của tôi</strong>. Bạn có thể tạm khóa, đặt lại mật khẩu, ghi chú hoặc xóa tài khoản này.
+                </p>
               </div>
-            )}
-
-            {/* Building Access Scope */}
-            <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] p-3.5 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <span className="text-xs font-bold text-[#0F292E]">
-                  Phạm vi tòa nhà được phép truy cập
-                </span>
-                {isAdminPreset ? (
-                  <span className="text-xs font-semibold text-[#0B8A93]">
-                    {form.role === 'super_admin' ? 'Super Admin' : 'Admin'} mặc định truy cập toàn bộ tòa nhà
-                  </span>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setForm({ ...form, buildingScope: 'all' })}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
-                        form.buildingScope === 'all'
-                          ? 'bg-[#0FA9B3] text-white border-[#0FA9B3]'
-                          : 'bg-white text-slate-700 border-[#D9EFF1]'
-                      }`}
-                    >
-                      Tất cả tòa nhà
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setForm((prev) => ({
-                          ...prev,
-                          buildingScope: 'specific' as BuildingScopeMode,
-                          allowedBuildingIds:
-                            prev.allowedBuildingIds.length > 0
-                              ? prev.allowedBuildingIds
-                              : allBuildings[0]
-                                ? [allBuildings[0].id]
-                                : [],
-                        }))
-                      }
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
-                        form.buildingScope === 'specific'
-                          ? 'bg-[#0FA9B3] text-white border-[#0FA9B3]'
-                          : 'bg-white text-slate-700 border-[#D9EFF1]'
-                      }`}
-                    >
-                      Chỉ định tòa nhà
-                    </button>
+            ) : (
+              <>
+                {!isNew && (form.role === 'seo' || form.role === 'viewer') && (
+                  <div className="rounded-xl border border-[#F59E0B]/45 bg-[#FEF3C7]/60 px-3.5 py-2.5 text-xs text-[#92400E] leading-relaxed">
+                    <strong>Tài khoản thành viên SEO hiện có:</strong> Đang giữ vai trò{' '}
+                    <strong>{ACCOUNT_ROLE_META[form.role].label}</strong>
+                    {form.seoTeamId
+                      ? ` · Thuộc nhóm ${seoLeaderByTeamId.get(form.seoTeamId)?.fullName || form.seoTeamId}`
+                      : ''}
+                    . Tài khoản con mới do <strong>Trưởng nhóm SEO</strong> tự tạo trong mục{' '}
+                    <strong>Nhóm của tôi</strong>. Bạn có thể giữ nguyên hoặc chuyển sang vai trò khác bên dưới.
                   </div>
                 )}
-              </div>
 
-              {!isAdminPreset && form.buildingScope === 'specific' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {allBuildings.map((b) => {
-                    const checked = form.allowedBuildingIds.includes(b.id);
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {selectableRoles.map((roleKey) => {
+                    const meta = ACCOUNT_ROLE_META[roleKey];
+                    const selected = form.role === roleKey;
                     return (
-                      <label
-                        key={b.id}
-                        className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
-                          checked
-                            ? 'bg-white border-[#0FA9B3]'
-                            : 'bg-white/70 border-[#D9EFF1] hover:bg-white'
+                      <button
+                        key={roleKey}
+                        type="button"
+                        onClick={() => handleRoleChange(roleKey)}
+                        className={`text-left rounded-xl p-3 border transition-colors ${
+                          selected
+                            ? 'border-[#0FA9B3] bg-[#E6F7F8]/70'
+                            : 'border-[#D9EFF1] bg-white hover:bg-[#F4FAFB]'
                         }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleBuildingId(b.id)}
-                          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3]"
-                        />
-                        <div className="min-w-0">
-                          <span className="block text-xs font-semibold text-[#0F292E] truncate">
-                            {b.name}
-                          </span>
-                          <span className="block text-[11px] text-slate-500 truncate">
-                            {b.address}
-                          </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#0F292E]">{meta.label}</span>
+                          {selected && <Check className="w-4 h-4 text-[#0FA9B3] shrink-0" />}
                         </div>
-                      </label>
+                        <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                          {meta.description}
+                        </p>
+                      </button>
                     );
                   })}
                 </div>
-              )}
-            </div>
+
+                {form.role === 'seo_leader' && (
+                  <div className="rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/65 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="text-[#0F292E]">
+                      <span className="font-bold text-[#0B8A93]">Mã nhóm SEO riêng: </span>
+                      <span className="font-mono font-semibold bg-white px-2 py-0.5 rounded border border-[#D9EFF1]">
+                        {form.seoTeamId || 'Tự động tạo khi lưu'}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-600">
+                      Trưởng nhóm tự tạo & quản lý Thành viên SEO trong phạm vi tòa nhà được cấp.
+                    </span>
+                  </div>
+                )}
+
+                {/* Building Access Scope */}
+                <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] p-3.5 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <span className="text-xs font-bold text-[#0F292E]">
+                      Phạm vi tòa nhà được phép truy cập
+                    </span>
+                    {isAdminPreset ? (
+                      <span className="text-xs font-semibold text-[#0B8A93]">
+                        {form.role === 'super_admin' ? 'Super Admin' : 'Admin'} mặc định truy cập toàn bộ tòa nhà
+                      </span>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setForm({ ...form, buildingScope: 'all' })}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                            form.buildingScope === 'all'
+                              ? 'bg-[#0FA9B3] text-white border-[#0FA9B3]'
+                              : 'bg-white text-slate-700 border-[#D9EFF1]'
+                          }`}
+                        >
+                          Tất cả tòa nhà
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              buildingScope: 'specific' as BuildingScopeMode,
+                              allowedBuildingIds:
+                                prev.allowedBuildingIds.length > 0
+                                  ? prev.allowedBuildingIds
+                                  : allBuildings[0]
+                                    ? [allBuildings[0].id]
+                                    : [],
+                            }))
+                          }
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                            form.buildingScope === 'specific'
+                              ? 'bg-[#0FA9B3] text-white border-[#0FA9B3]'
+                              : 'bg-white text-slate-700 border-[#D9EFF1]'
+                          }`}
+                        >
+                          Chỉ định tòa nhà
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {!isAdminPreset && form.buildingScope === 'specific' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {allBuildings.map((b) => {
+                        const checked = form.allowedBuildingIds.includes(b.id);
+                        return (
+                          <label
+                            key={b.id}
+                            className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-white border-[#0FA9B3]'
+                                : 'bg-white/70 border-[#D9EFF1] hover:bg-white'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleBuildingId(b.id)}
+                              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3]"
+                            />
+                            <div className="min-w-0">
+                              <span className="block text-xs font-semibold text-[#0F292E] truncate">
+                                {b.name}
+                              </span>
+                              <span className="block text-[11px] text-slate-500 truncate">
+                                {b.address}
+                              </span>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
 
           {/* Section 3: Granular Per-Menu & Action Permissions */}
+          {!isTenantRole && (
           <div className="space-y-3.5 pt-4 border-t border-[#D9EFF1]">
             <div className="space-y-2">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
@@ -1543,6 +1672,7 @@ function AccountEditorModal({
               </div>
             </div>
           </div>
+          )}
 
           {/* Sticky Footer inside Form */}
           <div className="pt-4 border-t border-[#D9EFF1] flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5">

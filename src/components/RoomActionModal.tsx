@@ -43,6 +43,7 @@ import {
   findMatchingResidenceForMember,
   formatBuildingWaterDefaultLabel,
   formatVND,
+  generateUniqueTenantUsername,
   getContractExpiryInfo,
   getDaysUntil,
   getDefaultFloorLabel,
@@ -97,6 +98,7 @@ export function RoomActionModal({
   onClose,
 }: RoomActionModalProps) {
   const {
+    accounts,
     activePermissions,
     residences,
     roomHistories,
@@ -538,6 +540,9 @@ export function RoomActionModal({
     const linkedRes = existingResId
       ? residences.find((r) => r.id === existingResId)
       : undefined;
+    const linkedTenantAcc = target
+      ? accounts.find((a) => a.role === 'tenant' && a.linkedMemberId === target.id)
+      : undefined;
     requestDelete({
       title: `Xóa thành viên phòng ${room.code}`,
       subtitle: building.name,
@@ -546,6 +551,9 @@ export function RoomActionModal({
           Thành viên <strong>{displayName}</strong> cùng thông tin liên hệ và phương tiện của người này sẽ bị xóa khỏi phòng <strong>{room.code}</strong>.
           {linkedRes && (
             <> Hồ sơ tạm trú tương ứng của người này cũng sẽ bị xóa khi bạn nhấn Lưu.</>
+          )}
+          {linkedTenantAcc && (
+            <> Tài khoản đăng nhập <strong>@{linkedTenantAcc.username}</strong> của người thuê này cũng sẽ bị xóa khi bạn nhấn Lưu.</>
           )}
         </>
       ),
@@ -2773,6 +2781,15 @@ export function RoomActionModal({
                   onSubmitCreate={() => void handleSubmitNewMember()}
                   saving={savingModal}
                   uploading={uploadingMemberIds.size > 0}
+                  accountPreviewUsername={
+                    newMemberDraft.fullName.trim()
+                      ? generateUniqueTenantUsername(
+                          newMemberDraft.fullName,
+                          code.trim() || room.code,
+                          accounts.map((a) => a.username)
+                        )
+                      : ''
+                  }
                 />
               )}
 
@@ -2788,6 +2805,10 @@ export function RoomActionModal({
                   {members.map((member, index) => {
                     const draft =
                       memberResDrafts[member.id] || createEmptyMemberResidenceDraft(member);
+                    const linkedTenantAcc =
+                      accounts.find(
+                        (a) => a.role === 'tenant' && a.linkedMemberId === member.id
+                      ) || null;
                     return (
                       <MemberUnifiedForm
                         key={member.id}
@@ -2802,6 +2823,7 @@ export function RoomActionModal({
                         canViewResidence={canViewResidence}
                         canEditResidence={canEditResidence}
                         hasExistingResidence={Boolean(draft.existingId)}
+                        tenantAccount={linkedTenantAcc}
                         onChangeMember={(patch) => handleUpdateMember(member.id, patch)}
                         onChangeResidence={(updater) =>
                           handleUpdateMemberResDraft(member.id, updater)

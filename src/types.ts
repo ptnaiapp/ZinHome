@@ -18,7 +18,10 @@ export type NavTab =
   | 'seo_portal'
   | 'shareholders'
   | 'accounts'
-  | 'profile';
+  | 'profile'
+  | 'tenant_billing'
+  | 'maintenance_reports'
+  | 'building_rules';
 export type WaterMode = 'meter' | 'per_person' | 'per_room';
 export type RoomWaterBillingMode =
   | 'building_default'
@@ -35,7 +38,8 @@ export type AccountRole =
   | 'staff'
   | 'seo_leader'
   | 'seo'
-  | 'viewer';
+  | 'viewer'
+  | 'tenant';
 export type AccountStatus = 'active' | 'locked';
 export type BuildingScopeMode = 'all' | 'specific';
 
@@ -107,6 +111,9 @@ export interface StaffAccount {
   createdAt: string;
   seoTeamId?: string;
   createdBy?: string;
+  linkedBuildingId?: string;
+  linkedRoomId?: string;
+  linkedMemberId?: string;
   activeSessionId?: string;
   lastLoginAt?: string;
   lastDeviceInfo?: string;
@@ -1415,6 +1422,12 @@ export const ACCOUNT_ROLE_META: Record<
     description: 'Tự động khóa cứng trang Thông tin SEO theo phạm vi tòa nhà được cấp, ẩn toàn bộ dữ liệu nội bộ.',
     badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
   },
+  tenant: {
+    label: 'Người thuê phòng',
+    shortLabel: 'Người thuê',
+    description: 'Chỉ truy cập 3 chức năng: Báo cáo sự cố/Bảo trì của phòng mình, xem Nội quy tòa nhà (chỉ đọc) và Tài khoản của tôi.',
+    badgeClass: 'bg-[#E6F7F8] text-[#0B8A93] border-[#0FA9B3]/45',
+  },
 };
 
 export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissions {
@@ -1514,6 +1527,25 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
         seo: { view: true },
         accounts: { manage: false },
       };
+    case 'tenant':
+      return {
+        overview: { view: false, viewProfitAndExpenses: false },
+        buildings: { view: false, create: false, edit: false, delete: false, viewLandlordAndLease: false },
+        rooms: {
+          view: false,
+          create: false,
+          edit: false,
+          delete: false,
+          updatePayment: false,
+          editMembers: false,
+          calculateBilling: false,
+        },
+        residence: { view: false, create: false, edit: false, delete: false },
+        assets: { view: false, create: false, edit: false, delete: false },
+        documents: { view: false, create: false, delete: false },
+        seo: { view: false },
+        accounts: { manage: false },
+      };
     case 'seo_leader':
     case 'seo':
     case 'viewer':
@@ -1575,7 +1607,7 @@ export function normalizeAccountPermissions(
   raw?: Partial<AccountPermissions> | null
 ): AccountPermissions {
   const base = getDefaultPermissionsForRole(role);
-  if (role === 'seo_leader' || role === 'seo' || role === 'viewer') {
+  if (role === 'seo_leader' || role === 'seo' || role === 'viewer' || role === 'tenant') {
     return base;
   }
   if (!raw) return base;
@@ -1668,12 +1700,19 @@ export function isSeoTeamLeader(
   return account?.role === 'seo_leader';
 }
 
+export function isTenantAccount(
+  account?: Pick<StaffAccount, 'role'> | null
+): boolean {
+  return account?.role === 'tenant';
+}
+
 export function isSeoRestrictedAccount(
   account?: Pick<StaffAccount, 'id' | 'role' | 'username' | 'isSuperAdmin' | 'permissions'> | null,
   permissions?: AccountPermissions | null
 ): boolean {
   if (!account) return false;
   if (isAdminOrSuperAdmin(account)) return false;
+  if (isTenantAccount(account)) return false;
   if (account.role === 'seo_leader' || account.role === 'seo' || account.role === 'viewer') {
     return true;
   }
@@ -1682,6 +1721,313 @@ export function isSeoRestrictedAccount(
   if (!effectivePerms) return false;
 
   return !hasAnyManagementPermission(effectivePerms) && Boolean(effectivePerms.seo?.view);
+}
+
+export const TENANT_DEFAULT_PASSWORD = 'abc123';
+
+export type MaintenancePriority = 'low' | 'medium' | 'high' | 'urgent';
+export type MaintenanceStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface MaintenanceReport {
+  id: string;
+  ownerId: string;
+  buildingId: string;
+  buildingName: string;
+  roomId: string;
+  roomCode: string;
+  memberId?: string;
+  reporterAccountId: string;
+  reporterName: string;
+  reporterPhone?: string;
+  title: string;
+  description: string;
+  priority: MaintenancePriority;
+  status: MaintenanceStatus;
+  images: string[];
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
+}
+
+export const MAINTENANCE_PRIORITY_META: Record<
+  MaintenancePriority,
+  { label: string; className: string }
+> = {
+  low: { label: 'Thấp', className: 'bg-slate-100 text-slate-700 border-slate-200' },
+  medium: { label: 'Trung bình', className: 'bg-[#E6F7F8] text-[#0B8A93] border-[#B2E5E8]' },
+  high: { label: 'Cao', className: 'bg-amber-50 text-amber-800 border-amber-200' },
+  urgent: { label: 'Khẩn cấp', className: 'bg-rose-50 text-rose-700 border-rose-200' },
+};
+
+export const MAINTENANCE_STATUS_META: Record<
+  MaintenanceStatus,
+  { label: string; className: string }
+> = {
+  pending: { label: 'Chờ tiếp nhận', className: 'bg-amber-50 text-amber-800 border-amber-200' },
+  in_progress: { label: 'Đang xử lý', className: 'bg-[#E6F7F8] text-[#0B8A93] border-[#0FA9B3]/40' },
+  completed: { label: 'Hoàn thành', className: 'bg-emerald-50 text-emerald-700 border-emerald-200' },
+};
+
+function stripVietnameseDiacritics(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd');
+}
+
+export function extractCompactRoomCode(rawRoomCode: string): string {
+  const trimmed = (rawRoomCode || '').trim();
+  if (!trimmed) return 'phong';
+  const firstSegment = trimmed.split(/[\s\-_/|,.;:()]+/).find(Boolean) || trimmed;
+  const cleaned = stripVietnameseDiacritics(firstSegment)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  if (cleaned) return cleaned;
+  const fallback = stripVietnameseDiacritics(trimmed)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+  return fallback || 'phong';
+}
+
+export function buildTenantUsernameBase(fullName: string, roomCode: string): string {
+  const words = stripVietnameseDiacritics(fullName || '')
+    .toLowerCase()
+    .split(/\s+/)
+    .map((w) => w.replace(/[^a-z0-9]/g, ''))
+    .filter(Boolean);
+  const firstName = words.length > 0 ? words[words.length - 1] : 'khach';
+  const initials = words.length > 1 ? words.slice(0, -1).map((w) => w[0]).join('') : '';
+  const code = extractCompactRoomCode(roomCode);
+  return `${firstName}.${initials}${code}`;
+}
+
+export function generateUniqueTenantUsername(
+  fullName: string,
+  roomCode: string,
+  existingUsernames: Iterable<string>
+): string {
+  const used = new Set<string>();
+  for (const name of existingUsernames) {
+    const clean = (name || '').trim().toLowerCase();
+    if (clean) used.add(clean);
+  }
+  const base = buildTenantUsernameBase(fullName, roomCode);
+  if (!used.has(base)) return base;
+  let suffix = 2;
+  while (used.has(`${base}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${base}_${suffix}`;
+}
+
+export interface TenantAccountSyncPlan {
+  toCreate: StaffAccount[];
+  toUpdate: StaffAccount[];
+}
+
+function normalizeMatchName(raw?: string | null): string {
+  return stripVietnameseDiacritics(raw || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeMatchPhone(raw?: string | null): string {
+  return (raw || '').replace(/\D+/g, '');
+}
+
+function sanitizeAccountIdSegment(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'member';
+}
+
+export function planTenantAccountsSync(
+  buildings: Building[],
+  rooms: Room[],
+  accounts: StaffAccount[],
+  options?: { ownerId?: string; createdBy?: string }
+): TenantAccountSyncPlan {
+  const buildingIdSet = new Set(buildings.map((b) => b.id));
+  const usedUsernames = new Set<string>();
+  const existingAccountIds = new Set<string>();
+  const tenantAccounts: StaffAccount[] = [];
+
+  for (const acc of accounts) {
+    existingAccountIds.add(acc.id);
+    const uname = (acc.username || '').trim().toLowerCase();
+    if (uname) usedUsernames.add(uname);
+    if (acc.role === 'tenant') {
+      tenantAccounts.push(acc);
+    }
+  }
+
+  const claimedTenantAccIds = new Set<string>();
+  const toCreate: StaffAccount[] = [];
+  const toUpdate: StaffAccount[] = [];
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const fallbackOwnerId = options?.ownerId || 'owner_zinhome';
+
+  for (const room of rooms) {
+    if (!room || !room.id) continue;
+    if (room.buildingId && buildingIdSet.size > 0 && !buildingIdSet.has(room.buildingId)) {
+      continue;
+    }
+
+    const candidates: Array<{ memberId: string; fullName: string; phone: string }> = [];
+    const seenNormNames = new Set<string>();
+    const rawMembers = Array.isArray(room.members) ? room.members : [];
+
+    rawMembers.forEach((m, idx) => {
+      const cleanName = (m?.fullName || '').trim();
+      if (!cleanName) return;
+      const cleanPhone = (m?.phone || '').trim();
+      const memberId = (m?.id || '').trim() || `mem_${room.id}_${idx + 1}`;
+      candidates.push({ memberId, fullName: cleanName, phone: cleanPhone });
+      seenNormNames.add(normalizeMatchName(cleanName));
+    });
+
+    const repName = (room.tenantName || '').trim();
+    const repPhone = (room.tenantPhone || '').trim();
+    if (repName) {
+      const normRep = normalizeMatchName(repName);
+      if (candidates.length === 0) {
+        candidates.push({
+          memberId: `mem_${room.id}_1`,
+          fullName: repName,
+          phone: repPhone,
+        });
+      } else if (normRep && !seenNormNames.has(normRep)) {
+        candidates.push({
+          memberId: `mem_${room.id}_rep`,
+          fullName: repName,
+          phone: repPhone,
+        });
+      }
+    }
+
+    if (candidates.length === 0) continue;
+
+    for (const candidate of candidates) {
+      const normName = normalizeMatchName(candidate.fullName);
+      const normPhone = normalizeMatchPhone(candidate.phone);
+
+      let matched: StaffAccount | undefined = tenantAccounts.find(
+        (acc) =>
+          !claimedTenantAccIds.has(acc.id) &&
+          acc.linkedMemberId === candidate.memberId
+      );
+
+      if (!matched && normPhone.length >= 8) {
+        matched = tenantAccounts.find((acc) => {
+          if (claimedTenantAccIds.has(acc.id)) return false;
+          if (acc.linkedRoomId && acc.linkedRoomId !== room.id) return false;
+          if (
+            !acc.linkedRoomId &&
+            acc.allowedBuildingIds?.length > 0 &&
+            room.buildingId &&
+            !acc.allowedBuildingIds.includes(room.buildingId)
+          ) {
+            return false;
+          }
+          return normalizeMatchPhone(acc.phone) === normPhone;
+        });
+      }
+
+      if (!matched && normName) {
+        matched = tenantAccounts.find((acc) => {
+          if (claimedTenantAccIds.has(acc.id)) return false;
+          if (acc.linkedRoomId !== room.id) return false;
+          return normalizeMatchName(acc.fullName) === normName;
+        });
+      }
+
+      if (matched) {
+        claimedTenantAccIds.add(matched.id);
+        const nextAllowedBuildingIds = room.buildingId
+          ? [room.buildingId]
+          : matched.allowedBuildingIds || [];
+        const needsBuildingLink = !matched.linkedBuildingId && Boolean(room.buildingId);
+        const needsRoomLink = !matched.linkedRoomId;
+        const needsMemberLink = !matched.linkedMemberId;
+        const needsScopeFix =
+          matched.buildingScope !== 'specific' ||
+          (Boolean(room.buildingId) &&
+            (matched.allowedBuildingIds.length !== 1 ||
+              matched.allowedBuildingIds[0] !== room.buildingId));
+        const needsName = !(matched.fullName || '').trim() && Boolean(candidate.fullName);
+        const needsPhone = !(matched.phone || '').trim() && Boolean(candidate.phone);
+
+        if (
+          needsBuildingLink ||
+          needsRoomLink ||
+          needsMemberLink ||
+          needsScopeFix ||
+          needsName ||
+          needsPhone
+        ) {
+          toUpdate.push({
+            ...matched,
+            fullName: needsName ? candidate.fullName : matched.fullName,
+            phone: needsPhone ? candidate.phone : matched.phone,
+            buildingScope: 'specific',
+            allowedBuildingIds: nextAllowedBuildingIds,
+            linkedBuildingId: matched.linkedBuildingId || room.buildingId,
+            linkedRoomId: matched.linkedRoomId || room.id,
+            linkedMemberId: matched.linkedMemberId || candidate.memberId,
+            permissions: getDefaultPermissionsForRole('tenant'),
+          });
+        }
+        continue;
+      }
+
+      const username = generateUniqueTenantUsername(
+        candidate.fullName,
+        room.code,
+        usedUsernames
+      );
+      usedUsernames.add(username);
+
+      const baseId = `acc_ten_${sanitizeAccountIdSegment(candidate.memberId)}`;
+      let accountId = baseId;
+      let idSuffix = 2;
+      while (existingAccountIds.has(accountId)) {
+        accountId = `${baseId}_${idSuffix}`;
+        idSuffix += 1;
+      }
+      existingAccountIds.add(accountId);
+
+      const newAcc: StaffAccount = {
+        id: accountId,
+        ownerId: room.ownerId || fallbackOwnerId,
+        fullName: candidate.fullName,
+        username,
+        email: '',
+        phone: candidate.phone,
+        avatarUrl: '',
+        password: TENANT_DEFAULT_PASSWORD,
+        accessCode: TENANT_DEFAULT_PASSWORD,
+        role: 'tenant',
+        roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
+        isSuperAdmin: false,
+        status: 'active',
+        active: true,
+        buildingScope: 'specific',
+        allowedBuildingIds: room.buildingId ? [room.buildingId] : [],
+        linkedBuildingId: room.buildingId,
+        linkedRoomId: room.id,
+        linkedMemberId: candidate.memberId,
+        permissions: getDefaultPermissionsForRole('tenant'),
+        note: `Tự động tạo cho khách thuê phòng ${room.code}`,
+        createdAt: todayIso,
+        createdBy: options?.createdBy || undefined,
+      };
+      tenantAccounts.push(newAcc);
+      claimedTenantAccIds.add(newAcc.id);
+      toCreate.push(newAcc);
+    }
+  }
+
+  return { toCreate, toUpdate };
 }
 
 export function normalizeLicensePlate(raw?: string | null): string {

@@ -1,6 +1,11 @@
-import React from 'react';
-import { Phone, Plus, Trash2, UserCheck } from 'lucide-react';
-import { RoomMember, createSafeId } from '../types';
+import React, { useState } from 'react';
+import { Check, Copy, KeyRound, Phone, Plus, Trash2, UserCheck } from 'lucide-react';
+import {
+  RoomMember,
+  StaffAccount,
+  TENANT_DEFAULT_PASSWORD,
+  createSafeId,
+} from '../types';
 import {
   LightboxState,
   MemberResidenceDraft,
@@ -53,6 +58,8 @@ interface MemberUnifiedFormProps {
   autoFocusName?: boolean;
   saving?: boolean;
   uploading?: boolean;
+  tenantAccount?: StaffAccount | null;
+  accountPreviewUsername?: string;
 }
 
 export function MemberUnifiedForm({
@@ -81,10 +88,42 @@ export function MemberUnifiedForm({
   autoFocusName = true,
   saving = false,
   uploading = false,
+  tenantAccount = null,
+  accountPreviewUsername = '',
 }: MemberUnifiedFormProps) {
+  const [copiedCreds, setCopiedCreds] = useState(false);
   const isCreate = mode === 'create';
   const showRepresentative = Boolean(member.isRepresentative || (isCreate && isFirstMember));
   const noVehicle = member.vehicleType === 'Không có xe';
+  const isDefaultTenantPassword =
+    tenantAccount &&
+    (tenantAccount.password || tenantAccount.accessCode || '') === TENANT_DEFAULT_PASSWORD;
+
+  const handleCopyCredentials = async () => {
+    if (!tenantAccount) return;
+    const text = isDefaultTenantPassword
+      ? `Tài khoản: ${tenantAccount.username} | Mật khẩu: ${TENANT_DEFAULT_PASSWORD}`
+      : `Tài khoản: ${tenantAccount.username} (người thuê đã đổi mật khẩu)`;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedCreds(true);
+      window.setTimeout(() => setCopiedCreds(false), 1800);
+    } catch {
+      // Ignore clipboard failure in restricted iframes
+    }
+  };
   const containerClass = `p-3 sm:p-3.5 rounded-xl border space-y-2.5 min-w-0 max-w-full overflow-hidden ${
     isCreate ? 'border-[#0FA9B3]/60 bg-white' : 'border-[#D9EFF1] bg-[#F4FAFB]/70'
   }`;
@@ -150,6 +189,61 @@ export function MemberUnifiedForm({
           )}
         </div>
       </div>
+
+      {/* Auto-created Tenant Account Preview (Create) or Credentials Badge (Edit) */}
+      {isCreate && accountPreviewUsername && (
+        <div className="rounded-lg border border-[#B2E5E8] bg-[#E6F7F8]/70 px-2.5 py-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] sm:text-xs text-[#0B8A93] min-w-0">
+          <KeyRound className="w-3.5 h-3.5 shrink-0 text-[#0FA9B3]" />
+          <span className="truncate">
+            Tự động tạo TK:{' '}
+            <strong className="font-mono text-[#0F292E]">{accountPreviewUsername}</strong>
+          </span>
+          <span className="text-slate-500 whitespace-nowrap">
+            · MK mặc định:{' '}
+            <strong className="font-mono text-[#0F292E]">{TENANT_DEFAULT_PASSWORD}</strong>
+          </span>
+        </div>
+      )}
+
+      {!isCreate && tenantAccount && (
+        <div className="rounded-lg border border-[#B2E5E8] bg-white px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+            <KeyRound className="w-3.5 h-3.5 shrink-0 text-[#0FA9B3]" />
+            <span className="font-mono font-bold text-[#0F292E] truncate">
+              @{tenantAccount.username}
+            </span>
+            <span
+              className={`whitespace-nowrap font-medium ${
+                isDefaultTenantPassword ? 'text-amber-700' : 'text-emerald-700'
+              }`}
+            >
+              {isDefaultTenantPassword
+                ? `MK: ${TENANT_DEFAULT_PASSWORD}`
+                : 'Đã đổi mật khẩu'}
+            </span>
+            {tenantAccount.status === 'locked' && (
+              <span className="text-rose-600 font-semibold whitespace-nowrap">· Đang khóa</span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopyCredentials()}
+            className="min-h-[28px] px-2 py-1 rounded-md border border-[#D9EFF1] hover:border-[#0FA9B3] bg-[#F4FAFB] text-[#0B8A93] text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+          >
+            {copiedCreds ? (
+              <>
+                <Check className="w-3 h-3 text-emerald-600" />
+                <span>Đã sao chép</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3 h-3" />
+                <span>Copy TK</span>
+              </>
+            )}
+          </button>
+        </div>
+      )}
 
       {/* Thông tin & Xe (2 columns on both mobile & desktop) */}
       <div className="grid grid-cols-2 gap-2.5">

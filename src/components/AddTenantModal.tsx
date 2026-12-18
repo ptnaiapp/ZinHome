@@ -11,6 +11,7 @@ import {
   calculateRoomParkingFee,
   countRoomVehicles,
   createSafeId,
+  generateUniqueTenantUsername,
   getRoomPaymentStatus,
 } from '../types';
 import {
@@ -56,7 +57,7 @@ function getRoomExistingMembers(room: Room): RoomMember[] {
 }
 
 export function AddTenantModal({ defaultBuildingId, onSaved, onClose }: AddTenantModalProps) {
-  const { buildings, rooms, activePermissions, saveRoom, showToast } = useStore();
+  const { accounts, buildings, rooms, activePermissions, saveRoom, showToast } = useStore();
 
   const canEditMembers = activePermissions.rooms.editMembers;
   const canEditResidence =
@@ -413,6 +414,15 @@ export function AddTenantModal({ defaultBuildingId, onSaved, onClose }: AddTenan
                 onSubmitCreate={() => void handleSave()}
                 saving={saving}
                 uploading={uploading}
+                accountPreviewUsername={
+                  memberDraft.fullName.trim()
+                    ? generateUniqueTenantUsername(
+                        memberDraft.fullName,
+                        selectedRoom.code,
+                        accounts.map((a) => a.username)
+                      )
+                    : ''
+                }
               />
             )}
           </div>

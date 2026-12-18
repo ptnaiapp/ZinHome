@@ -77,6 +77,9 @@ const VALID_TABS: readonly NavTab[] = [
   'shareholders',
   'accounts',
   'profile',
+  'tenant_billing',
+  'maintenance_reports',
+  'building_rules',
 ];
 
 const VALID_OV_DIRS: readonly OverviewDirTab[] = ['vacant', 'unpaid', 'expiring', 'all'];

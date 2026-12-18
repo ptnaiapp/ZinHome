@@ -17,12 +17,14 @@ import {
   Menu,
   Package,
   PieChart,
+  Receipt,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   TableProperties,
   UserCircle2,
   Users,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -31,6 +33,7 @@ import {
   NavTab,
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
+  isTenantAccount,
 } from '../types';
 import { useStore } from '../context/StoreContext';
 import { ZinHomeBrandMark, ZinHomeWhiteIcon } from './ZinHomeBrandMark';
@@ -55,6 +58,7 @@ const SIDEBAR_ITEMS: {
   { id: 'tenants', label: 'Người thuê', icon: Users },
   { id: 'buildings', label: 'Quản lý Tòa nhà', icon: Building2 },
   { id: 'room_history', label: 'Lịch sử phòng', icon: CalendarRange },
+  { id: 'maintenance_reports', label: 'Báo cáo sự cố', icon: Wrench },
   { id: 'residence', label: 'Tạm trú & Giấy tờ', icon: FileCheck2 },
   { id: 'assets', label: 'Tài sản thiết bị', icon: Package },
   { id: 'documents', label: 'Lưu trữ hồ sơ', icon: FolderArchive },
@@ -74,6 +78,7 @@ export function Layout({
     activeAccount,
     activePermissions,
     canAccessShareholders,
+    maintenanceReports,
     cloudStatus,
     cloudError,
     isCloudEmpty,
@@ -121,6 +126,12 @@ export function Layout({
         return activePermissions.rooms.view;
       case 'room_history':
         return activePermissions.rooms.view;
+      case 'maintenance_reports':
+        return (
+          isAdminOrSuperAdmin(activeAccount) ||
+          activePermissions.rooms.view ||
+          activePermissions.assets.view
+        );
       case 'residence':
         return activePermissions.residence.view;
       case 'assets':
@@ -149,11 +160,21 @@ export function Layout({
     }
   };
 
-  const isSeoOnlyUser = isSeoRestrictedAccount(activeAccount, activePermissions);
+  const isTenantOnlyUser = isTenantAccount(activeAccount);
+  const isSeoOnlyUser = !isTenantOnlyUser && isSeoRestrictedAccount(activeAccount, activePermissions);
+  const isMinimalPortalUser = isTenantOnlyUser || isSeoOnlyUser;
+
+  const pendingMaintenanceCount = useMemo(
+    () =>
+      isMinimalPortalUser
+        ? 0
+        : maintenanceReports.filter((r) => r.status === 'pending').length,
+    [isMinimalPortalUser, maintenanceReports]
+  );
 
   const visibleSidebarItems = useMemo(
-    () => (isSeoOnlyUser ? [] : SIDEBAR_ITEMS.filter((item) => canViewTab(item.id))),
-    [isSeoOnlyUser, activePermissions, activeAccount, canAccessShareholders]
+    () => (isMinimalPortalUser ? [] : SIDEBAR_ITEMS.filter((item) => canViewTab(item.id))),
+    [isMinimalPortalUser, activePermissions, activeAccount, canAccessShareholders]
   );
 
   const roleMeta = ACCOUNT_ROLE_META[activeAccount.role];
@@ -161,6 +182,7 @@ export function Layout({
     activeTab === 'buildings' ||
     activeTab === 'utility_closing' ||
     activeTab === 'room_history' ||
+    activeTab === 'maintenance_reports' ||
     activeTab === 'residence' ||
     activeTab === 'documents' ||
     activeTab === 'seo_portal' ||
@@ -271,9 +293,9 @@ export function Layout({
   const isOverviewTab = activeTab === 'overview';
 
   return (
-    <div className={`min-h-screen max-w-full overflow-x-clip bg-[#F4FAFB] text-[#0F292E] flex flex-col ${isSeoOnlyUser ? '' : 'md:flex-row'}`}>
-      {/* Desktop / Tablet Left Sidebar (hidden for SEO-locked accounts) */}
-      {!isSeoOnlyUser && (
+    <div className={`min-h-screen max-w-full overflow-x-clip bg-[#F4FAFB] text-[#0F292E] flex flex-col ${isMinimalPortalUser ? '' : 'md:flex-row'}`}>
+      {/* Desktop / Tablet Left Sidebar (hidden for SEO-locked & Tenant accounts) */}
+      {!isMinimalPortalUser && (
         <aside className="hidden md:flex md:w-64 lg:w-68 shrink-0 flex-col bg-white border-r border-[#D9EFF1] sticky top-0 h-screen">
         <div className="px-5 py-4 border-b border-[#D9EFF1] bg-gradient-to-br from-[#E6F7F8]/65 via-white to-white">
           <div className="flex items-center gap-3">
@@ -316,7 +338,16 @@ export function Layout({
                     active ? 'text-white' : isOverview ? 'text-[#0FA9B3]' : 'text-slate-400'
                   }`}
                 />
-                <span>{item.label}</span>
+                <span className="flex-1 text-left truncate">{item.label}</span>
+                {item.id === 'maintenance_reports' && pendingMaintenanceCount > 0 && (
+                  <span
+                    className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 ${
+                      active ? 'bg-white text-[#0B8A93]' : 'bg-[#F59E0B] text-white'
+                    }`}
+                  >
+                    {pendingMaintenanceCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -366,7 +397,7 @@ export function Layout({
           <div className="space-y-2">
             {renderCloudBadge(false)}
 
-            {isCloudEmpty && cloudStatus !== 'error' && !isSeoOnlyUser && (
+            {isCloudEmpty && cloudStatus !== 'error' && !isMinimalPortalUser && (
               <>
                 <button
                   type="button"
@@ -410,61 +441,103 @@ export function Layout({
       </aside>
       )}
 
-      {/* SEO-locked minimal top header across all screen sizes: App name + Cloud icon + Thoát */}
-      {isSeoOnlyUser ? (
-        <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] px-3.5 sm:px-6 flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => onChangeTab('seo_portal')}
-            className="flex items-center gap-2.5 min-w-0 text-left"
-          >
-            <div className="w-8 h-8 rounded-lg bg-white border border-[#B2E5E8] shadow-xs flex items-center justify-center shrink-0">
-              <ZinHomeBrandMark className="w-6 h-6" />
-            </div>
-            <span className="text-base font-bold tracking-tight text-[#0F292E] whitespace-nowrap truncate">
-              Zin Home
-            </span>
-          </button>
-
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+      {/* Minimal top header for Tenant-locked or SEO-locked accounts */}
+      {isMinimalPortalUser ? (
+        <>
+          <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] px-3.5 sm:px-6 flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => onChangeTab(activeTab === 'profile' ? 'seo_portal' : 'profile')}
-              aria-label="Tài khoản của tôi"
-              title="Tài khoản của tôi"
-              className={`min-h-[36px] px-1.5 sm:px-2.5 rounded-xl border inline-flex items-center gap-1.5 text-xs font-semibold transition-colors shrink-0 ${
-                activeTab === 'profile'
-                  ? 'border-[#0FA9B3] bg-[#E6F7F8] text-[#0B8A93]'
-                  : 'border-[#D9EFF1] bg-[#F4FAFB] text-[#0F292E] hover:border-[#0FA9B3]/60'
-              }`}
+              onClick={() =>
+                onChangeTab(isTenantOnlyUser ? 'tenant_billing' : 'seo_portal')
+              }
+              className="flex items-center gap-2.5 min-w-0 text-left"
             >
-              <UserAvatar
-                avatarUrl={activeAccount.avatarUrl}
-                name={activeAccount.fullName}
-                sizeClass="w-6 h-6"
-                textClass="text-[10px]"
-                iconClass="w-3.5 h-3.5"
-                roundedClass="rounded-lg"
-              />
-              <span className="hidden sm:inline max-w-[120px] truncate">
-                {activeAccount.fullName}
+              <div className="w-8 h-8 rounded-lg bg-white border border-[#B2E5E8] shadow-xs flex items-center justify-center shrink-0">
+                <ZinHomeBrandMark className="w-6 h-6" />
+              </div>
+              <span className="text-base font-bold tracking-tight text-[#0F292E] whitespace-nowrap truncate">
+                Zin Home
               </span>
             </button>
 
-            {renderCloudBadge(true)}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {!isTenantOnlyUser && (
+                <button
+                  type="button"
+                  onClick={() => onChangeTab(activeTab === 'profile' ? 'seo_portal' : 'profile')}
+                  aria-label="Tài khoản của tôi"
+                  title="Tài khoản của tôi"
+                  className={`min-h-[36px] px-1.5 sm:px-2.5 rounded-xl border inline-flex items-center gap-1.5 text-xs font-semibold transition-colors shrink-0 ${
+                    activeTab === 'profile'
+                      ? 'border-[#0FA9B3] bg-[#E6F7F8] text-[#0B8A93]'
+                      : 'border-[#D9EFF1] bg-[#F4FAFB] text-[#0F292E] hover:border-[#0FA9B3]/60'
+                  }`}
+                >
+                  <UserAvatar
+                    avatarUrl={activeAccount.avatarUrl}
+                    name={activeAccount.fullName}
+                    sizeClass="w-6 h-6"
+                    textClass="text-[10px]"
+                    iconClass="w-3.5 h-3.5"
+                    roundedClass="rounded-lg"
+                  />
+                  <span className="hidden sm:inline max-w-[120px] truncate">
+                    {activeAccount.fullName}
+                  </span>
+                </button>
+              )}
 
-            <button
-              type="button"
-              onClick={handleRequestLogout}
-              aria-label="Thoát"
-              title="Thoát"
-              className="min-h-[36px] px-2.5 sm:px-3 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 transition-colors"
+              {renderCloudBadge(true)}
+
+              <button
+                type="button"
+                onClick={handleRequestLogout}
+                aria-label="Thoát"
+                title="Thoát"
+                className="min-h-[36px] px-2.5 sm:px-3 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Thoát</span>
+              </button>
+            </div>
+          </header>
+
+          {/* Desktop 3-tab horizontal navigation bar strictly for tenant accounts */}
+          {isTenantOnlyUser && (
+            <nav
+              aria-label="Điều hướng khách thuê"
+              className="hidden md:flex sticky top-14 z-20 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] justify-center px-4 py-2"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Thoát</span>
-            </button>
-          </div>
-        </header>
+              <div className="flex items-center gap-2 max-w-2xl w-full justify-center">
+                {(
+                  [
+                    { id: 'tenant_billing' as NavTab, label: 'Tiền phòng', icon: Receipt },
+                    { id: 'maintenance_reports' as NavTab, label: 'Bảo trì', icon: Wrench },
+                    { id: 'profile' as NavTab, label: 'Tài khoản của tôi', icon: UserCircle2 },
+                  ]
+                ).map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onChangeTab(item.id)}
+                      className={`min-h-[40px] px-4 py-2 rounded-xl text-sm inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-[#0FA9B3] text-white font-semibold shadow-xs'
+                          : 'text-slate-600 font-medium hover:bg-[#E6F7F8]/80 hover:text-[#0B8A93]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </nav>
+          )}
+        </>
       ) : (
         !isOverviewTab && (
           <header className="md:hidden sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] px-3 sm:px-4 flex items-center justify-between gap-2">
@@ -522,7 +595,7 @@ export function Layout({
       )}
 
       {/* Main Content Viewport */}
-      <main className={`flex-1 min-w-0 max-w-full overflow-x-clip ${isSeoOnlyUser ? 'pb-28 md:pb-28' : 'pb-28 md:pb-10'}`}>
+      <main className={`flex-1 min-w-0 max-w-full overflow-x-clip ${isMinimalPortalUser ? 'pb-28 md:pb-12' : 'pb-28 md:pb-10'}`}>
         <div
           className={
             isOverviewTab
@@ -557,7 +630,7 @@ export function Layout({
           )}
 
           {/* Initial Empty Cloud Migration Banner */}
-          {isCloudEmpty && cloudStatus !== 'error' && !isSeoOnlyUser && (
+          {isCloudEmpty && cloudStatus !== 'error' && !isMinimalPortalUser && (
             <div className={isOverviewTab ? 'px-4 pt-4 md:px-0 md:pt-0' : ''}>
               <div className="rounded-2xl border border-[#B2E5E8] bg-[#E6F7F8]/85 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
@@ -590,8 +663,48 @@ export function Layout({
         </div>
       </main>
 
+      {/* Mobile Fixed 3-Slot Bottom Navigation strictly for tenant accounts */}
+      {isTenantOnlyUser && (
+        <nav
+          aria-label="Thanh điều hướng khách thuê"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#D9EFF1] shadow-[0_-4px_20px_rgba(15,41,46,0.06)] pb-safe"
+        >
+          <div className="grid grid-cols-3 h-16 px-2">
+            {(
+              [
+                { id: 'tenant_billing' as NavTab, label: 'Tiền phòng', icon: Receipt },
+                { id: 'maintenance_reports' as NavTab, label: 'Bảo trì', icon: Wrench },
+                { id: 'profile' as NavTab, label: 'Tài khoản của tôi', icon: UserCircle2 },
+              ]
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onChangeTab(item.id)}
+                  className={`flex flex-col items-center justify-center gap-1 h-full min-h-[44px] px-1 transition-colors ${
+                    active ? 'text-[#0FA9B3]' : 'text-slate-500 hover:text-[#0B8A93]'
+                  }`}
+                >
+                  <Icon className={`w-5 h-5 ${active ? 'stroke-[2.25]' : 'stroke-[1.8]'}`} />
+                  <span
+                    className={`text-[11px] leading-none whitespace-nowrap truncate max-w-full ${
+                      active ? 'font-bold' : 'font-medium'
+                    }`}
+                  >
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+
       {/* Mobile Fixed 5-Slot Bottom Navigation with Protruding Center Tổng quan */}
-      {!isSeoOnlyUser && (
+      {!isMinimalPortalUser && (
         <nav
           aria-label="Thanh điều hướng di động"
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#D9EFF1] shadow-[0_-4px_20px_rgba(15,41,46,0.06)] pb-safe"
@@ -735,7 +848,7 @@ export function Layout({
       )}
 
       {/* Mobile Expanded Menu Drawer / Bottom Sheet */}
-      {!isSeoOnlyUser && showMobileDrawer && (
+      {!isMinimalPortalUser && showMobileDrawer && (
         <div
           className="md:hidden fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-[2px] flex items-end"
           onClick={() => setShowMobileDrawer(false)}
@@ -871,6 +984,40 @@ export function Layout({
                     </div>
                   </div>
                   <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
+
+              {canViewTab('maintenance_reports') && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigateFromDrawer('maintenance_reports')}
+                  className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                    activeTab === 'maintenance_reports'
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                      : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-[#0F292E]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
+                      <Wrench className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#0F292E] truncate">
+                        Báo cáo sự cố & Bảo trì
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        Tiếp nhận và phản hồi yêu cầu sửa chữa từ người thuê
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {pendingMaintenanceCount > 0 && (
+                      <span className="min-w-[22px] h-5 px-1.5 rounded-full bg-[#F59E0B] text-white text-[11px] font-bold inline-flex items-center justify-center tabular-nums">
+                        {pendingMaintenanceCount}
+                      </span>
+                    )}
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  </div>
                 </button>
               )}
 
@@ -1060,7 +1207,7 @@ export function Layout({
         <div
           role="status"
           aria-live="polite"
-          className={`fixed bottom-24 ${isSeoOnlyUser ? 'md:bottom-24' : 'md:bottom-6'} right-4 left-4 md:left-auto md:w-auto z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[#0F292E] border border-[#0FA9B3]/30 text-white text-sm font-medium shadow-lg`}
+          className={`fixed bottom-24 ${isMinimalPortalUser ? 'md:bottom-24' : 'md:bottom-6'} right-4 left-4 md:left-auto md:w-auto z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-[#0F292E] border border-[#0FA9B3]/30 text-white text-sm font-medium shadow-lg`}
         >
           <CheckCircle2 className="w-4 h-4 text-[#F59E0B] shrink-0" />
           <span>{toastMessage}</span>

@@ -11,7 +11,12 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
-import { ACCOUNT_ROLE_META, isAdminOrSuperAdmin, isSuperAdminAccount } from '../types';
+import {
+  ACCOUNT_ROLE_META,
+  isAdminOrSuperAdmin,
+  isSuperAdminAccount,
+  isTenantAccount,
+} from '../types';
 import { sanitizeAvatarUrl } from '../lib/documentStorage';
 import { UserAvatar } from '../components/UserAvatar';
 import { AvatarUploadField } from '../components/AvatarUploadField';
@@ -31,6 +36,7 @@ export function ProfilePage({
     activeAccount,
     buildings,
     allBuildings,
+    rooms,
     canAccessShareholders,
     shareholderBuildings,
     updateMyAccountProfile,
@@ -67,8 +73,24 @@ export function ProfilePage({
   const roleMeta = ACCOUNT_ROLE_META[activeAccount.role];
   const isSuperAdmin = isSuperAdminAccount(activeAccount);
   const isAdmin = isAdminOrSuperAdmin(activeAccount);
+  const isTenant = isTenantAccount(activeAccount);
+
+  const tenantBuilding = useMemo(() => {
+    if (!isTenant) return null;
+    return (
+      buildings.find((b) => b.id === activeAccount.linkedBuildingId) || buildings[0] || null
+    );
+  }, [isTenant, buildings, activeAccount.linkedBuildingId]);
+
+  const tenantRoom = useMemo(() => {
+    if (!isTenant) return null;
+    return rooms.find((r) => r.id === activeAccount.linkedRoomId) || rooms[0] || null;
+  }, [isTenant, rooms, activeAccount.linkedRoomId]);
 
   const buildingScopeSummary = useMemo(() => {
+    if (isTenant) {
+      return `Phòng ${tenantRoom?.code || '---'} · ${tenantBuilding?.name || 'Zin Home'}`;
+    }
     if (isAdmin || activeAccount.buildingScope === 'all') {
       const count = isAdmin ? allBuildings.length : buildings.length;
       return `Tất cả tòa nhà (${count})`;
@@ -77,7 +99,7 @@ export function ProfilePage({
       return 'Chưa được gán tòa nhà vận hành';
     }
     return buildings.map((b) => b.name).join(', ');
-  }, [isAdmin, activeAccount.buildingScope, allBuildings.length, buildings]);
+  }, [isTenant, tenantRoom, tenantBuilding, isAdmin, activeAccount.buildingScope, allBuildings.length, buildings]);
 
   const wantsPasswordChange =
     currentPassword.trim().length > 0 ||
@@ -212,14 +234,14 @@ export function ProfilePage({
             <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] p-3 space-y-1">
               <span className="text-slate-500 flex items-center gap-1.5 font-semibold">
                 <Building2 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
-                <span>Phạm vi tòa nhà</span>
+                <span>{isTenant ? 'Phòng của tôi' : 'Phạm vi tòa nhà'}</span>
               </span>
               <p className="text-[#0F292E] font-medium leading-relaxed break-words">
                 {buildingScopeSummary}
               </p>
             </div>
 
-            {canAccessShareholders && !isSuperAdmin && (
+            {!isTenant && canAccessShareholders && !isSuperAdmin && (
               <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] p-3 space-y-1">
                 <span className="text-slate-500 flex items-center gap-1.5 font-semibold">
                   <PieChart className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
@@ -233,7 +255,7 @@ export function ProfilePage({
               </div>
             )}
 
-            {activeAccount.seoTeamId && (
+            {!isTenant && activeAccount.seoTeamId && (
               <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] p-3 flex items-center justify-between gap-2">
                 <span className="text-slate-500 flex items-center gap-1.5 font-semibold shrink-0">
                   <ShieldCheck className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
@@ -246,7 +268,9 @@ export function ProfilePage({
             )}
 
             <p className="rounded-xl bg-amber-50/75 border border-[#F59E0B]/30 px-3 py-2 text-[11px] text-amber-900 leading-relaxed">
-              Bạn chỉ có thể chỉnh sửa hồ sơ của chính mình. Vai trò, trạng thái và quyền truy cập tòa nhà do Quản trị viên quản lý.
+              {isTenant
+                ? 'Bạn chỉ có thể chỉnh sửa hồ sơ và mật khẩu của chính mình. Thông tin phòng và vai trò do Ban quản lý cập nhật.'
+                : 'Bạn chỉ có thể chỉnh sửa hồ sơ của chính mình. Vai trò, trạng thái và quyền truy cập tòa nhà do Quản trị viên quản lý.'}
             </p>
           </div>
         </div>

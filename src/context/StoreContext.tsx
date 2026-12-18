@@ -33,6 +33,9 @@ import {
   CloudSyncStatus,
   Expense,
   LIMITS,
+  MaintenancePriority,
+  MaintenanceReport,
+  MaintenanceStatus,
   ResidenceRecord,
   ResidenceStatus,
   Room,
@@ -47,6 +50,7 @@ import {
   ShareholderPayoutRecord,
   ShareholderPayoutStatus,
   StaffAccount,
+  TENANT_DEFAULT_PASSWORD,
   buildShareholderReportId,
   calculateRoomMonthlyTotal,
   calculateRoomParkingFee,
@@ -56,6 +60,7 @@ import {
   createSafeId,
   findMatchingMemberForResidence,
   findMatchingResidenceForMember,
+  generateUniqueTenantUsername,
   getDaysUntil,
   getDefaultPermissionsForRole,
   getResidenceContractRefs,
@@ -64,6 +69,7 @@ import {
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
   isSuperAdminAccount,
+  isTenantAccount,
   isUserBuildingShareholder,
   normalizeAccountPermissions,
   normalizeBillingDay,
@@ -71,6 +77,7 @@ import {
   normalizeBuildingWaterMode,
   normalizeHcmcDistrict,
   normalizeRoomWaterBillingMode,
+  planTenantAccountsSync,
 } from '../types';
 import {
   FIRESTORE_COLLECTIONS,
@@ -111,6 +118,9 @@ interface StoredAuthSession {
   permissions?: AccountPermissions;
   seoTeamId?: string;
   createdBy?: string;
+  linkedBuildingId?: string;
+  linkedRoomId?: string;
+  linkedMemberId?: string;
   activeSessionId: string;
   signedInAt: string;
 }
@@ -185,6 +195,11 @@ function readStoredAuthSession(): StoredAuthSession | null {
           : undefined,
       seoTeamId: typeof parsed.seoTeamId === 'string' ? parsed.seoTeamId : undefined,
       createdBy: typeof parsed.createdBy === 'string' ? parsed.createdBy : undefined,
+      linkedBuildingId:
+        typeof parsed.linkedBuildingId === 'string' ? parsed.linkedBuildingId : undefined,
+      linkedRoomId: typeof parsed.linkedRoomId === 'string' ? parsed.linkedRoomId : undefined,
+      linkedMemberId:
+        typeof parsed.linkedMemberId === 'string' ? parsed.linkedMemberId : undefined,
       activeSessionId: parsed.activeSessionId,
       signedInAt: parsed.signedInAt || new Date().toISOString(),
     };
@@ -231,6 +246,7 @@ interface WorkspaceData {
   roomHistories: RoomHistoryRecord[];
   documents: ArchiveDocument[];
   shareholderReports: ShareholderMonthlyReport[];
+  maintenanceReports: MaintenanceReport[];
 }
 
 interface StoreContextValue extends WorkspaceData {
@@ -407,6 +423,27 @@ interface StoreContextValue extends WorkspaceData {
   saveArchiveDocument: (docItem: ArchiveDocument, isNew?: boolean) => Promise<boolean>;
   saveArchiveDocumentsBatch: (docItems: ArchiveDocument[]) => Promise<boolean>;
   deleteArchiveDocument: (docId: string) => Promise<void>;
+
+  saveMaintenanceReport: (input: {
+    title: string;
+    description: string;
+    priority: MaintenancePriority;
+    images: string[];
+    buildingId?: string;
+    roomId?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  updateMaintenanceReportStatus: (input: {
+    reportId: string;
+    status: MaintenanceStatus;
+    adminNote?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  deleteMaintenanceReport: (reportId: string) => Promise<{ ok: boolean; error?: string }>;
+  syncExistingTenantAccounts: (options?: { silent?: boolean }) => Promise<{
+    ok: boolean;
+    created: number;
+    updated: number;
+    error?: string;
+  }>;
 
   saveBuildingShareholders: (
     buildingId: string,
@@ -1033,18 +1070,21 @@ function normalizeAccountRecord(
             foldedRole === 'staff' ||
             foldedRole === 'seo_leader' ||
             foldedRole === 'seo' ||
-            foldedRole === 'viewer'
+            foldedRole === 'viewer' ||
+            foldedRole === 'tenant'
           ? (foldedRole as AccountRole)
-          : foldedRole.includes('truong nhom seo') || foldedRole.includes('seo_leader') || foldedRole.includes('seo leader')
-            ? 'seo_leader'
-            : foldedRole.includes('seo')
-              ? 'seo'
-              : foldedRole.includes('chi xem') ||
-                  foldedRole.includes('ctv') ||
-                  foldedRole.includes('collab') ||
-                  foldedRole.includes('cong tac')
-                ? 'viewer'
-                : fallback?.role || 'viewer';
+          : foldedRole.includes('nguoi thue') || foldedRole.includes('khach thue')
+            ? 'tenant'
+            : foldedRole.includes('truong nhom seo') || foldedRole.includes('seo_leader') || foldedRole.includes('seo leader')
+              ? 'seo_leader'
+              : foldedRole.includes('seo')
+                ? 'seo'
+                : foldedRole.includes('chi xem') ||
+                    foldedRole.includes('ctv') ||
+                    foldedRole.includes('collab') ||
+                    foldedRole.includes('cong tac')
+                  ? 'viewer'
+                  : fallback?.role || 'viewer';
 
   const isSuperAdmin =
     parsedRole === 'super_admin' ||
@@ -1100,6 +1140,20 @@ function normalizeAccountRecord(
       ? a.createdBy.trim()
       : fallback?.createdBy;
 
+  const isTenant = role === 'tenant';
+  const resolvedLinkedBuildingId =
+    typeof a.linkedBuildingId === 'string' && a.linkedBuildingId.trim()
+      ? a.linkedBuildingId.trim()
+      : fallback?.linkedBuildingId;
+  const resolvedLinkedRoomId =
+    typeof a.linkedRoomId === 'string' && a.linkedRoomId.trim()
+      ? a.linkedRoomId.trim()
+      : fallback?.linkedRoomId;
+  const resolvedLinkedMemberId =
+    typeof a.linkedMemberId === 'string' && a.linkedMemberId.trim()
+      ? a.linkedMemberId.trim()
+      : fallback?.linkedMemberId;
+
   return {
     id: a.id || fallback?.id || '',
     ownerId: a.ownerId || fallback?.ownerId || DEFAULT_OWNER_ID,
@@ -1115,13 +1169,20 @@ function normalizeAccountRecord(
     isSuperAdmin,
     status,
     active: status === 'active',
-    buildingScope,
-    allowedBuildingIds,
+    buildingScope: isTenant ? 'specific' : buildingScope,
+    allowedBuildingIds: isTenant
+      ? resolvedLinkedBuildingId
+        ? [resolvedLinkedBuildingId]
+        : allowedBuildingIds.slice(0, 1)
+      : allowedBuildingIds,
     permissions: normalizeAccountPermissions(role, a.permissions || fallback?.permissions),
     note: a.note ?? fallback?.note ?? '',
     createdAt: coerceDateString(a.createdAt, fallback?.createdAt || '2026-12-12'),
-    seoTeamId: resolvedSeoTeamId,
+    seoTeamId: isTenant ? undefined : resolvedSeoTeamId,
     createdBy: resolvedCreatedBy,
+    linkedBuildingId: resolvedLinkedBuildingId,
+    linkedRoomId: resolvedLinkedRoomId,
+    linkedMemberId: resolvedLinkedMemberId,
     activeSessionId: typeof a.activeSessionId === 'string' ? a.activeSessionId : fallback?.activeSessionId,
     lastLoginAt: typeof a.lastLoginAt === 'string' ? a.lastLoginAt : fallback?.lastLoginAt,
     lastDeviceInfo: typeof a.lastDeviceInfo === 'string' ? a.lastDeviceInfo : fallback?.lastDeviceInfo,
@@ -1235,6 +1296,9 @@ function loadLocalWorkspace(): WorkspaceData {
           shareholderReports: Array.isArray(parsed.shareholderReports)
             ? parsed.shareholderReports.map((r) => normalizeShareholderReportRecord(r))
             : [],
+          maintenanceReports: Array.isArray(parsed.maintenanceReports)
+            ? parsed.maintenanceReports
+            : [],
         };
       }
     }
@@ -1247,6 +1311,7 @@ function loadLocalWorkspace(): WorkspaceData {
     invoices: buildInitialInvoices(seed.rooms, seed.buildings),
     documents: [],
     shareholderReports: [],
+    maintenanceReports: [],
   };
 }
 
@@ -1530,6 +1595,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       room_histories: [],
       documents: [],
       shareholder_reports: [],
+      maintenance_reports: [],
     };
 
     const allKeys: CloudColKey[] = [
@@ -1543,6 +1609,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       'room_histories',
       'documents',
       'shareholder_reports',
+      'maintenance_reports',
     ];
 
     const applyCloudSnapshot = () => {
@@ -1592,6 +1659,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           raw as Partial<ShareholderMonthlyReport> & { id?: string }
         )
       );
+      const maintenanceReports = (
+        cloudCache.maintenance_reports as unknown as MaintenanceReport[]
+      )
+        .filter((r) => r && r.id && r.roomId)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
       const accounts =
         cloudCache.users.length > 0
@@ -1616,6 +1688,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         roomHistories,
         documents,
         shareholderReports,
+        maintenanceReports,
       });
     };
 
@@ -1640,6 +1713,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           const msg = formatFirestoreErrorMessage(error);
           if (key === 'shareholder_reports') {
             setShareholderCloudError(msg);
+            loadedCols.add(key);
+            applyCloudSnapshot();
+            return;
+          }
+          if (key === 'maintenance_reports') {
             loadedCols.add(key);
             applyCloudSnapshot();
             return;
@@ -1712,6 +1790,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         payload: stripUndefined({ ...rep }),
       })
     );
+    snapshot.maintenanceReports.forEach((mr) =>
+      ops.push({
+        col: FIRESTORE_COLLECTIONS.maintenance_reports,
+        id: mr.id,
+        payload: stripUndefined({ ...mr }),
+      })
+    );
 
     for (const op of ops) {
       if (!checkPayloadSize(op.payload)) {
@@ -1749,6 +1834,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       invoices: buildInitialInvoices(seed.rooms, seed.buildings),
       documents: [],
       shareholderReports: [],
+      maintenanceReports: [],
     };
     setData(fresh);
     setActiveAccountId('acc_admin');
@@ -1804,6 +1890,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         createdAt: '',
         seoTeamId: storedSession?.seoTeamId,
         createdBy: storedSession?.createdBy,
+        linkedBuildingId: storedSession?.linkedBuildingId,
+        linkedRoomId: storedSession?.linkedRoomId,
+        linkedMemberId: storedSession?.linkedMemberId,
       };
     }
     const activeAdmin =
@@ -1836,6 +1925,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         assets: data.assets,
         roomHistories: data.roomHistories,
         documents: data.documents,
+        maintenanceReports: data.maintenanceReports,
+      };
+    }
+
+    if (isTenantAccount(activeAccount)) {
+      const tenantBuildingId =
+        activeAccount.linkedBuildingId || activeAccount.allowedBuildingIds[0] || '';
+      const tenantRoomId = activeAccount.linkedRoomId || '';
+      return {
+        buildings: tenantBuildingId
+          ? data.buildings.filter((b) => b.id === tenantBuildingId)
+          : [],
+        rooms: tenantRoomId ? data.rooms.filter((r) => r.id === tenantRoomId) : [],
+        expenses: [],
+        invoices: tenantRoomId
+          ? data.invoices.filter((inv) => inv.roomId === tenantRoomId)
+          : [],
+        residences: [],
+        assets: [],
+        roomHistories: [],
+        documents: [],
+        maintenanceReports: data.maintenanceReports.filter(
+          (mr) =>
+            (tenantRoomId && mr.roomId === tenantRoomId) ||
+            mr.reporterAccountId === activeAccount.id
+        ),
       };
     }
 
@@ -1871,6 +1986,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         assets: data.assets,
         roomHistories: data.roomHistories,
         documents: data.documents,
+        maintenanceReports: data.maintenanceReports,
       };
     }
 
@@ -1883,8 +1999,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       assets: data.assets.filter((a) => allowedSet!.has(a.buildingId)),
       roomHistories: data.roomHistories.filter((h) => allowedSet!.has(h.buildingId)),
       documents: data.documents.filter((d) => !d.buildingId || allowedSet!.has(d.buildingId)),
+      maintenanceReports: data.maintenanceReports.filter((mr) => allowedSet!.has(mr.buildingId)),
     };
   }, [data, activeAccount]);
+
+  const exposedAccounts = useMemo<StaffAccount[]>(() => {
+    if (isTenantAccount(activeAccount)) {
+      return matchedActiveAccount ? [matchedActiveAccount] : [activeAccount];
+    }
+    if (isSuperAdmin) {
+      return data.accounts;
+    }
+    return data.accounts.filter((a) => !isSuperAdminAccount(a));
+  }, [activeAccount, matchedActiveAccount, isSuperAdmin, data.accounts]);
 
   const seoTeamMembers = useMemo<StaffAccount[]>(() => {
     if (activeAccount.role !== 'seo_leader' || !activeAccount.seoTeamId) {
@@ -2139,7 +2266,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updatedMatch.role,
         updatedMatch.permissions
       );
-      if (isSeoRestrictedAccount(updatedMatch, resolvedMatchPerms)) {
+      if (isTenantAccount(updatedMatch)) {
+        updatePersistedNavState({ tab: 'tenant_billing' });
+      } else if (isSeoRestrictedAccount(updatedMatch, resolvedMatchPerms)) {
         updatePersistedNavState({ tab: 'seo_portal' });
       }
 
@@ -2156,6 +2285,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           permissions: resolvedMatchPerms,
           seoTeamId: updatedMatch.seoTeamId,
           createdBy: updatedMatch.createdBy,
+          linkedBuildingId: updatedMatch.linkedBuildingId,
+          linkedRoomId: updatedMatch.linkedRoomId,
+          linkedMemberId: updatedMatch.linkedMemberId,
           activeSessionId: newSessionId,
           signedInAt: loginTimestamp,
         },
@@ -3510,6 +3642,108 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const deletedResSet = new Set(deletedResidenceIds);
       const hasResidenceSync = upsertedResidences.length > 0 || deletedResidenceIds.length > 0;
 
+      // Auto-create / sync / clean up tenant login accounts linked to room members
+      const prevMemberIds = new Set(
+        (previousRoom?.members || []).map((m) => (m.id || '').trim()).filter(Boolean)
+      );
+      const nextMemberIds = new Set(clean.members.map((m) => (m.id || '').trim()).filter(Boolean));
+      const existingAccounts = dataRef.current.accounts;
+      const usedUsernames = new Set(
+        existingAccounts.map((a) => (a.username || '').trim().toLowerCase()).filter(Boolean)
+      );
+
+      const createdTenantAccounts: StaffAccount[] = [];
+      const updatedTenantAccounts: StaffAccount[] = [];
+      const deletedTenantAccountIds: string[] = [];
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+
+      for (const m of clean.members) {
+        const memberId = (m.id || '').trim();
+        const memberName = (m.fullName || '').trim();
+        if (!memberId || !memberName) continue;
+
+        const linkedAcc = existingAccounts.find(
+          (a) => a.role === 'tenant' && a.linkedMemberId === memberId
+        );
+
+        if (linkedAcc) {
+          const nextPhone = clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX);
+          if (
+            linkedAcc.linkedBuildingId !== clean.buildingId ||
+            linkedAcc.linkedRoomId !== clean.id ||
+            linkedAcc.fullName !== memberName ||
+            linkedAcc.phone !== nextPhone
+          ) {
+            updatedTenantAccounts.push(
+              stripUndefined({
+                ...linkedAcc,
+                fullName: memberName,
+                phone: nextPhone,
+                buildingScope: 'specific',
+                allowedBuildingIds: clean.buildingId ? [clean.buildingId] : [],
+                linkedBuildingId: clean.buildingId,
+                linkedRoomId: clean.id,
+              })
+            );
+          }
+          continue;
+        }
+
+        // Only auto-create when member is newly added to this room (or on brand-new room)
+        if (!isNew && prevMemberIds.has(memberId)) continue;
+
+        const username = generateUniqueTenantUsername(memberName, clean.code, usedUsernames);
+        usedUsernames.add(username);
+
+        const newTenantAcc: StaffAccount = stripUndefined({
+          id: `acc_ten_${memberId}`,
+          ownerId: clean.ownerId || DEFAULT_OWNER_ID,
+          fullName: memberName,
+          username,
+          email: '',
+          phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
+          avatarUrl: '',
+          password: TENANT_DEFAULT_PASSWORD,
+          accessCode: TENANT_DEFAULT_PASSWORD,
+          role: 'tenant',
+          roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
+          isSuperAdmin: false,
+          status: 'active',
+          active: true,
+          buildingScope: 'specific',
+          allowedBuildingIds: clean.buildingId ? [clean.buildingId] : [],
+          linkedBuildingId: clean.buildingId,
+          linkedRoomId: clean.id,
+          linkedMemberId: memberId,
+          permissions: getDefaultPermissionsForRole('tenant'),
+          note: `Tự động tạo cho khách thuê phòng ${clean.code}`,
+          createdAt: todayIso,
+          createdBy: activeAccountId || undefined,
+        });
+        createdTenantAccounts.push(newTenantAcc);
+      }
+
+      if (previousRoom && prevMemberIds.size > 0) {
+        existingAccounts.forEach((acc) => {
+          if (
+            acc.role === 'tenant' &&
+            acc.linkedMemberId &&
+            prevMemberIds.has(acc.linkedMemberId) &&
+            !nextMemberIds.has(acc.linkedMemberId)
+          ) {
+            deletedTenantAccountIds.push(acc.id);
+          }
+        });
+      }
+
+      const deletedTenantAccSet = new Set(deletedTenantAccountIds);
+      const updatedTenantAccMap = new Map(updatedTenantAccounts.map((a) => [a.id, a]));
+      const hasTenantAccSync =
+        createdTenantAccounts.length > 0 ||
+        updatedTenantAccounts.length > 0 ||
+        deletedTenantAccountIds.length > 0;
+
       setData((prev) => {
         const nextResidences = hasResidenceSync
           ? (() => {
@@ -3525,12 +3759,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             })()
           : prev.residences;
 
+        const nextAccounts = hasTenantAccSync
+          ? (() => {
+              const existingIds = new Set<string>();
+              const updatedExisting = prev.accounts
+                .filter((acc) => !deletedTenantAccSet.has(acc.id))
+                .map((acc) => {
+                  existingIds.add(acc.id);
+                  return updatedTenantAccMap.get(acc.id) ?? acc;
+                });
+              const newlyAdded = createdTenantAccounts.filter((acc) => !existingIds.has(acc.id));
+              return newlyAdded.length > 0 ? [...newlyAdded, ...updatedExisting] : updatedExisting;
+            })()
+          : prev.accounts;
+
         const nextState: WorkspaceData = {
           ...prev,
           rooms: isNew
             ? [...prev.rooms, clean]
             : prev.rooms.map((r) => (r.id === clean.id ? clean : r)),
           residences: nextResidences,
+          accounts: nextAccounts,
           roomHistories: tenantHistoryEntry
             ? [tenantHistoryEntry, ...prev.roomHistories]
             : prev.roomHistories,
@@ -3562,6 +3811,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         deletedResidenceIds.forEach((resId) => {
           batch.delete(doc(db, FIRESTORE_COLLECTIONS.residents, resId));
         });
+        createdTenantAccounts.forEach((acc) => {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.users, acc.id),
+            stripUndefined({
+              ...acc,
+              _updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        });
+        updatedTenantAccounts.forEach((acc) => {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.users, acc.id),
+            stripUndefined({
+              fullName: acc.fullName,
+              phone: acc.phone,
+              buildingScope: acc.buildingScope,
+              allowedBuildingIds: acc.allowedBuildingIds,
+              linkedBuildingId: acc.linkedBuildingId,
+              linkedRoomId: acc.linkedRoomId,
+              _updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        });
+        deletedTenantAccountIds.forEach((accId) => {
+          batch.delete(doc(db, FIRESTORE_COLLECTIONS.users, accId));
+        });
         if (tenantHistoryEntry) {
           batch.set(
             doc(db, FIRESTORE_COLLECTIONS.room_histories, tenantHistoryEntry.id),
@@ -3574,20 +3851,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         await batch.commit();
         endWrite();
-        showToast(
-          isNew
-            ? `Đã thêm phòng ${clean.code}`
-            : hasResidenceSync
-              ? `Đã lưu phòng ${clean.code} & đồng bộ hồ sơ tạm trú`
-              : `Đã lưu thông tin ${clean.code}`
-        );
+        if (createdTenantAccounts.length === 1) {
+          showToast(
+            `Đã lưu phòng ${clean.code} & tạo TK khách: ${createdTenantAccounts[0].username} (MK: ${TENANT_DEFAULT_PASSWORD})`
+          );
+        } else if (createdTenantAccounts.length > 1) {
+          const listLabel = createdTenantAccounts.map((a) => a.username).join(', ');
+          showToast(
+            `Đã lưu phòng ${clean.code} & tạo ${createdTenantAccounts.length} TK khách: ${listLabel} (MK: ${TENANT_DEFAULT_PASSWORD})`
+          );
+        } else {
+          showToast(
+            isNew
+              ? `Đã thêm phòng ${clean.code}`
+              : hasResidenceSync
+                ? `Đã lưu phòng ${clean.code} & đồng bộ hồ sơ tạm trú`
+                : `Đã lưu thông tin ${clean.code}`
+          );
+        }
         return true;
       } catch (err) {
         endWrite(err);
         return false;
       }
     },
-    [data.buildings, beginWrite, endWrite, checkPayloadSize, showToast]
+    [data.buildings, activeAccountId, beginWrite, endWrite, checkPayloadSize, showToast]
   );
 
   const updateRoomStatus = useCallback(
@@ -5828,6 +6116,342 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [activeAccount, beginWrite, endWrite, checkPayloadSize, showToast]
   );
 
+  const saveMaintenanceReport = useCallback(
+    async (input: {
+      title: string;
+      description: string;
+      priority: MaintenancePriority;
+      images: string[];
+      buildingId?: string;
+      roomId?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAuthenticated) {
+        return { ok: false, error: 'Vui lòng đăng nhập để gửi báo cáo.' };
+      }
+
+      const isTenant = isTenantAccount(activeAccount);
+      const resolvedBuildingId = isTenant
+        ? activeAccount.linkedBuildingId || activeAccount.allowedBuildingIds[0] || ''
+        : (input.buildingId || '').trim();
+      const resolvedRoomId = isTenant
+        ? activeAccount.linkedRoomId || ''
+        : (input.roomId || '').trim();
+
+      if (!resolvedBuildingId || !resolvedRoomId) {
+        return { ok: false, error: 'Không xác định được phòng của báo cáo sự cố.' };
+      }
+
+      const targetBuilding = dataRef.current.buildings.find((b) => b.id === resolvedBuildingId);
+      const targetRoom = dataRef.current.rooms.find((r) => r.id === resolvedRoomId);
+
+      const cleanTitle = clampStr((input.title || '').trim(), 160);
+      const cleanDesc = clampStr((input.description || '').trim(), 2000);
+      if (!cleanTitle) {
+        return { ok: false, error: 'Vui lòng nhập tiêu đề sự cố.' };
+      }
+      if (!cleanDesc) {
+        return { ok: false, error: 'Vui lòng nhập mô tả chi tiết sự cố.' };
+      }
+
+      const cleanImages = (Array.isArray(input.images) ? input.images : [])
+        .map((u) => (typeof u === 'string' ? u.trim() : ''))
+        .filter((u) => u.startsWith('data:image/') || u.startsWith('https://') || u.startsWith('http://'))
+        .slice(0, 4);
+
+      const nowIso = new Date().toISOString();
+      const report: MaintenanceReport = stripUndefined({
+        id: createSafeId('mnt'),
+        ownerId: targetRoom?.ownerId || DEFAULT_OWNER_ID,
+        buildingId: resolvedBuildingId,
+        buildingName: targetBuilding?.name || 'Zin Home',
+        roomId: resolvedRoomId,
+        roomCode: targetRoom?.code || '',
+        memberId: isTenant ? activeAccount.linkedMemberId : undefined,
+        reporterAccountId: activeAccount.id,
+        reporterName: activeAccount.fullName,
+        reporterPhone: activeAccount.phone || '',
+        title: cleanTitle,
+        description: cleanDesc,
+        priority: input.priority || 'medium',
+        status: 'pending',
+        images: cleanImages,
+        adminNote: '',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+      if (estimateFirestoreDocBytes(report) > MAX_FIRESTORE_DOC_BYTES) {
+        return {
+          ok: false,
+          error: 'Dung lượng ảnh đính kèm vượt quá giới hạn 1 MB của Cloud Firestore. Vui lòng bớt số ảnh.',
+        };
+      }
+
+      setData((prev) => ({
+        ...prev,
+        maintenanceReports: [report, ...prev.maintenanceReports],
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(doc(db, FIRESTORE_COLLECTIONS.maintenance_reports, report.id), {
+          ...report,
+          _updatedAt: serverTimestamp(),
+        });
+        endWrite();
+        showToast('Đã gửi báo cáo sự cố thành công');
+        return { ok: true };
+      } catch (err) {
+        setData((prev) => ({
+          ...prev,
+          maintenanceReports: prev.maintenanceReports.filter((r) => r.id !== report.id),
+        }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [isAuthenticated, activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const updateMaintenanceReportStatus = useCallback(
+    async (input: {
+      reportId: string;
+      status: MaintenanceStatus;
+      adminNote?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (
+        isTenantAccount(activeAccount) ||
+        isSeoRestrictedAccount(activeAccount, activePermissions)
+      ) {
+        return { ok: false, error: 'Bạn không có quyền cập nhật trạng thái sự cố.' };
+      }
+      const canManage =
+        isAdminOrSuperAdmin(activeAccount) ||
+        activePermissions.rooms.edit ||
+        activePermissions.assets.edit;
+      if (!canManage) {
+        return { ok: false, error: 'Tài khoản chưa được cấp quyền xử lý báo cáo sự cố.' };
+      }
+
+      const target = dataRef.current.maintenanceReports.find((r) => r.id === input.reportId);
+      if (!target) {
+        return { ok: false, error: 'Không tìm thấy báo cáo sự cố.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const cleanNote = clampStr((input.adminNote ?? target.adminNote ?? '').trim(), 1000);
+      const updated: MaintenanceReport = stripUndefined({
+        ...target,
+        status: input.status,
+        adminNote: cleanNote,
+        updatedAt: nowIso,
+        resolvedAt: input.status === 'completed' ? target.resolvedAt || nowIso : undefined,
+      });
+
+      setData((prev) => ({
+        ...prev,
+        maintenanceReports: prev.maintenanceReports.map((r) =>
+          r.id === updated.id ? updated : r
+        ),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.maintenance_reports, updated.id),
+          stripUndefined({
+            status: updated.status,
+            adminNote: updated.adminNote,
+            updatedAt: updated.updatedAt,
+            resolvedAt: updated.resolvedAt ?? null,
+            _updatedAt: serverTimestamp(),
+          }),
+          { merge: true }
+        );
+        endWrite();
+        showToast('Đã cập nhật trạng thái xử lý sự cố');
+        return { ok: true };
+      } catch (err) {
+        setData((prev) => ({
+          ...prev,
+          maintenanceReports: prev.maintenanceReports.map((r) =>
+            r.id === target.id ? target : r
+          ),
+        }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, activePermissions, beginWrite, endWrite, showToast]
+  );
+
+  const deleteMaintenanceReport = useCallback(
+    async (reportId: string): Promise<{ ok: boolean; error?: string }> => {
+      const target = dataRef.current.maintenanceReports.find((r) => r.id === reportId);
+      if (!target) {
+        return { ok: false, error: 'Không tìm thấy báo cáo sự cố.' };
+      }
+
+      const isTenant = isTenantAccount(activeAccount);
+      const canDelete = isTenant
+        ? target.reporterAccountId === activeAccount.id && target.status === 'pending'
+        : isAdminOrSuperAdmin(activeAccount) ||
+          activePermissions.rooms.edit ||
+          activePermissions.assets.delete;
+      if (!canDelete) {
+        return {
+          ok: false,
+          error: isTenant
+            ? 'Chỉ có thể xóa yêu cầu khi còn ở trạng thái Chờ tiếp nhận.'
+            : 'Bạn không có quyền xóa báo cáo sự cố này.',
+        };
+      }
+
+      setData((prev) => ({
+        ...prev,
+        maintenanceReports: prev.maintenanceReports.filter((r) => r.id !== reportId),
+      }));
+
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.maintenance_reports, reportId));
+        endWrite();
+        showToast('Đã xóa báo cáo sự cố');
+        return { ok: true };
+      } catch (err) {
+        setData((prev) => ({
+          ...prev,
+          maintenanceReports: [target, ...prev.maintenanceReports],
+        }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, activePermissions, beginWrite, endWrite, showToast]
+  );
+
+  const autoBackfillKeyRef = useRef<string>('');
+  const syncExistingTenantAccounts = useCallback(
+    async (options?: {
+      silent?: boolean;
+    }): Promise<{ ok: boolean; created: number; updated: number; error?: string }> => {
+      if (!isAuthenticated || !isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          created: 0,
+          updated: 0,
+          error: 'Chỉ Admin hoặc Super Admin mới có quyền đồng bộ tài khoản khách thuê.',
+        };
+      }
+
+      const snap = dataRef.current;
+      const plan = planTenantAccountsSync(snap.buildings, snap.rooms, snap.accounts, {
+        ownerId: DEFAULT_OWNER_ID,
+        createdBy: activeAccountId || undefined,
+      });
+
+      if (plan.toCreate.length === 0 && plan.toUpdate.length === 0) {
+        if (!options?.silent) {
+          showToast('Tất cả khách thuê hiện có đã có tài khoản đầy đủ');
+        }
+        return { ok: true, created: 0, updated: 0 };
+      }
+
+      const ops: Array<{ id: string; payload: StaffAccount }> = [
+        ...plan.toCreate.map((acc) => ({ id: acc.id, payload: stripUndefined(acc) })),
+        ...plan.toUpdate.map((acc) => ({ id: acc.id, payload: stripUndefined(acc) })),
+      ];
+
+      setData((prev) => {
+        const updateMap = new Map(plan.toUpdate.map((a) => [a.id, a]));
+        const existingIds = new Set<string>();
+        const nextExisting = prev.accounts.map((a) => {
+          existingIds.add(a.id);
+          return updateMap.get(a.id) ?? a;
+        });
+        const newlyCreated = plan.toCreate.filter((a) => !existingIds.has(a.id));
+        return {
+          ...prev,
+          accounts: newlyCreated.length > 0 ? [...newlyCreated, ...nextExisting] : nextExisting,
+        };
+      });
+
+      beginWrite();
+      try {
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          const slice = ops.slice(i, i + CHUNK_SIZE);
+          slice.forEach((op) => {
+            batch.set(
+              doc(db, FIRESTORE_COLLECTIONS.users, op.id),
+              {
+                ...op.payload,
+                _updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          });
+          await batch.commit();
+        }
+        endWrite();
+        if (!options?.silent || plan.toCreate.length > 0) {
+          const parts: string[] = [];
+          if (plan.toCreate.length > 0) {
+            parts.push(`tạo mới ${plan.toCreate.length} TK (MK mặc định: abc123)`);
+          }
+          if (plan.toUpdate.length > 0) {
+            parts.push(`cập nhật liên kết ${plan.toUpdate.length} TK`);
+          }
+          showToast(`Đã đồng bộ khách thuê: ${parts.join(', ')}`);
+        }
+        return {
+          ok: true,
+          created: plan.toCreate.length,
+          updated: plan.toUpdate.length,
+        };
+      } catch (err) {
+        endWrite(err);
+        return {
+          ok: false,
+          created: 0,
+          updated: 0,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [isAuthenticated, activeAccount, activeAccountId, beginWrite, endWrite, showToast]
+  );
+
+  // Run safe idempotent backfill once per admin session after Cloud Firestore finishes loading
+  useEffect(() => {
+    if (!isAuthenticated || !accountResolved || loadingData || isCloudEmpty) return;
+    if (!isAdminOrSuperAdmin(activeAccount)) return;
+    if (cloudStatus !== 'connected') return;
+    const sessionKey = `${activeAccount.id}_${data.rooms.length}_${data.buildings.length}`;
+    if (autoBackfillKeyRef.current === sessionKey) return;
+    autoBackfillKeyRef.current = sessionKey;
+
+    const plan = planTenantAccountsSync(data.buildings, data.rooms, data.accounts, {
+      ownerId: DEFAULT_OWNER_ID,
+      createdBy: activeAccountId || undefined,
+    });
+    if (plan.toCreate.length === 0 && plan.toUpdate.length === 0) return;
+    void syncExistingTenantAccounts({ silent: true });
+  }, [
+    isAuthenticated,
+    accountResolved,
+    loadingData,
+    isCloudEmpty,
+    cloudStatus,
+    activeAccount,
+    activeAccountId,
+    data.buildings,
+    data.rooms,
+    data.accounts,
+    syncExistingTenantAccounts,
+  ]);
+
   return (
     <StoreContext.Provider
       value={{
@@ -5839,9 +6463,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         assets: scopedWorkspace.assets,
         roomHistories: scopedWorkspace.roomHistories,
         documents: scopedWorkspace.documents,
+        maintenanceReports: scopedWorkspace.maintenanceReports,
         shareholderReports: shareholderScope.reports,
-        accounts: data.accounts,
-        allBuildings: data.buildings,
+        accounts: exposedAccounts,
+        allBuildings: isTenantAccount(activeAccount) ? scopedWorkspace.buildings : data.buildings,
         activeAccount,
         activePermissions,
         isSuperAdmin,
@@ -5909,6 +6534,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         saveBuildingShareholders,
         saveShareholderMonthlyReport,
         toggleShareholderPayout,
+        saveMaintenanceReport,
+        updateMaintenanceReportStatus,
+        deleteMaintenanceReport,
+        syncExistingTenantAccounts,
       }}
     >
       {children}
