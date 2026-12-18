@@ -16,6 +16,7 @@ export type NavTab =
   | 'assets'
   | 'documents'
   | 'seo_portal'
+  | 'shareholders'
   | 'accounts';
 export type WaterMode = 'meter' | 'per_person' | 'per_room';
 export type RoomWaterBillingMode =
@@ -183,6 +184,9 @@ export interface Building {
   pcccItems: PcccItem[];
   houseRules: string;
   seoCommission?: string;
+  totalCapital?: number;
+  shareholders?: BuildingShareholder[];
+  shareholderUserIds?: string[];
 }
 
 export interface Room {
@@ -398,6 +402,80 @@ export const ARCHIVE_CATEGORY_LABELS: Record<ArchiveDocumentCategory, string> = 
   building_doc: 'Giấy tờ tòa nhà',
   other: 'Khác',
 };
+
+export type ShareholderExpenseKey =
+  | 'rent'
+  | 'maintenance'
+  | 'management'
+  | 'electricity'
+  | 'water'
+  | 'internet'
+  | 'trash'
+  | 'cleaning'
+  | 'other';
+
+export const SHAREHOLDER_EXPENSE_CATEGORIES: ReadonlyArray<{
+  key: ShareholderExpenseKey;
+  label: string;
+  placeholder?: string;
+}> = [
+  { key: 'rent', label: 'Phí thuê nhà', placeholder: 'Tiền thuê mặt bằng / chủ nhà' },
+  { key: 'maintenance', label: 'Phí sửa chữa bảo trì', placeholder: 'Sửa điện nước, thiết bị, sơn sửa...' },
+  { key: 'management', label: 'Phí quản lý', placeholder: 'Vận hành, quản lý tòa nhà' },
+  { key: 'electricity', label: 'Điện', placeholder: 'Hóa đơn điện tổng tòa nhà' },
+  { key: 'water', label: 'Nước', placeholder: 'Hóa đơn nước tổng tòa nhà' },
+  { key: 'internet', label: 'Internet', placeholder: 'Cước Wi-Fi / mạng cáp quang' },
+  { key: 'trash', label: 'Rác', placeholder: 'Phí thu gom rác hằng tháng' },
+  { key: 'cleaning', label: 'Vệ sinh', placeholder: 'Dọn dẹp hành lang, khu vực chung' },
+  { key: 'other', label: 'Chi phí khác', placeholder: 'Phát sinh khác trong tháng' },
+];
+
+export type ShareholderExpenseBreakdown = Record<ShareholderExpenseKey, number>;
+
+export function createEmptyShareholderExpenses(): ShareholderExpenseBreakdown {
+  return {
+    rent: 0,
+    maintenance: 0,
+    management: 0,
+    electricity: 0,
+    water: 0,
+    internet: 0,
+    trash: 0,
+    cleaning: 0,
+    other: 0,
+  };
+}
+
+export interface BuildingShareholder {
+  id: string;
+  userId: string;
+  fullName: string;
+  username: string;
+  contributedAmount: number;
+  percentage: number;
+  note?: string;
+  addedAt: string;
+}
+
+export type ShareholderPayoutStatus = 'paid' | 'unpaid';
+
+export interface ShareholderPayoutRecord {
+  status: ShareholderPayoutStatus;
+  paidAt?: string;
+  updatedBy?: string;
+}
+
+export interface ShareholderMonthlyReport {
+  id: string;
+  ownerId: string;
+  buildingId: string;
+  monthKey: string;
+  expenses: ShareholderExpenseBreakdown;
+  otherExpenseNote: string;
+  payouts: Record<string, ShareholderPayoutRecord>;
+  updatedAt: string;
+  updatedBy?: string;
+}
 
 export const LIMITS = {
   NAME_MAX: 120,
@@ -1129,7 +1207,7 @@ export const ACCOUNT_ROLE_META: Record<
   admin: {
     label: 'Admin (Quản trị viên)',
     shortLabel: 'Admin',
-    description: 'Quản trị vận hành toàn hệ thống, tài chính, hợp đồng gốc và quản lý tài khoản nhân sự.',
+    description: 'Quản trị vận hành toàn hệ thống, hợp đồng gốc và tài khoản nhân sự (không tự động xem doanh thu/lợi nhuận & cổ đông).',
     badgeClass: 'bg-[#E6F7F8] text-[#0B8A93] border-[#B2E5E8]',
   },
   manager: {
@@ -1173,9 +1251,27 @@ export const ACCOUNT_ROLE_META: Record<
 export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissions {
   switch (role) {
     case 'super_admin':
-    case 'admin':
       return {
         overview: { view: true, viewProfitAndExpenses: true },
+        buildings: { view: true, create: true, edit: true, delete: true, viewLandlordAndLease: true },
+        rooms: {
+          view: true,
+          create: true,
+          edit: true,
+          delete: true,
+          updatePayment: true,
+          editMembers: true,
+          calculateBilling: true,
+        },
+        residence: { view: true, create: true, edit: true, delete: true },
+        assets: { view: true, create: true, edit: true, delete: true },
+        documents: { view: true, create: true, delete: true },
+        seo: { view: true },
+        accounts: { manage: true },
+      };
+    case 'admin':
+      return {
+        overview: { view: true, viewProfitAndExpenses: false },
         buildings: { view: true, create: true, edit: true, delete: true, viewLandlordAndLease: true },
         rooms: {
           view: true,
@@ -1318,7 +1414,11 @@ export function normalizeAccountPermissions(
     overview: {
       view: raw.overview?.view ?? base.overview.view,
       viewProfitAndExpenses:
-        raw.overview?.viewProfitAndExpenses ?? base.overview.viewProfitAndExpenses,
+        role === 'super_admin'
+          ? true
+          : role === 'admin'
+            ? false
+            : (raw.overview?.viewProfitAndExpenses ?? base.overview.viewProfitAndExpenses),
     },
     buildings: {
       view: raw.buildings?.view ?? base.buildings.view,
@@ -1726,4 +1826,47 @@ export function isRoomNewlyUpdatedForSeo(
   const diffMs = Date.now() - ts;
   return diffMs >= 0 && diffMs <= hoursThreshold * 3600 * 1000;
 }
+
+export function calculateShareholderPercentage(
+  contributedAmount: number,
+  totalCapital: number
+): number {
+  const safeAmount = Math.max(0, Number(contributedAmount) || 0);
+  const safeCapital = Math.max(0, Number(totalCapital) || 0);
+  if (safeCapital <= 0 || safeAmount <= 0) return 0;
+  return Math.round((safeAmount / safeCapital) * 10000) / 100;
+}
+
+export function sumShareholderExpenses(
+  expenses?: Partial<ShareholderExpenseBreakdown> | null
+): number {
+  if (!expenses) return 0;
+  return SHAREHOLDER_EXPENSE_CATEGORIES.reduce(
+    (sum, cat) => sum + Math.max(0, Number(expenses[cat.key]) || 0),
+    0
+  );
+}
+
+export function isUserBuildingShareholder(
+  building?: Pick<Building, 'shareholders' | 'shareholderUserIds'> | null,
+  userId?: string | null
+): boolean {
+  if (!building || !userId) return false;
+  const trimmed = userId.trim();
+  if (!trimmed) return false;
+  if (Array.isArray(building.shareholderUserIds) && building.shareholderUserIds.includes(trimmed)) {
+    return true;
+  }
+  if (Array.isArray(building.shareholders)) {
+    return building.shareholders.some((s) => s.userId === trimmed);
+  }
+  return false;
+}
+
+export function buildShareholderReportId(buildingId: string, monthKey: string): string {
+  const safeBuilding = buildingId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeMonth = monthKey.replace(/[^0-9-]/g, '');
+  return `${safeBuilding}__${safeMonth}`;
+}
+
 

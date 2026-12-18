@@ -6,7 +6,24 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AlertTriangle, Check, Copy, Loader2, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRight,
+  ArrowRightLeft,
+  Check,
+  Copy,
+  Loader2,
+  Trash2,
+  X,
+} from 'lucide-react';
+
+export interface StatusChangeDetail {
+  label: string;
+  from: string;
+  to: string;
+}
+
+export type ConfirmActionTone = 'teal' | 'amber' | 'danger';
 
 export interface ConfirmDeleteRequest {
   title: string;
@@ -18,12 +35,44 @@ export interface ConfirmDeleteRequest {
   onConfirm: () => Promise<void> | void;
 }
 
+export interface ConfirmActionRequest {
+  title: string;
+  subtitle?: string;
+  targetName?: string;
+  description?: React.ReactNode;
+  changes?: StatusChangeDetail[];
+  tone?: ConfirmActionTone;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  onConfirm: () => Promise<void> | void;
+}
+
 export interface ConfirmDeleteModalProps {
   open: boolean;
   title: string;
   subtitle?: string;
   description?: React.ReactNode;
   confirmText: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  extraContent?: React.ReactNode;
+  confirmDisabled?: boolean;
+  hideConfirmInput?: boolean;
+  primaryAction?: React.ReactNode;
+  onClose: () => void;
+  onConfirm: () => Promise<void> | void;
+}
+
+export interface UnifiedConfirmModalProps {
+  open: boolean;
+  mode: 'delete' | 'action';
+  title: string;
+  subtitle?: string;
+  targetName?: string;
+  description?: React.ReactNode;
+  changes?: StatusChangeDetail[];
+  tone?: ConfirmActionTone;
+  confirmText?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   extraContent?: React.ReactNode;
@@ -62,21 +111,50 @@ async function copyTextWithFallback(text: string): Promise<boolean> {
   }
 }
 
-export function ConfirmDeleteModal({
+const ACTION_TONE_STYLES: Record<
+  ConfirmActionTone,
+  {
+    iconBox: string;
+    confirmBtn: string;
+    toBadge: string;
+  }
+> = {
+  teal: {
+    iconBox: 'bg-[#E6F7F8] border-[#B2E5E8] text-[#0FA9B3]',
+    confirmBtn: 'bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:bg-[#9FDDE1] text-white',
+    toBadge: 'bg-[#E6F7F8] border-[#B2E5E8] text-[#0B8A93]',
+  },
+  amber: {
+    iconBox: 'bg-amber-50 border-amber-200 text-[#F59E0B]',
+    confirmBtn: 'bg-[#F59E0B] hover:bg-amber-600 disabled:bg-amber-200 text-white',
+    toBadge: 'bg-amber-50 border-amber-200 text-amber-800',
+  },
+  danger: {
+    iconBox: 'bg-rose-50 border-rose-200 text-rose-600',
+    confirmBtn: 'bg-rose-600 hover:bg-rose-700 disabled:bg-rose-200 text-white',
+    toBadge: 'bg-rose-50 border-rose-200 text-rose-700',
+  },
+};
+
+export function UnifiedConfirmModal({
   open,
+  mode,
   title,
   subtitle,
+  targetName,
   description,
-  confirmText,
-  confirmLabel = 'Đồng ý xóa',
-  cancelLabel = 'Hủy',
+  changes,
+  tone = 'teal',
+  confirmText = '',
+  confirmLabel = 'Đồng ý',
+  cancelLabel = 'Không đồng ý',
   extraContent,
   confirmDisabled = false,
   hideConfirmInput = false,
   primaryAction,
   onClose,
   onConfirm,
-}: ConfirmDeleteModalProps) {
+}: UnifiedConfirmModalProps) {
   const [inputValue, setInputValue] = useState('');
   const [copied, setCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -84,10 +162,12 @@ export function ConfirmDeleteModal({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
+  const isDeleteMode = mode === 'delete';
   const targetText = confirmText.trim();
   const trimmedInput = inputValue.trim();
-  const isMatch = targetText.length > 0 && trimmedInput === targetText;
-  const hasMismatch = trimmedInput.length > 0 && !isMatch;
+  const isMatch = !isDeleteMode || (targetText.length > 0 && trimmedInput === targetText);
+  const hasMismatch = isDeleteMode && trimmedInput.length > 0 && !isMatch;
+  const toneStyle = isDeleteMode ? ACTION_TONE_STYLES.danger : ACTION_TONE_STYLES[tone];
 
   useEffect(() => {
     if (!open) return;
@@ -96,13 +176,13 @@ export function ConfirmDeleteModal({
     setSubmitting(false);
     setErrorMsg('');
 
-    if (!hideConfirmInput) {
+    if (isDeleteMode && !hideConfirmInput) {
       const timer = window.setTimeout(() => {
         inputRef.current?.focus();
       }, 40);
       return () => window.clearTimeout(timer);
     }
-  }, [open, targetText, hideConfirmInput]);
+  }, [open, isDeleteMode, targetText, hideConfirmInput]);
 
   useEffect(() => {
     return () => {
@@ -143,7 +223,8 @@ export function ConfirmDeleteModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (hideConfirmInput || !isMatch || submitting || confirmDisabled) return;
+    if (isDeleteMode && hideConfirmInput) return;
+    if (!isMatch || submitting || confirmDisabled) return;
     setSubmitting(true);
     setErrorMsg('');
     try {
@@ -152,7 +233,9 @@ export function ConfirmDeleteModal({
       const message =
         err instanceof Error && err.message
           ? err.message
-          : 'Không thể xóa lúc này. Vui lòng thử lại.';
+          : isDeleteMode
+            ? 'Không thể xóa lúc này. Vui lòng thử lại.'
+            : 'Không thể cập nhật lúc này. Vui lòng thử lại.';
       setErrorMsg(message);
     } finally {
       setSubmitting(false);
@@ -161,7 +244,7 @@ export function ConfirmDeleteModal({
 
   return (
     <div
-      className="fixed inset-0 z-[120] bg-[#0F292E]/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[120] bg-[#0F292E]/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-x-hidden"
       onClick={() => {
         if (!submitting) onClose();
       }}
@@ -170,25 +253,31 @@ export function ConfirmDeleteModal({
       <div
         role="alertdialog"
         aria-modal="true"
-        aria-labelledby="confirm-delete-modal-title"
+        aria-labelledby="unified-confirm-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className="bg-white w-full sm:max-w-md max-w-full rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-2xl max-h-[92vh] overflow-y-auto"
+        className="bg-white w-full sm:max-w-md max-w-full rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-2xl max-h-[92vh] overflow-y-auto overflow-x-hidden"
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E8F4F5] flex items-start justify-between gap-3">
+        <div className="px-4 sm:px-5 py-4 border-b border-[#E8F4F5] flex items-start justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
-              <AlertTriangle className="w-5 h-5" />
+            <div
+              className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${toneStyle.iconBox}`}
+            >
+              {isDeleteMode || tone === 'danger' ? (
+                <AlertTriangle className="w-5 h-5" />
+              ) : (
+                <ArrowRightLeft className="w-5 h-5" />
+              )}
             </div>
             <div className="min-w-0 pt-0.5">
               <h2
-                id="confirm-delete-modal-title"
+                id="unified-confirm-modal-title"
                 className="text-base font-bold text-[#0F292E] leading-snug break-words"
               >
                 {title}
               </h2>
               {subtitle && (
-                <p className="text-xs text-slate-500 mt-0.5 truncate">{subtitle}</p>
+                <p className="text-xs text-slate-500 mt-0.5 break-words">{subtitle}</p>
               )}
             </div>
           </div>
@@ -196,7 +285,7 @@ export function ConfirmDeleteModal({
             type="button"
             disabled={submitting}
             onClick={onClose}
-            aria-label="Đóng hộp thoại xác nhận xóa"
+            aria-label="Đóng hộp thoại xác nhận"
             className="min-h-[38px] min-w-[38px] rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-50 flex items-center justify-center shrink-0 transition-colors"
           >
             <X className="w-4 h-4" />
@@ -204,30 +293,66 @@ export function ConfirmDeleteModal({
         </div>
 
         {/* Body */}
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4">
+          {!isDeleteMode && targetName && (
+            <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] px-3.5 py-2.5 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs sm:text-sm min-w-0">
+              <span className="font-semibold text-slate-500 shrink-0">Đối tượng:</span>
+              <span className="font-bold text-[#0F292E] break-words min-w-0">{targetName}</span>
+            </div>
+          )}
+
+          {!isDeleteMode && changes && changes.length > 0 && (
+            <div className="rounded-xl bg-[#F4FAFB]/80 border border-[#B2E5E8] p-3.5 space-y-2.5 min-w-0">
+              <p className="text-xs font-bold text-[#0B8A93]">Nội dung thay đổi</p>
+              <div className="space-y-2">
+                {changes.map((chg, idx) => (
+                  <div
+                    key={`${chg.label}_${idx}`}
+                    className="rounded-lg bg-white border border-[#D9EFF1] px-3 py-2 space-y-1.5 min-w-0"
+                  >
+                    <p className="text-[11px] font-semibold text-slate-500 break-words">
+                      {chg.label}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold min-w-0">
+                      <span className="px-2 py-0.5 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 break-words max-w-full">
+                        {chg.from}
+                      </span>
+                      <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span
+                        className={`px-2 py-0.5 rounded-lg border font-bold break-words max-w-full ${toneStyle.toBadge}`}
+                      >
+                        {chg.to}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {description && (
             <div className="text-xs sm:text-sm text-slate-600 leading-relaxed break-words">
               {description}
             </div>
           )}
 
-          {!hideConfirmInput && (
+          {isDeleteMode && !hideConfirmInput && (
             <div className="rounded-xl bg-rose-50/90 border border-rose-200 px-3.5 py-2.5 flex items-start gap-2 text-xs text-rose-800 leading-relaxed">
               <Trash2 className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
               <span>
                 <strong>Cảnh báo:</strong> Dữ liệu sẽ bị xóa vĩnh viễn và{' '}
-                <strong>không thể hoàn tác</strong> sau khi xác nhận.
+                <strong>không thể hoàn tác</strong> sau khi bấm <strong>{confirmLabel}</strong>.
               </span>
             </div>
           )}
 
           {extraContent}
 
-          {!hideConfirmInput && (
+          {isDeleteMode && !hideConfirmInput && (
             <div className="space-y-2.5">
               <div className="rounded-xl bg-[#F4FAFB] border border-[#B2E5E8] p-3 space-y-1.5">
                 <p className="text-xs font-semibold text-slate-600">
-                  Vui lòng nhập chính xác:
+                  Vui lòng nhập chính xác tên/từ khóa để mở khóa nút {confirmLabel}:
                 </p>
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <span className="font-mono text-xs sm:text-sm font-bold text-[#0F292E] bg-white border border-[#D9EFF1] px-2.5 py-1.5 rounded-lg select-all break-all flex-1 min-w-0">
@@ -293,20 +418,26 @@ export function ConfirmDeleteModal({
           )}
 
           {errorMsg && (
-            <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+            <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 break-words">
               {errorMsg}
             </p>
           )}
 
           {/* Footer Actions */}
-          <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1 pb-safe">
+          <div
+            className={
+              primaryAction
+                ? 'flex flex-wrap items-center justify-end gap-2.5 pt-1 pb-safe'
+                : 'grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2.5 pt-1 pb-safe'
+            }
+          >
             <button
               type="button"
               disabled={submitting}
               onClick={onClose}
-              className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] disabled:opacity-50 text-sm font-semibold text-slate-700 transition-colors"
+              className="min-h-[44px] sm:min-h-[42px] px-3.5 sm:px-4 py-2 rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] disabled:opacity-50 text-sm font-semibold text-slate-700 inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
             >
-              {cancelLabel}
+              <span>{cancelLabel}</span>
             </button>
             {primaryAction ? (
               primaryAction
@@ -314,16 +445,25 @@ export function ConfirmDeleteModal({
               <button
                 type="submit"
                 disabled={!isMatch || submitting || confirmDisabled}
-                className="min-h-[42px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:bg-rose-200 disabled:text-rose-400 disabled:cursor-not-allowed text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                className={`min-h-[44px] sm:min-h-[42px] px-3.5 sm:px-5 py-2 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap disabled:cursor-not-allowed ${
+                  isDeleteMode
+                    ? 'bg-rose-600 hover:bg-rose-700 disabled:bg-rose-200 disabled:text-rose-400 text-white'
+                    : `${toneStyle.confirmBtn} disabled:opacity-60`
+                }`}
               >
                 {submitting ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                    <span>Đang xóa...</span>
+                    <span>{isDeleteMode ? 'Đang xóa...' : 'Đang xử lý...'}</span>
+                  </>
+                ) : isDeleteMode ? (
+                  <>
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <span>{confirmLabel}</span>
                   </>
                 ) : (
                   <>
-                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <Check className="w-4 h-4 shrink-0" />
                     <span>{confirmLabel}</span>
                   </>
                 )}
@@ -336,40 +476,60 @@ export function ConfirmDeleteModal({
   );
 }
 
-interface ConfirmDeleteContextValue {
-  requestDelete: (options: ConfirmDeleteRequest) => void;
+export function ConfirmDeleteModal(props: ConfirmDeleteModalProps) {
+  return <UnifiedConfirmModal {...props} mode="delete" />;
 }
 
-const ConfirmDeleteContext = createContext<ConfirmDeleteContextValue | null>(null);
+type ActiveDialogState =
+  | { kind: 'delete'; request: ConfirmDeleteRequest }
+  | { kind: 'action'; request: ConfirmActionRequest }
+  | null;
+
+interface ConfirmDialogContextValue {
+  requestDelete: (options: ConfirmDeleteRequest) => void;
+  requestConfirm: (options: ConfirmActionRequest) => void;
+}
+
+const ConfirmDeleteContext = createContext<ConfirmDialogContextValue | null>(null);
 
 export function ConfirmDeleteProvider({ children }: { children: React.ReactNode }) {
-  const [activeRequest, setActiveRequest] = useState<ConfirmDeleteRequest | null>(null);
+  const [activeDialog, setActiveDialog] = useState<ActiveDialogState>(null);
 
   const requestDelete = useCallback((options: ConfirmDeleteRequest) => {
-    setActiveRequest(options);
+    setActiveDialog({ kind: 'delete', request: options });
+  }, []);
+
+  const requestConfirm = useCallback((options: ConfirmActionRequest) => {
+    setActiveDialog({ kind: 'action', request: options });
   }, []);
 
   const handleClose = useCallback(() => {
-    setActiveRequest(null);
+    setActiveDialog(null);
   }, []);
 
   const handleConfirm = useCallback(async () => {
-    if (!activeRequest) return;
-    await activeRequest.onConfirm();
-    setActiveRequest(null);
-  }, [activeRequest]);
+    if (!activeDialog) return;
+    await activeDialog.request.onConfirm();
+    setActiveDialog(null);
+  }, [activeDialog]);
+
+  const isDelete = activeDialog?.kind === 'delete';
 
   return (
-    <ConfirmDeleteContext.Provider value={{ requestDelete }}>
+    <ConfirmDeleteContext.Provider value={{ requestDelete, requestConfirm }}>
       {children}
-      <ConfirmDeleteModal
-        open={Boolean(activeRequest)}
-        title={activeRequest?.title || 'Xác nhận xóa'}
-        subtitle={activeRequest?.subtitle}
-        description={activeRequest?.description}
-        confirmText={activeRequest?.confirmText || ''}
-        confirmLabel={activeRequest?.confirmLabel}
-        cancelLabel={activeRequest?.cancelLabel}
+      <UnifiedConfirmModal
+        open={Boolean(activeDialog)}
+        mode={isDelete ? 'delete' : 'action'}
+        title={activeDialog?.request.title || (isDelete ? 'Xác nhận xóa' : 'Xác nhận thao tác')}
+        subtitle={activeDialog?.request.subtitle}
+        targetName={!isDelete ? activeDialog?.request.targetName : undefined}
+        description={activeDialog?.request.description}
+        changes={!isDelete ? activeDialog?.request.changes : undefined}
+        tone={!isDelete ? activeDialog?.request.tone : 'danger'}
+        confirmText={isDelete ? activeDialog.request.confirmText : ''}
+        confirmLabel={activeDialog?.request.confirmLabel}
+        cancelLabel={activeDialog?.request.cancelLabel}
         onClose={handleClose}
         onConfirm={handleConfirm}
       />
@@ -377,10 +537,12 @@ export function ConfirmDeleteProvider({ children }: { children: React.ReactNode 
   );
 }
 
-export function useConfirmDelete(): ConfirmDeleteContextValue {
+export function useConfirmDelete(): ConfirmDialogContextValue {
   const ctx = useContext(ConfirmDeleteContext);
   if (!ctx) {
     throw new Error('useConfirmDelete must be used inside ConfirmDeleteProvider');
   }
   return ctx;
 }
+
+export const useConfirmAction = useConfirmDelete;

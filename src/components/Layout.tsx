@@ -16,6 +16,7 @@ import {
   Megaphone,
   Menu,
   Package,
+  PieChart,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -32,6 +33,7 @@ import {
 } from '../types';
 import { useStore } from '../context/StoreContext';
 import { ZinHomeBrandMark, ZinHomeWhiteIcon } from './ZinHomeBrandMark';
+import { useConfirmAction } from './ConfirmDeleteModal';
 
 interface LayoutProps {
   activeTab: NavTab;
@@ -55,6 +57,7 @@ const SIDEBAR_ITEMS: {
   { id: 'assets', label: 'Tài sản thiết bị', icon: Package },
   { id: 'documents', label: 'Lưu trữ hồ sơ', icon: FolderArchive },
   { id: 'seo_portal', label: 'Thông tin SEO', icon: Megaphone },
+  { id: 'shareholders', label: 'Cổ đông & Góp vốn', icon: PieChart },
   { id: 'accounts', label: 'Quản lý tài khoản', icon: ShieldCheck },
 ];
 
@@ -67,6 +70,7 @@ export function Layout({
   const {
     activeAccount,
     activePermissions,
+    canAccessShareholders,
     cloudStatus,
     cloudError,
     isCloudEmpty,
@@ -78,8 +82,27 @@ export function Layout({
     toastMessage,
   } = useStore();
 
-  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const { requestConfirm } = useConfirmAction();
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
+
+  const handleRequestLogout = () => {
+    requestConfirm({
+      title: 'Xác nhận đăng xuất',
+      targetName: `${activeAccount.fullName} (@${activeAccount.username})`,
+      tone: 'danger',
+      changes: [
+        {
+          label: 'Phiên đăng nhập',
+          from: 'Đang đăng nhập',
+          to: 'Đăng xuất khỏi thiết bị này',
+        },
+      ],
+      description: 'Bạn có chắc chắn muốn đăng xuất tài khoản khỏi thiết bị này không?',
+      onConfirm: async () => {
+        await logout();
+      },
+    });
+  };
 
   const canViewTab = (id: NavTab): boolean => {
     switch (id) {
@@ -112,6 +135,8 @@ export function Layout({
           activeAccount.role === 'viewer' ||
           (activePermissions.seo?.view ?? activeAccount.role !== 'accountant')
         );
+      case 'shareholders':
+        return canAccessShareholders;
       case 'accounts':
         return isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage;
       default:
@@ -123,7 +148,7 @@ export function Layout({
 
   const visibleSidebarItems = useMemo(
     () => (isSeoOnlyUser ? [] : SIDEBAR_ITEMS.filter((item) => canViewTab(item.id))),
-    [isSeoOnlyUser, activePermissions, activeAccount]
+    [isSeoOnlyUser, activePermissions, activeAccount, canAccessShareholders]
   );
 
   const roleMeta = ACCOUNT_ROLE_META[activeAccount.role];
@@ -134,6 +159,7 @@ export function Layout({
     activeTab === 'residence' ||
     activeTab === 'documents' ||
     activeTab === 'seo_portal' ||
+    activeTab === 'shareholders' ||
     activeTab === 'accounts';
 
   const renderCloudBadge = (compact = false) => {
@@ -309,7 +335,7 @@ export function Layout({
             </div>
             <button
               type="button"
-              onClick={() => setShowLogoutConfirm(true)}
+              onClick={handleRequestLogout}
               className="w-full min-h-[38px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-600 transition-colors whitespace-nowrap"
             >
               <LogOut className="w-3.5 h-3.5 shrink-0" />
@@ -333,7 +359,25 @@ export function Layout({
                 </button>
                 <button
                   type="button"
-                  onClick={resetTrialData}
+                  onClick={() =>
+                    requestConfirm({
+                      title: 'Khôi phục dữ liệu mẫu',
+                      targetName: 'Dữ liệu thử nghiệm cục bộ',
+                      tone: 'amber',
+                      changes: [
+                        {
+                          label: 'Trạng thái dữ liệu',
+                          from: 'Dữ liệu hiện tại trên thiết bị',
+                          to: 'Khôi phục bộ dữ liệu mẫu ban đầu',
+                        },
+                      ],
+                      description:
+                        'Các thay đổi cục bộ chưa đồng bộ sẽ được đặt lại về bộ dữ liệu mẫu Zin Home.',
+                      onConfirm: () => {
+                        resetTrialData();
+                      },
+                    })
+                  }
                   className="w-full min-h-[36px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-500 hover:text-[#0F292E] hover:bg-[#E6F7F8]/60 transition-colors whitespace-nowrap"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
@@ -363,7 +407,7 @@ export function Layout({
 
             <button
               type="button"
-              onClick={() => setShowLogoutConfirm(true)}
+              onClick={handleRequestLogout}
               aria-label="Thoát"
               title="Thoát"
               className="min-h-[36px] px-3 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 inline-flex items-center gap-1.5 text-xs font-semibold shrink-0 transition-colors"
@@ -395,7 +439,7 @@ export function Layout({
 
               <button
                 type="button"
-                onClick={() => setShowLogoutConfirm(true)}
+                onClick={handleRequestLogout}
                 aria-label="Đăng xuất"
                 title="Đăng xuất"
                 className="min-h-[36px] px-2.5 rounded-xl border border-rose-200 bg-rose-50/70 text-rose-600 hover:bg-rose-100 inline-flex items-center gap-1 text-[11px] font-semibold shrink-0"
@@ -833,6 +877,33 @@ export function Layout({
                 </button>
               )}
 
+              {canViewTab('shareholders') && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigateFromDrawer('shareholders')}
+                  className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                    activeTab === 'shareholders'
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                      : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-[#0F292E]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#E6F7F8] to-amber-50 text-[#0B8A93] border border-[#F59E0B]/40 flex items-center justify-center shrink-0">
+                      <PieChart className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#0F292E] truncate">
+                        Cổ đông & Góp vốn
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        Vốn đầu tư, tỷ lệ góp vốn & chia lợi nhuận theo từng tòa nhà
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
+
               {canViewTab('accounts') && (
                 <button
                   type="button"
@@ -869,7 +940,7 @@ export function Layout({
                 type="button"
                 onClick={() => {
                   setShowMobileDrawer(false);
-                  setShowLogoutConfirm(true);
+                  handleRequestLogout();
                 }}
                 className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors"
               >
@@ -893,53 +964,6 @@ export function Layout({
         </div>
       )}
 
-      {/* Logout Confirmation Dialog */}
-      {showLogoutConfirm && (
-        <div className="fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-[2px] flex items-center justify-center p-4">
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="logout-confirm-title"
-            className="bg-white w-full max-w-sm rounded-2xl border border-[#D9EFF1] shadow-xl p-5 space-y-4"
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-                <LogOut className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h2 id="logout-confirm-title" className="text-base font-bold text-[#0F292E]">
-                  Xác nhận đăng xuất
-                </h2>
-                <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                  Bạn có chắc muốn đăng xuất tài khoản{' '}
-                  <span className="font-semibold text-[#0F292E]">{activeAccount.fullName}</span>{' '}
-                  khỏi thiết bị này không?
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowLogoutConfirm(false)}
-                className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-xs font-semibold text-slate-700 hover:bg-[#F4FAFB]"
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowLogoutConfirm(false);
-                  void logout();
-                }}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Đăng xuất</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

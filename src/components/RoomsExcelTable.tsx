@@ -30,6 +30,7 @@ import {
   resolveRoomWaterConfig,
 } from '../types';
 import { BatchRoomBillingUpdate, useStore } from '../context/StoreContext';
+import { useConfirmAction } from './ConfirmDeleteModal';
 
 export type ClosingDisplayMode = 'excel' | 'cards';
 
@@ -319,6 +320,7 @@ export function RoomsExcelTable({
     batchUpdateRoomBilling,
     showToast,
   } = useStore();
+  const { requestConfirm } = useConfirmAction();
 
   const canCalcBilling = activePermissions.rooms.calculateBilling;
   const canUpdatePayment = activePermissions.rooms.updatePayment;
@@ -846,16 +848,44 @@ export function RoomsExcelTable({
 
     const nextStatus: RoomPaymentStatus =
       row.paymentStatus === 'paid' ? 'upcoming' : 'paid';
+    const currentLabel =
+      row.paymentStatus === 'paid'
+        ? 'Đã thu'
+        : row.paymentStatus === 'debt'
+          ? 'Nợ / Chưa thu'
+          : 'Chưa thu';
+    const nextLabel = nextStatus === 'paid' ? 'Đã thu' : 'Chưa thu';
 
-    await batchUpdateRoomBilling(
-      [buildRowUpdatePayload(row, nextStatus)],
-      billingMonth,
-      nextStatus === 'paid'
-        ? `Đã thu tiền phòng ${row.room.code} (${formatVND(row.calc.total)})`
-        : `Chuyển phòng ${row.room.code} sang Chưa thu`
-    );
-
-    clearRoomDraft(row.room.id);
+    requestConfirm({
+      title: 'Xác nhận đổi trạng thái thanh toán',
+      subtitle: `${building.name.replace('Zin Home — ', '')} · Kỳ ${billingMonth}`,
+      targetName: `Phòng ${row.room.code}${row.room.tenantName ? ` · ${row.room.tenantName}` : ''}`,
+      tone: nextStatus === 'paid' ? 'teal' : 'amber',
+      changes: [
+        {
+          label: `Thanh toán kỳ ${billingMonth}`,
+          from: currentLabel,
+          to: nextLabel,
+        },
+      ],
+      description: (
+        <span>
+          Tổng số tiền kỳ này:{' '}
+          <strong className="text-[#0F292E] tabular-nums">{formatVND(row.calc.total)}</strong>. Cập
+          nhật trạng thái thanh toán lên Cloud Firestore?
+        </span>
+      ),
+      onConfirm: async () => {
+        await batchUpdateRoomBilling(
+          [buildRowUpdatePayload(row, nextStatus)],
+          billingMonth,
+          nextStatus === 'paid'
+            ? `Đã thu tiền phòng ${row.room.code} (${formatVND(row.calc.total)})`
+            : `Chuyển phòng ${row.room.code} sang Chưa thu`
+        );
+        clearRoomDraft(row.room.id);
+      },
+    });
   };
 
   const handleSaveAllClosing = async () => {

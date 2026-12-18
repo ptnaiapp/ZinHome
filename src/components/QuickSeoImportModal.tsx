@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   Building,
+  ROOM_STATUS_META,
   Room,
   createSafeId,
   formatVND,
@@ -45,7 +46,7 @@ export function QuickSeoImportModal({
     updateBuildingSeoCommission,
     showToast,
   } = useStore();
-  const { requestDelete } = useConfirmDelete();
+  const { requestDelete, requestConfirm } = useConfirmDelete();
 
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>(
     () => initialBuildingId || buildings[0]?.id || ''
@@ -224,22 +225,23 @@ export function QuickSeoImportModal({
       return;
     }
 
-    setSaving(true);
-    try {
-      const targetFloor =
-        floor.trim() !== '' && !Number.isNaN(Number(floor))
-          ? Math.max(0, Math.round(Number(floor)))
-          : 1;
-      const cleanArea = Math.max(1, Number(area) || 25);
-      const cleanRent = Math.max(0, Number(rentPrice) || 0);
-      const cleanImages = images.slice(0, 10);
-      const primaryImage = cleanImages[0] || '';
-      const nowIso = new Date().toISOString();
+    const existingRoom =
+      mode === 'existing'
+        ? buildingRooms.find((r) => r.id === targetRoomId)
+        : undefined;
 
-      const existingRoom =
-        mode === 'existing'
-          ? buildingRooms.find((r) => r.id === targetRoomId)
-          : undefined;
+    const executeSave = async () => {
+      setSaving(true);
+      try {
+        const targetFloor =
+          floor.trim() !== '' && !Number.isNaN(Number(floor))
+            ? Math.max(0, Math.round(Number(floor)))
+            : 1;
+        const cleanArea = Math.max(1, Number(area) || 25);
+        const cleanRent = Math.max(0, Number(rentPrice) || 0);
+        const cleanImages = images.slice(0, 10);
+        const primaryImage = cleanImages[0] || '';
+        const nowIso = new Date().toISOString();
 
       if (existingRoom) {
         await saveRoom(
@@ -323,9 +325,37 @@ export function QuickSeoImportModal({
       }
 
       onClose();
-    } finally {
-      setSaving(false);
+      } finally {
+        setSaving(false);
+      }
+    };
+
+    if (existingRoom && existingRoom.status !== 'vacant') {
+      requestConfirm({
+        title: 'Xác nhận chuyển phòng sang Phòng trống',
+        subtitle: selectedBuilding.name.replace('Zin Home — ', ''),
+        targetName: `Phòng ${existingRoom.code}${existingRoom.tenantName ? ` · Khách ${existingRoom.tenantName}` : ''}`,
+        tone: 'amber',
+        changes: [
+          {
+            label: 'Trạng thái phòng',
+            from: ROOM_STATUS_META[existingRoom.status].label,
+            to: ROOM_STATUS_META.vacant.label,
+          },
+          {
+            label: 'Mở cho SEO',
+            from: existingRoom.seoEnabled === false ? 'Đang tắt SEO' : 'Theo trạng thái phòng',
+            to: seoEnabled ? 'Đang mở cho SEO' : 'Đang tắt SEO',
+          },
+        ],
+        description:
+          'Thao tác này sẽ chuyển phòng sang trạng thái Phòng trống và xóa thông tin khách thuê/thành viên hiện tại để nhập nguồn hàng SEO.',
+        onConfirm: executeSave,
+      });
+      return;
     }
+
+    await executeSave();
   };
 
   const floorOptions = useMemo(() => {
@@ -729,7 +759,25 @@ export function QuickSeoImportModal({
               type="button"
               role="switch"
               aria-checked={seoEnabled}
-              onClick={() => setSeoEnabled((v) => !v)}
+              onClick={() => {
+                const nextEnabled = !seoEnabled;
+                requestConfirm({
+                  title: 'Xác nhận đổi trạng thái Mở cho SEO',
+                  subtitle: selectedBuilding?.name.replace('Zin Home — ', '') || undefined,
+                  targetName: code.trim() ? `Phòng ${code.trim()}` : 'Phòng đang nhập',
+                  tone: nextEnabled ? 'teal' : 'amber',
+                  changes: [
+                    {
+                      label: 'Mở cho SEO sau khi lưu',
+                      from: seoEnabled ? 'Đang mở cho SEO' : 'Đang tắt SEO',
+                      to: nextEnabled ? 'Đang mở cho SEO' : 'Đang tắt SEO',
+                    },
+                  ],
+                  onConfirm: () => {
+                    setSeoEnabled(nextEnabled);
+                  },
+                });
+              }}
               className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
                 seoEnabled ? 'bg-[#0FA9B3]' : 'bg-slate-300'
               }`}

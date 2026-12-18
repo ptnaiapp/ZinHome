@@ -1636,7 +1636,7 @@ function SeoTeamManagementSection({
 }: SeoTeamManagementSectionProps) {
   const [searchText, setSearchText] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>('all');
-  const { requestDelete } = useConfirmDelete();
+  const { requestDelete, requestConfirm } = useConfirmDelete();
   const [editingMember, setEditingMember] = useState<StaffAccount | null>(null);
   const [isNewMember, setIsNewMember] = useState(false);
 
@@ -1936,9 +1936,32 @@ function SeoTeamManagementSection({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      void onToggleStatus(m.id, m.status === 'active' ? 'locked' : 'active')
-                    }
+                    onClick={() => {
+                      const nextStatus: AccountStatus =
+                        m.status === 'active' ? 'locked' : 'active';
+                      requestConfirm({
+                        title:
+                          nextStatus === 'locked'
+                            ? 'Xác nhận tạm khóa thành viên SEO'
+                            : 'Xác nhận mở khóa thành viên SEO',
+                        targetName: `${m.fullName} (@${m.username})`,
+                        tone: nextStatus === 'locked' ? 'amber' : 'teal',
+                        changes: [
+                          {
+                            label: 'Trạng thái tài khoản',
+                            from: m.status === 'active' ? 'Đang hoạt động' : 'Tạm khóa',
+                            to: nextStatus === 'locked' ? 'Tạm khóa' : 'Đang hoạt động',
+                          },
+                        ],
+                        description:
+                          nextStatus === 'locked'
+                            ? 'Thành viên này sẽ tạm thời không thể đăng nhập vào hệ thống SEO.'
+                            : 'Thành viên này sẽ được mở khóa và truy cập lại Trang thông tin SEO.',
+                        onConfirm: async () => {
+                          await onToggleStatus(m.id, nextStatus);
+                        },
+                      });
+                    }}
                     className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap ${
                       m.status === 'active'
                         ? 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800'
@@ -2043,6 +2066,7 @@ function SeoTeamMemberModal({
   onClose,
   onSave,
 }: SeoTeamMemberModalProps) {
+  const { requestConfirm } = useConfirmDelete();
   const [fullName, setFullName] = useState(initialMember.fullName);
   const [username, setUsername] = useState(initialMember.username);
   const [phone, setPhone] = useState(initialMember.phone);
@@ -2214,7 +2238,31 @@ function SeoTeamMemberModal({
               </label>
               <select
                 value={status}
-                onChange={(e) => setStatus(e.target.value as AccountStatus)}
+                onChange={(e) => {
+                  const nextStatus = e.target.value as AccountStatus;
+                  if (nextStatus === status) return;
+                  if (isNew) {
+                    setStatus(nextStatus);
+                    return;
+                  }
+                  requestConfirm({
+                    title: 'Xác nhận đổi trạng thái thành viên SEO',
+                    targetName: `${fullName || initialMember.fullName} (@${username || initialMember.username})`,
+                    tone: nextStatus === 'locked' ? 'amber' : 'teal',
+                    changes: [
+                      {
+                        label: 'Trạng thái tài khoản',
+                        from: status === 'active' ? 'Đang hoạt động' : 'Tạm khóa',
+                        to: nextStatus === 'locked' ? 'Tạm khóa' : 'Đang hoạt động',
+                      },
+                    ],
+                    description:
+                      'Hãy bấm lưu thay đổi sau khi đồng ý để đồng bộ trạng thái mới lên Cloud Firestore.',
+                    onConfirm: () => {
+                      setStatus(nextStatus);
+                    },
+                  });
+                }}
                 className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
               >
                 <option value="active">Đang hoạt động</option>

@@ -29,6 +29,7 @@ import {
   AssetItem,
   Building,
   BuildingFloorConfig,
+  BuildingShareholder,
   CloudSyncStatus,
   Expense,
   LIMITS,
@@ -39,10 +40,18 @@ import {
   RoomMember,
   RoomPaymentStatus,
   RoomWaterBillingMode,
+  SHAREHOLDER_EXPENSE_CATEGORIES,
+  ShareholderExpenseBreakdown,
+  ShareholderMonthlyReport,
+  ShareholderPayoutRecord,
+  ShareholderPayoutStatus,
   StaffAccount,
+  buildShareholderReportId,
   calculateRoomMonthlyTotal,
   calculateRoomParkingFee,
+  calculateShareholderPercentage,
   countRoomVehicles,
+  createEmptyShareholderExpenses,
   createSafeId,
   getDaysUntil,
   getDefaultPermissionsForRole,
@@ -51,6 +60,7 @@ import {
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
   isSuperAdminAccount,
+  isUserBuildingShareholder,
   normalizeAccountPermissions,
   normalizeBillingDay,
   normalizeBuildingFloors,
@@ -216,12 +226,20 @@ interface WorkspaceData {
   accounts: StaffAccount[];
   roomHistories: RoomHistoryRecord[];
   documents: ArchiveDocument[];
+  shareholderReports: ShareholderMonthlyReport[];
 }
 
 interface StoreContextValue extends WorkspaceData {
   allBuildings: Building[];
   activeAccount: StaffAccount;
   activePermissions: AccountPermissions;
+  isSuperAdmin: boolean;
+  shareholderBuildings: Building[];
+  shareholderBuildingIds: string[];
+  canAccessShareholders: boolean;
+  shareholderInvoices: RoomInvoice[];
+  shareholderRooms: Room[];
+  shareholderCloudError: string | null;
   accountResolved: boolean;
   authLoading: boolean;
   isAuthenticated: boolean;
@@ -375,6 +393,24 @@ interface StoreContextValue extends WorkspaceData {
   saveArchiveDocument: (docItem: ArchiveDocument, isNew?: boolean) => Promise<boolean>;
   saveArchiveDocumentsBatch: (docItems: ArchiveDocument[]) => Promise<boolean>;
   deleteArchiveDocument: (docId: string) => Promise<void>;
+
+  saveBuildingShareholders: (
+    buildingId: string,
+    totalCapital: number,
+    shareholders: BuildingShareholder[]
+  ) => Promise<boolean>;
+  saveShareholderMonthlyReport: (
+    buildingId: string,
+    monthKey: string,
+    expenses: ShareholderExpenseBreakdown,
+    otherExpenseNote: string
+  ) => Promise<boolean>;
+  toggleShareholderPayout: (
+    buildingId: string,
+    monthKey: string,
+    shareholderId: string,
+    nextStatus: ShareholderPayoutStatus
+  ) => Promise<boolean>;
 }
 
 export interface BatchRoomBillingUpdate {
@@ -487,6 +523,98 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
       typeof b.seoCommission === 'string'
         ? b.seoCommission
         : fallback?.seoCommission ?? '',
+    ...(() => {
+      const totalCapital = Math.max(
+        0,
+        Math.round(Number(b.totalCapital ?? fallback?.totalCapital ?? 0) || 0)
+      );
+      const rawShareholders = Array.isArray(b.shareholders)
+        ? b.shareholders
+        : Array.isArray(fallback?.shareholders)
+          ? fallback.shareholders
+          : [];
+      const seenUserIds = new Set<string>();
+      const shareholders: BuildingShareholder[] = [];
+      for (const item of rawShareholders) {
+        if (!item || typeof item !== 'object') continue;
+        const userId = String(item.userId || '').trim();
+        if (!userId || seenUserIds.has(userId)) continue;
+        seenUserIds.add(userId);
+        const contributedAmount = Math.max(0, Math.round(Number(item.contributedAmount) || 0));
+        const percentage =
+          totalCapital > 0
+            ? calculateShareholderPercentage(contributedAmount, totalCapital)
+            : Math.max(0, Math.round((Number(item.percentage) || 0) * 100) / 100);
+        shareholders.push({
+          id: String(item.id || `sh_${userId}`),
+          userId,
+          fullName: String(item.fullName || item.username || 'Cổ đông').trim(),
+          username: String(item.username || '').trim().toLowerCase(),
+          contributedAmount,
+          percentage,
+          note: typeof item.note === 'string' && item.note.trim() ? item.note.trim() : undefined,
+          addedAt:
+            typeof item.addedAt === 'string' && item.addedAt.trim()
+              ? item.addedAt.trim()
+              : new Date().toISOString(),
+        });
+      }
+      const rawUserIds = Array.isArray(b.shareholderUserIds)
+        ? b.shareholderUserIds.map((u) => String(u || '').trim()).filter(Boolean)
+        : [];
+      const shareholderUserIds = Array.from(
+        new Set([...rawUserIds, ...shareholders.map((s) => s.userId)])
+      );
+      return { totalCapital, shareholders, shareholderUserIds };
+    })(),
+  };
+}
+
+function normalizeShareholderReportRecord(
+  raw: Partial<ShareholderMonthlyReport> & { id?: string }
+): ShareholderMonthlyReport {
+  const buildingId = String(raw.buildingId || '').trim();
+  const monthKey =
+    typeof raw.monthKey === 'string' && /^\d{4}-\d{2}$/.test(raw.monthKey)
+      ? raw.monthKey
+      : new Date().toISOString().slice(0, 7);
+  const baseExpenses = createEmptyShareholderExpenses();
+  const rawExpenses = (raw.expenses || {}) as Partial<ShareholderExpenseBreakdown>;
+  for (const cat of SHAREHOLDER_EXPENSE_CATEGORIES) {
+    baseExpenses[cat.key] = Math.max(0, Math.round(Number(rawExpenses[cat.key]) || 0));
+  }
+  const payouts: Record<string, ShareholderPayoutRecord> = {};
+  if (raw.payouts && typeof raw.payouts === 'object' && !Array.isArray(raw.payouts)) {
+    for (const [key, rec] of Object.entries(raw.payouts)) {
+      if (!key || !rec || typeof rec !== 'object') continue;
+      const status: ShareholderPayoutStatus = rec.status === 'paid' ? 'paid' : 'unpaid';
+      payouts[key] = stripUndefined({
+        status,
+        paidAt: typeof rec.paidAt === 'string' && rec.paidAt.trim() ? rec.paidAt.trim() : undefined,
+        updatedBy:
+          typeof rec.updatedBy === 'string' && rec.updatedBy.trim()
+            ? rec.updatedBy.trim()
+            : undefined,
+      });
+    }
+  }
+  return {
+    id:
+      typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim()
+        : buildShareholderReportId(buildingId, monthKey),
+    ownerId: String(raw.ownerId || DEFAULT_OWNER_ID),
+    buildingId,
+    monthKey,
+    expenses: baseExpenses,
+    otherExpenseNote: typeof raw.otherExpenseNote === 'string' ? raw.otherExpenseNote : '',
+    payouts,
+    updatedAt:
+      typeof raw.updatedAt === 'string' && raw.updatedAt.trim()
+        ? raw.updatedAt.trim()
+        : new Date().toISOString(),
+    updatedBy:
+      typeof raw.updatedBy === 'string' && raw.updatedBy.trim() ? raw.updatedBy.trim() : undefined,
   };
 }
 
@@ -850,6 +978,9 @@ function loadLocalWorkspace(): WorkspaceData {
             ? parsed.roomHistories
             : sampleSeed.roomHistories,
           documents: Array.isArray(parsed.documents) ? parsed.documents : [],
+          shareholderReports: Array.isArray(parsed.shareholderReports)
+            ? parsed.shareholderReports.map((r) => normalizeShareholderReportRecord(r))
+            : [],
         };
       }
     }
@@ -861,6 +992,7 @@ function loadLocalWorkspace(): WorkspaceData {
     ...seed,
     invoices: buildInitialInvoices(seed.rooms, seed.buildings),
     documents: [],
+    shareholderReports: [],
   };
 }
 
@@ -889,6 +1021,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [pendingWrites, setPendingWrites] = useState(0);
   const [cloudStatus, setCloudStatus] = useState<CloudSyncStatus>('connecting');
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [shareholderCloudError, setShareholderCloudError] = useState<string | null>(null);
   const [isCloudEmpty, setIsCloudEmpty] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [listenerNonce, setListenerNonce] = useState(0);
@@ -1124,6 +1257,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setLoadingData(true);
     setCloudStatus('connecting');
     setCloudError(null);
+    setShareholderCloudError(null);
 
     const sampleSeed = getInitialSampleData(DEFAULT_OWNER_ID);
     const sampleBuildingsById = new Map(sampleSeed.buildings.map((b) => [b.id, b]));
@@ -1141,6 +1275,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       users: [],
       room_histories: [],
       documents: [],
+      shareholder_reports: [],
     };
 
     const allKeys: CloudColKey[] = [
@@ -1153,6 +1288,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       'users',
       'room_histories',
       'documents',
+      'shareholder_reports',
     ];
 
     const applyCloudSnapshot = () => {
@@ -1195,6 +1331,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const documents = (cloudCache.documents as unknown as ArchiveDocument[]).sort((a, b) =>
         (b.createdAt || '').localeCompare(a.createdAt || '')
       );
+      const shareholderReports = cloudCache.shareholder_reports.map((raw) =>
+        normalizeShareholderReportRecord(
+          raw as Partial<ShareholderMonthlyReport> & { id?: string }
+        )
+      );
 
       const accounts =
         cloudCache.users.length > 0
@@ -1218,6 +1359,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         accounts,
         roomHistories,
         documents,
+        shareholderReports,
       });
     };
 
@@ -1227,6 +1369,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         collection(db, colName),
         (snapshot) => {
           if (!active) return;
+          if (key === 'shareholder_reports') {
+            setShareholderCloudError(null);
+          }
           cloudCache[key] = snapshot.docs.map((d) => ({
             ...(d.data() as Record<string, unknown>),
             id: (d.data().id as string) || d.id,
@@ -1237,6 +1382,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         (error) => {
           if (!active) return;
           const msg = formatFirestoreErrorMessage(error);
+          if (key === 'shareholder_reports') {
+            setShareholderCloudError(msg);
+            loadedCols.add(key);
+            applyCloudSnapshot();
+            return;
+          }
           setLoadingData(false);
           setCloudError(msg);
           setCloudStatus('error');
@@ -1298,6 +1449,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         payload: stripUndefined({ ...d }),
       })
     );
+    snapshot.shareholderReports.forEach((rep) =>
+      ops.push({
+        col: FIRESTORE_COLLECTIONS.shareholder_reports,
+        id: rep.id,
+        payload: stripUndefined({ ...rep }),
+      })
+    );
 
     for (const op of ops) {
       if (!checkPayloadSize(op.payload)) {
@@ -1334,6 +1492,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       ...seed,
       invoices: buildInitialInvoices(seed.rooms, seed.buildings),
       documents: [],
+      shareholderReports: [],
     };
     setData(fresh);
     setActiveAccountId('acc_admin');
@@ -1399,9 +1558,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0];
   }, [matchedActiveAccount, isAuthenticated, activeAccountId, data.accounts]);
 
+  const isSuperAdmin = useMemo(() => isSuperAdminAccount(activeAccount), [activeAccount]);
+
   const activePermissions = useMemo<AccountPermissions>(
-    () => normalizeAccountPermissions(activeAccount.role, activeAccount.permissions),
-    [activeAccount]
+    () =>
+      normalizeAccountPermissions(
+        isSuperAdmin ? 'super_admin' : activeAccount.role,
+        activeAccount.permissions
+      ),
+    [isSuperAdmin, activeAccount]
   );
 
   const scopedWorkspace = useMemo(() => {
@@ -1476,6 +1641,47 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         a.seoTeamId === activeAccount.seoTeamId
     );
   }, [data.accounts, activeAccount.id, activeAccount.role, activeAccount.seoTeamId]);
+
+  const shareholderScope = useMemo(() => {
+    if (isSuperAdmin) {
+      return {
+        buildings: data.buildings,
+        buildingIds: data.buildings.map((b) => b.id),
+        reports: data.shareholderReports,
+        invoices: data.invoices,
+        rooms: data.rooms,
+      };
+    }
+    const allowedBuildings = data.buildings.filter((b) =>
+      isUserBuildingShareholder(b, activeAccount.id)
+    );
+    const allowedSet = new Set(allowedBuildings.map((b) => b.id));
+    if (allowedSet.size === 0) {
+      return {
+        buildings: [] as Building[],
+        buildingIds: [] as string[],
+        reports: [] as ShareholderMonthlyReport[],
+        invoices: [] as RoomInvoice[],
+        rooms: [] as Room[],
+      };
+    }
+    return {
+      buildings: allowedBuildings,
+      buildingIds: Array.from(allowedSet),
+      reports: data.shareholderReports.filter((r) => allowedSet.has(r.buildingId)),
+      invoices: data.invoices.filter((inv) => allowedSet.has(inv.buildingId)),
+      rooms: data.rooms.filter((r) => allowedSet.has(r.buildingId)),
+    };
+  }, [
+    isSuperAdmin,
+    data.buildings,
+    data.shareholderReports,
+    data.invoices,
+    data.rooms,
+    activeAccount.id,
+  ]);
+
+  const canAccessShareholders = isSuperAdmin || shareholderScope.buildings.length > 0;
 
   const ensureAdminAccountSeeded = useCallback(async () => {
     const defaultAdmin = getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0];
@@ -1777,6 +1983,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const role: AccountRole = mustPreserveSuperAdmin ? 'super_admin' : account.role;
       const nextIsSuperAdmin = role === 'super_admin' || isPrimaryOwnerTarget;
       const cleanPermissions = normalizeAccountPermissions(role, account.permissions);
+      if (!callerIsSuperAdmin && role !== 'super_admin') {
+        cleanPermissions.overview.viewProfitAndExpenses =
+          role === 'admin'
+            ? false
+            : Boolean(existingTarget?.permissions?.overview?.viewProfitAndExpenses);
+      }
       const cleanBuildingIds =
         !nextIsSuperAdmin && role !== 'admin' && account.buildingScope === 'specific'
           ? Array.from(new Set(account.allowedBuildingIds)).slice(0, 50)
@@ -2362,6 +2574,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         Math.max(1, Number(building.totalFloors) || 1, cleanFloors.length)
       );
 
+      const existingBuilding = !isNew
+        ? dataRef.current.buildings.find((b) => b.id === building.id)
+        : undefined;
+
       const clean: Building = stripUndefined({
         id: building.id,
         ownerId: building.ownerId || DEFAULT_OWNER_ID,
@@ -2401,6 +2617,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         pcccItems: cleanPccc,
         houseRules: clampStr((building.houseRules || '').trim(), LIMITS.HOUSE_RULES_MAX),
         seoCommission: clampStr((building.seoCommission || '').trim(), LIMITS.COMMISSION_MAX),
+        totalCapital: existingBuilding?.totalCapital ?? 0,
+        shareholders: existingBuilding?.shareholders ?? [],
+        shareholderUserIds: existingBuilding?.shareholderUserIds ?? [],
       });
 
       if (!checkPayloadSize(clean)) {
@@ -2534,6 +2753,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const docIdsToDelete = data.documents
         .filter((d) => d.buildingId === buildingId)
         .map((d) => d.id);
+      const reportIdsToDelete = data.shareholderReports
+        .filter((r) => r.buildingId === buildingId)
+        .map((r) => r.id);
 
       setData((prev) => ({
         ...prev,
@@ -2545,6 +2767,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         assets: prev.assets.filter((a) => a.buildingId !== buildingId),
         roomHistories: prev.roomHistories.filter((h) => h.buildingId !== buildingId),
         documents: prev.documents.filter((d) => d.buildingId !== buildingId),
+        shareholderReports: prev.shareholderReports.filter((r) => r.buildingId !== buildingId),
       }));
 
       beginWrite();
@@ -2558,6 +2781,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ...assetIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.assets, id)),
           ...historyIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.room_histories, id)),
           ...docIdsToDelete.map((id) => doc(db, FIRESTORE_COLLECTIONS.documents, id)),
+          ...reportIdsToDelete.map((id) =>
+            doc(db, FIRESTORE_COLLECTIONS.shareholder_reports, id)
+          ),
         ];
         const CHUNK_SIZE = 400;
         for (let i = 0; i < refs.length; i += CHUNK_SIZE) {
@@ -2579,6 +2805,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       data.assets,
       data.roomHistories,
       data.documents,
+      data.shareholderReports,
       beginWrite,
       endWrite,
       showToast,
@@ -4011,6 +4238,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const addExpense = useCallback(
     async (expense: Expense) => {
+      if (!isSuperAdmin && !activePermissions.overview.viewProfitAndExpenses) {
+        showToast('Bạn không có quyền thêm khoản chi phí.');
+        return;
+      }
       const clean: Expense = stripUndefined({
         ...expense,
         ownerId: expense.ownerId || DEFAULT_OWNER_ID,
@@ -4040,11 +4271,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [beginWrite, endWrite, showToast]
+    [isSuperAdmin, activePermissions.overview.viewProfitAndExpenses, beginWrite, endWrite, showToast]
   );
 
   const deleteExpense = useCallback(
     async (expenseId: string) => {
+      if (!isSuperAdmin && !activePermissions.overview.viewProfitAndExpenses) {
+        showToast('Bạn không có quyền xóa khoản chi phí.');
+        return;
+      }
       setData((prev) => ({
         ...prev,
         expenses: prev.expenses.filter((e) => e.id !== expenseId),
@@ -4059,7 +4294,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [beginWrite, endWrite, showToast]
+    [isSuperAdmin, activePermissions.overview.viewProfitAndExpenses, beginWrite, endWrite, showToast]
   );
 
   const saveResidence = useCallback(
@@ -4630,6 +4865,224 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [data.documents, beginWrite, endWrite, showToast]
   );
 
+  const saveBuildingShareholders = useCallback(
+    async (
+      buildingId: string,
+      totalCapital: number,
+      shareholders: BuildingShareholder[]
+    ): Promise<boolean> => {
+      if (!isSuperAdminAccount(activeAccount)) {
+        showToast('Chỉ Super Admin mới có quyền chỉnh sửa vốn góp và danh sách cổ đông.');
+        return false;
+      }
+      const target = dataRef.current.buildings.find((b) => b.id === buildingId);
+      if (!target) return false;
+
+      const cleanCapital = Math.max(0, Math.round(Number(totalCapital) || 0));
+      const seenUserIds = new Set<string>();
+      const cleanShareholders: BuildingShareholder[] = [];
+      for (const item of shareholders) {
+        const userId = clampStr(String(item.userId || '').trim(), 128);
+        if (!userId || seenUserIds.has(userId)) continue;
+        seenUserIds.add(userId);
+        const contributedAmount = Math.max(0, Math.round(Number(item.contributedAmount) || 0));
+        cleanShareholders.push(
+          stripUndefined({
+            id: clampStr(String(item.id || `sh_${userId}`).trim(), 128),
+            userId,
+            fullName: clampStr(
+              String(item.fullName || item.username || 'Cổ đông').trim(),
+              LIMITS.NAME_MAX
+            ),
+            username: clampStr(String(item.username || '').trim().toLowerCase(), 80),
+            contributedAmount,
+            percentage: calculateShareholderPercentage(contributedAmount, cleanCapital),
+            note: item.note && item.note.trim() ? clampStr(item.note.trim(), LIMITS.NOTE_MAX) : undefined,
+            addedAt:
+              item.addedAt && item.addedAt.trim()
+                ? clampStr(item.addedAt.trim(), 48)
+                : new Date().toISOString(),
+          })
+        );
+      }
+      const shareholderUserIds = Array.from(new Set(cleanShareholders.map((s) => s.userId)));
+
+      const patchPayload = stripUndefined({
+        totalCapital: cleanCapital,
+        shareholders: cleanShareholders,
+        shareholderUserIds,
+      });
+      if (!checkPayloadSize({ ...target, ...patchPayload })) {
+        return false;
+      }
+
+      setData((prev) => ({
+        ...prev,
+        buildings: prev.buildings.map((b) =>
+          b.id === buildingId ? { ...b, ...patchPayload } : b
+        ),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.buildings, buildingId),
+          {
+            ...patchPayload,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast('Đã lưu vốn đầu tư & danh sách cổ đông lên Cloud');
+        return true;
+      } catch (err) {
+        endWrite(err);
+        return false;
+      }
+    },
+    [activeAccount, beginWrite, endWrite, checkPayloadSize, showToast]
+  );
+
+  const saveShareholderMonthlyReport = useCallback(
+    async (
+      buildingId: string,
+      monthKey: string,
+      expenses: ShareholderExpenseBreakdown,
+      otherExpenseNote: string
+    ): Promise<boolean> => {
+      if (!isSuperAdminAccount(activeAccount)) {
+        showToast('Chỉ Super Admin mới có quyền cập nhật chi phí vận hành cổ đông.');
+        return false;
+      }
+      if (!buildingId || !/^\d{4}-\d{2}$/.test(monthKey)) {
+        return false;
+      }
+      const reportId = buildShareholderReportId(buildingId, monthKey);
+      const existing = dataRef.current.shareholderReports.find(
+        (r) => r.id === reportId || (r.buildingId === buildingId && r.monthKey === monthKey)
+      );
+      const cleanExpenses = createEmptyShareholderExpenses();
+      for (const cat of SHAREHOLDER_EXPENSE_CATEGORIES) {
+        cleanExpenses[cat.key] = Math.max(0, Math.round(Number(expenses[cat.key]) || 0));
+      }
+
+      const cleanReport: ShareholderMonthlyReport = stripUndefined({
+        id: existing?.id || reportId,
+        ownerId: existing?.ownerId || DEFAULT_OWNER_ID,
+        buildingId,
+        monthKey,
+        expenses: cleanExpenses,
+        otherExpenseNote: clampStr((otherExpenseNote || '').trim(), 1000),
+        payouts: existing?.payouts || {},
+        updatedAt: new Date().toISOString(),
+        updatedBy: activeAccount.fullName || activeAccount.username,
+      });
+
+      if (!checkPayloadSize(cleanReport)) return false;
+
+      setData((prev) => ({
+        ...prev,
+        shareholderReports: prev.shareholderReports.some((r) => r.id === cleanReport.id)
+          ? prev.shareholderReports.map((r) => (r.id === cleanReport.id ? cleanReport : r))
+          : [...prev.shareholderReports, cleanReport],
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.shareholder_reports, cleanReport.id),
+          {
+            ...cleanReport,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        setShareholderCloudError(null);
+        endWrite();
+        showToast(`Đã lưu chi phí vận hành tháng ${monthKey.slice(5)}/${monthKey.slice(0, 4)} lên Cloud`);
+        return true;
+      } catch (err) {
+        setShareholderCloudError(formatFirestoreErrorMessage(err));
+        endWrite(err);
+        return false;
+      }
+    },
+    [activeAccount, beginWrite, endWrite, checkPayloadSize, showToast]
+  );
+
+  const toggleShareholderPayout = useCallback(
+    async (
+      buildingId: string,
+      monthKey: string,
+      shareholderId: string,
+      nextStatus: ShareholderPayoutStatus
+    ): Promise<boolean> => {
+      if (!isSuperAdminAccount(activeAccount)) {
+        showToast('Chỉ Super Admin mới có quyền cập nhật trạng thái chi trả lợi nhuận.');
+        return false;
+      }
+      if (!buildingId || !shareholderId || !/^\d{4}-\d{2}$/.test(monthKey)) {
+        return false;
+      }
+      const reportId = buildShareholderReportId(buildingId, monthKey);
+      const existing = dataRef.current.shareholderReports.find(
+        (r) => r.id === reportId || (r.buildingId === buildingId && r.monthKey === monthKey)
+      );
+      const nowIso = new Date().toISOString();
+      const nextPayouts: Record<string, ShareholderPayoutRecord> = {
+        ...(existing?.payouts || {}),
+        [shareholderId]: stripUndefined({
+          status: nextStatus,
+          paidAt: nextStatus === 'paid' ? nowIso : undefined,
+          updatedBy: activeAccount.fullName || activeAccount.username,
+        }),
+      };
+
+      const cleanReport: ShareholderMonthlyReport = stripUndefined({
+        id: existing?.id || reportId,
+        ownerId: existing?.ownerId || DEFAULT_OWNER_ID,
+        buildingId,
+        monthKey,
+        expenses: existing?.expenses || createEmptyShareholderExpenses(),
+        otherExpenseNote: existing?.otherExpenseNote || '',
+        payouts: nextPayouts,
+        updatedAt: nowIso,
+        updatedBy: activeAccount.fullName || activeAccount.username,
+      });
+
+      if (!checkPayloadSize(cleanReport)) return false;
+
+      setData((prev) => ({
+        ...prev,
+        shareholderReports: prev.shareholderReports.some((r) => r.id === cleanReport.id)
+          ? prev.shareholderReports.map((r) => (r.id === cleanReport.id ? cleanReport : r))
+          : [...prev.shareholderReports, cleanReport],
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(doc(db, FIRESTORE_COLLECTIONS.shareholder_reports, cleanReport.id), {
+          ...cleanReport,
+          _updatedAt: serverTimestamp(),
+        });
+        setShareholderCloudError(null);
+        endWrite();
+        showToast(
+          nextStatus === 'paid'
+            ? 'Đã đánh dấu Đã chuyển khoản lợi nhuận'
+            : 'Đã chuyển trạng thái chi trả về Chưa chi'
+        );
+        return true;
+      } catch (err) {
+        setShareholderCloudError(formatFirestoreErrorMessage(err));
+        endWrite(err);
+        return false;
+      }
+    },
+    [activeAccount, beginWrite, endWrite, checkPayloadSize, showToast]
+  );
+
   return (
     <StoreContext.Provider
       value={{
@@ -4641,10 +5094,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         assets: scopedWorkspace.assets,
         roomHistories: scopedWorkspace.roomHistories,
         documents: scopedWorkspace.documents,
+        shareholderReports: shareholderScope.reports,
         accounts: data.accounts,
         allBuildings: data.buildings,
         activeAccount,
         activePermissions,
+        isSuperAdmin,
+        shareholderBuildings: shareholderScope.buildings,
+        shareholderBuildingIds: shareholderScope.buildingIds,
+        canAccessShareholders,
+        shareholderInvoices: shareholderScope.invoices,
+        shareholderRooms: shareholderScope.rooms,
+        shareholderCloudError,
         accountResolved,
         authLoading,
         isAuthenticated,
@@ -4700,6 +5161,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         saveArchiveDocument,
         saveArchiveDocumentsBatch,
         deleteArchiveDocument,
+        saveBuildingShareholders,
+        saveShareholderMonthlyReport,
+        toggleShareholderPayout,
       }}
     >
       {children}

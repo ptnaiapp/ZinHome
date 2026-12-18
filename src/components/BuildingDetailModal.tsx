@@ -172,7 +172,7 @@ export function BuildingDetailModal({
     file: BuildingLeaseFile;
     dataUrl: string;
   } | null>(null);
-  const { requestDelete } = useConfirmDelete();
+  const { requestDelete, requestConfirm } = useConfirmDelete();
   const [copiedPhone, setCopiedPhone] = useState(false);
   const [copiedRules, setCopiedRules] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
@@ -1480,7 +1480,28 @@ export function BuildingDetailModal({
                                 role="switch"
                                 aria-checked={enabled}
                                 disabled={!canEdit}
-                                onClick={() => void quickToggleRoomSeo(rm.id, !enabled)}
+                                onClick={() => {
+                                  const nextEnabled = !enabled;
+                                  requestConfirm({
+                                    title: 'Xác nhận đổi trạng thái Mở cho SEO',
+                                    subtitle: draft.name.replace('Zin Home — ', ''),
+                                    targetName: `Phòng ${rm.code}`,
+                                    tone: nextEnabled ? 'teal' : 'amber',
+                                    changes: [
+                                      {
+                                        label: 'Hiển thị trên Trang thông tin SEO',
+                                        from: enabled ? 'Đang mở cho SEO' : 'Đang tắt SEO',
+                                        to: nextEnabled ? 'Đang mở cho SEO' : 'Đang tắt SEO',
+                                      },
+                                    ],
+                                    description: nextEnabled
+                                      ? 'Phòng sẽ hiển thị ngay trên Trang thông tin SEO cho đội ngũ kinh doanh.'
+                                      : 'Phòng sẽ tạm ẩn khỏi Trang thông tin SEO cho đến khi được mở lại.',
+                                    onConfirm: async () => {
+                                      await quickToggleRoomSeo(rm.id, nextEnabled);
+                                    },
+                                  });
+                                }}
                                 className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
                                   enabled ? 'bg-[#0FA9B3]' : 'bg-slate-300'
                                 }`}

@@ -55,6 +55,9 @@ export interface PersistedNavState {
   seoDistrict: string;
   seoBuilding: string;
   seoPrice: string;
+  // Shareholders
+  shBuilding: string;
+  shMonth: string;
   // Accounts
   accRole: string;
   accStatus: string;
@@ -71,6 +74,7 @@ const VALID_TABS: readonly NavTab[] = [
   'assets',
   'documents',
   'seo_portal',
+  'shareholders',
   'accounts',
 ];
 
@@ -134,6 +138,8 @@ export function getDefaultPersistedNavState(): PersistedNavState {
     seoDistrict: 'all',
     seoBuilding: 'all',
     seoPrice: 'all',
+    shBuilding: '',
+    shMonth: getCurrentMonthIso(),
     accRole: 'all',
     accStatus: 'all',
   };
@@ -268,6 +274,12 @@ function readStateFromUrl(): Partial<PersistedNavState> {
     const sp = params.get('sp');
     if (sp !== null) patch.seoPrice = sp || 'all';
 
+    // Shareholders
+    const shb = params.get('shb');
+    if (shb !== null) patch.shBuilding = shb;
+    const shm = params.get('shm');
+    if (shm && /^\d{4}-\d{2}$/.test(shm)) patch.shMonth = shm;
+
     // Accounts
     const ar = params.get('ar');
     if (ar !== null) patch.accRole = ar || 'all';
@@ -357,6 +369,9 @@ export function loadPersistedNavState(): PersistedNavState {
     seoBuilding: fromUrl.seoBuilding ?? stored.seoBuilding ?? defaults.seoBuilding,
     seoPrice: fromUrl.seoPrice ?? stored.seoPrice ?? defaults.seoPrice,
 
+    shBuilding: fromUrl.shBuilding ?? stored.shBuilding ?? defaults.shBuilding,
+    shMonth: sanitizeMonth(fromUrl.shMonth ?? stored.shMonth, defaults.shMonth),
+
     accRole: fromUrl.accRole ?? stored.accRole ?? defaults.accRole,
     accStatus: fromUrl.accStatus ?? stored.accStatus ?? defaults.accStatus,
   };
@@ -426,6 +441,10 @@ function buildUrlSearchForState(state: PersistedNavState): string {
       if (state.seoDistrict && state.seoDistrict !== 'all') params.set('sd', state.seoDistrict);
       if (state.seoBuilding && state.seoBuilding !== 'all') params.set('sb', state.seoBuilding);
       if (state.seoPrice && state.seoPrice !== 'all') params.set('sp', state.seoPrice);
+      break;
+    case 'shareholders':
+      if (state.shBuilding) params.set('shb', state.shBuilding);
+      if (state.shMonth && state.shMonth !== defaultMonth) params.set('shm', state.shMonth);
       break;
     case 'accounts':
       if (state.accRole && state.accRole !== 'all') params.set('ar', state.accRole);

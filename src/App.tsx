@@ -15,6 +15,7 @@ import { ResidencePage } from './pages/ResidencePage';
 import { AssetsPage } from './pages/AssetsPage';
 import { DocumentArchivePage } from './pages/DocumentArchivePage';
 import { SeoPortalPage } from './pages/SeoPortalPage';
+import { ShareholdersPage } from './pages/ShareholdersPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { RoomModalTab } from './components/RoomActionModal';
 import { ACCOUNT_ROLE_META, NavTab, isAdminOrSuperAdmin, isSeoRestrictedAccount } from './types';
@@ -42,6 +43,7 @@ function MainAppContent() {
     loadingData,
     activeAccount,
     activePermissions,
+    canAccessShareholders,
     logout,
   } = useStore();
 
@@ -81,11 +83,14 @@ function MainAppContent() {
     ) {
       tabs.push('seo_portal');
     }
+    if (canAccessShareholders) {
+      tabs.push('shareholders');
+    }
     if (isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage) {
       tabs.push('accounts');
     }
     return tabs;
-  }, [isSeoLocked, activePermissions, activeAccount]);
+  }, [isSeoLocked, activePermissions, activeAccount, canAccessShareholders]);
 
   // Reset active tab cleanly when user logs out (or session ends)
   useEffect(() => {
@@ -119,6 +124,11 @@ function MainAppContent() {
       return;
     }
 
+    if (activeTab === 'shareholders' && !canAccessShareholders) {
+      updatePersistedNavState({ tab: 'shareholders' });
+      return;
+    }
+
     if (!permittedTabs.includes(activeTab)) {
       const fallback = permittedTabs[0];
       setActiveTab(fallback);
@@ -127,7 +137,16 @@ function MainAppContent() {
     }
 
     updatePersistedNavState({ tab: activeTab });
-  }, [authLoading, isAuthenticated, accountResolved, loadingData, isSeoLocked, permittedTabs, activeTab]);
+  }, [
+    authLoading,
+    isAuthenticated,
+    accountResolved,
+    loadingData,
+    isSeoLocked,
+    permittedTabs,
+    activeTab,
+    canAccessShareholders,
+  ]);
 
   const handleSelectTab = useCallback(
     (nextTab: NavTab) => {
@@ -223,9 +242,11 @@ function MainAppContent() {
 
   const effectiveTab: NavTab = isSeoLocked
     ? 'seo_portal'
-    : permittedTabs.includes(activeTab)
-      ? activeTab
-      : permittedTabs[0] || 'overview';
+    : activeTab === 'shareholders'
+      ? 'shareholders'
+      : permittedTabs.includes(activeTab)
+        ? activeTab
+        : permittedTabs[0] || 'overview';
 
   return (
     <Layout
@@ -242,7 +263,7 @@ function MainAppContent() {
             ))}
           </div>
         </div>
-      ) : permittedTabs.length === 0 ? (
+      ) : permittedTabs.length === 0 && effectiveTab !== 'shareholders' ? (
         <div className="zin-card max-w-lg mx-auto m-4 md:my-8 p-8 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-amber-50 text-[#F59E0B] flex items-center justify-center mx-auto">
             <ShieldAlert className="w-6 h-6" />
@@ -329,6 +350,13 @@ function MainAppContent() {
             )}
           {effectiveTab === 'seo_portal' && permittedTabs.includes('seo_portal') && (
             <SeoPortalPage />
+          )}
+          {!isSeoLocked && effectiveTab === 'shareholders' && (
+            <ShareholdersPage
+              onBackOverview={
+                permittedTabs.includes('overview') ? () => handleSelectTab('overview') : undefined
+              }
+            />
           )}
           {!isSeoLocked &&
             effectiveTab === 'accounts' &&

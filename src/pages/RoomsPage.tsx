@@ -219,7 +219,7 @@ export function RoomsPage({
     reorderRoomsLayout,
     showToast,
   } = useStore();
-  const { requestDelete } = useConfirmDelete();
+  const { requestDelete, requestConfirm } = useConfirmDelete();
 
   const canViewBuildings = activePermissions.buildings.view;
   const canEditBuilding = activePermissions.buildings.edit;
@@ -1587,7 +1587,32 @@ export function RoomsPage({
                   onClick={(e) => {
                     e.stopPropagation();
                     if (!canEditRoom) return;
-                    void quickToggleRoomSeo(room.id, !(room.seoEnabled !== false));
+                    const currentlyEnabled = room.seoEnabled !== false;
+                    const nextEnabled = !currentlyEnabled;
+                    const bldName = (
+                      buildings.find((b) => b.id === room.buildingId)?.name ||
+                      activeBuilding?.name ||
+                      ''
+                    ).replace('Zin Home — ', '');
+                    requestConfirm({
+                      title: 'Xác nhận đổi trạng thái Mở cho SEO',
+                      subtitle: bldName || undefined,
+                      targetName: `Phòng ${room.code}`,
+                      tone: nextEnabled ? 'teal' : 'amber',
+                      changes: [
+                        {
+                          label: 'Hiển thị trên Trang thông tin SEO',
+                          from: currentlyEnabled ? 'Đang mở cho SEO' : 'Đang tắt SEO',
+                          to: nextEnabled ? 'Đang mở cho SEO' : 'Đang tắt SEO',
+                        },
+                      ],
+                      description: nextEnabled
+                        ? 'Phòng sẽ hiển thị công khai cho đội SEO xem, tải ảnh và chia sẻ.'
+                        : 'Phòng sẽ tạm ẩn khỏi Trang thông tin SEO cho đến khi được mở lại.',
+                      onConfirm: async () => {
+                        await quickToggleRoomSeo(room.id, nextEnabled);
+                      },
+                    });
                   }}
                   title={
                     seoAvail.available && seoAvail.kind === 'expiring_soon'
@@ -2591,11 +2616,12 @@ export function RoomsPage({
               </button>
             </div>
 
-            <form onSubmit={handleCreateRoom} className="p-5 overflow-y-auto space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Mã phòng *
+            <form onSubmit={handleCreateRoom} className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden space-y-4">
+              <div className="grid grid-cols-2 gap-x-2.5 gap-y-3 sm:gap-3 items-start min-w-0">
+                {/* 1. Số phòng * — Trạng thái phòng */}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Số phòng *
                   </label>
                   <input
                     type="text"
@@ -2603,17 +2629,17 @@ export function RoomsPage({
                     value={rCode}
                     onChange={(e) => setRCode(e.target.value)}
                     placeholder="Ví dụ: P.402"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Trạng thái ban đầu
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Trạng thái phòng
                   </label>
                   <select
                     value={rStatus}
                     onChange={(e) => setRStatus(e.target.value as RoomStatus)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm truncate focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {(Object.keys(ROOM_STATUS_META) as RoomStatus[]).map((st) => (
                       <option key={st} value={st}>
@@ -2622,14 +2648,16 @@ export function RoomsPage({
                     ))}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+
+                {/* 2. Tầng — Tiền cọc hiện tại (VNĐ) */}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
                     Tầng
                   </label>
                   <select
                     value={rFloor}
                     onChange={(e) => setRFloor(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm truncate focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {(() => {
                       const floorMap = new Map(
@@ -2655,48 +2683,9 @@ export function RoomsPage({
                     })()}
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Diện tích (m²)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={rArea}
-                    onChange={(e) => setRArea(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Giá thuê (VNĐ/tháng)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={50000}
-                    value={rPrice}
-                    onChange={(e) => setRPrice(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Ngày thu tiền định kỳ hàng tháng (1–31)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={31}
-                    value={rBillingDay}
-                    onChange={(e) => setRBillingDay(e.target.value)}
-                    placeholder="VD: 5, 10, 15"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Tiền cọc (VNĐ, nếu có)
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Tiền cọc hiện tại (VNĐ)
                   </label>
                   <input
                     type="number"
@@ -2705,27 +2694,178 @@ export function RoomsPage({
                     value={rDepositAmount}
                     onChange={(e) => setRDepositAmount(e.target.value)}
                     placeholder="VD: 4500000"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Trạng thái thu tiền
+
+                {/* 3. Diện tích (m²) — Giá thuê (VNĐ/tháng) */}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Diện tích (m²)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={rArea}
+                    onChange={(e) => setRArea(e.target.value)}
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Giá thuê (VNĐ/tháng)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={50000}
+                    value={rPrice}
+                    onChange={(e) => setRPrice(e.target.value)}
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+
+                {/* 4. Ngày thu tiền (1–31) — Cách tính nước */}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Ngày thu tiền (1–31)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={rBillingDay}
+                    onChange={(e) => setRBillingDay(e.target.value)}
+                    placeholder="VD: 5, 10, 15"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Cách tính nước
                   </label>
                   <select
-                    value={rPaymentStatus}
-                    onChange={(e) => setRPaymentStatus(e.target.value as RoomPaymentStatus)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
+                    value={rWaterMode}
+                    onChange={(e) => setRWaterMode(e.target.value as RoomWaterBillingMode)}
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm truncate focus:outline-none focus:border-[#0FA9B3]"
                   >
-                    {(Object.keys(ROOM_PAYMENT_META) as RoomPaymentStatus[]).map((ps) => (
-                      <option key={ps} value={ps}>
-                        {ROOM_PAYMENT_META[ps].label}
-                      </option>
-                    ))}
+                    <option value="meter">Theo khối (m³)</option>
+                    <option value="per_person">Khoán theo người</option>
+                    <option value="fixed_monthly">Khoán cố định / tháng</option>
+                    <option value="building_default">
+                      Theo mặc định tòa nhà ({formatBuildingWaterDefaultLabel(activeBuilding)})
+                    </option>
                   </select>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+
+                {rWaterMode !== 'building_default' && (
+                  <div className="col-span-2 min-w-0 max-w-full p-3 rounded-xl bg-[#F4FAFB] border border-[#B2E5E8]">
+                    <label className="block text-xs font-semibold text-[#0B8A93] mb-1">
+                      {rWaterMode === 'fixed_monthly'
+                        ? 'Mức nước khoán (VNĐ/tháng)'
+                        : rWaterMode === 'meter'
+                          ? 'Đơn giá nước riêng (đ/m³)'
+                          : 'Đơn giá khoán riêng (đ/người/tháng)'}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={rWaterMode === 'meter' ? 1000 : 10000}
+                      value={rCustomWaterPrice}
+                      onChange={(e) => setRCustomWaterPrice(e.target.value)}
+                      placeholder={`Trống = dùng giá tòa nhà (${formatVND(
+                        rWaterMode === 'meter'
+                          ? activeBuilding?.defaultWaterPrice ?? 22000
+                          : rWaterMode === 'per_person'
+                            ? activeBuilding?.waterPerPersonPrice ?? 100000
+                            : activeBuilding?.waterPerRoomPrice ?? 150000
+                      )})`}
+                      className="w-full min-w-0 max-w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#B2E5E8] bg-white text-xs sm:text-sm font-semibold tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    />
+                  </div>
+                )}
+
+                {/* 5. Người thuê đại diện — SĐT người đại diện */}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Người thuê đại diện
+                  </label>
+                  <input
+                    type="text"
+                    value={rTenantName}
+                    onChange={(e) => setRTenantName(e.target.value)}
+                    placeholder="Nguyễn Văn A"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    SĐT người đại diện
+                  </label>
+                  <input
+                    type="tel"
+                    value={rTenantPhone}
+                    onChange={(e) => setRTenantPhone(e.target.value)}
+                    placeholder="09xx xxx xxx"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+
+                {/* 6. Ngày bắt đầu hợp đồng — Ngày kết thúc hợp đồng */}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Ngày bắt đầu hợp đồng
+                  </label>
+                  <input
+                    type="date"
+                    lang="vi"
+                    value={rContractStart}
+                    onChange={(e) => setRContractStart(e.target.value)}
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Ngày kết thúc hợp đồng
+                  </label>
+                  <input
+                    type="date"
+                    lang="vi"
+                    value={rContractEnd}
+                    onChange={(e) => setRContractEnd(e.target.value)}
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+
+                {/* 7. Hết hạn tạm trú — Biển số xe đại diện */}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Hết hạn tạm trú
+                  </label>
+                  <input
+                    type="date"
+                    lang="vi"
+                    value={rResidenceExpiry}
+                    onChange={(e) => setRResidenceExpiry(e.target.value)}
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Biển số xe đại diện
+                  </label>
+                  <input
+                    type="text"
+                    value={rLicensePlate}
+                    onChange={(e) => setRLicensePlate(e.target.value)}
+                    placeholder="59B1-123.45"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm uppercase focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+
+                {/* 8. Số người ở — Số lượng xe */}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
                     Số người ở
                   </label>
                   <input
@@ -2734,11 +2874,11 @@ export function RoomsPage({
                     max={20}
                     value={rOccupants}
                     onChange={(e) => setROccupants(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
                     Số lượng xe
                   </label>
                   <input
@@ -2747,131 +2887,35 @@ export function RoomsPage({
                     max={20}
                     value={rVehicleCount}
                     onChange={(e) => setRVehicleCount(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Khách đại diện (nếu có)
+
+                {/* 9. Trạng thái thu tiền — Ảnh đại diện phòng */}
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                    Trạng thái thu tiền
                   </label>
-                  <input
-                    type="text"
-                    value={rTenantName}
-                    onChange={(e) => setRTenantName(e.target.value)}
-                    placeholder="Nguyễn Văn A"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    SĐT khách
-                  </label>
-                  <input
-                    type="tel"
-                    value={rTenantPhone}
-                    onChange={(e) => setRTenantPhone(e.target.value)}
-                    placeholder="09xx xxx xxx"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Ngày bắt đầu HĐ
-                  </label>
-                  <input
-                    type="date"
-                    value={rContractStart}
-                    onChange={(e) => setRContractStart(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Ngày kết thúc HĐ
-                  </label>
-                  <input
-                    type="date"
-                    value={rContractEnd}
-                    onChange={(e) => setRContractEnd(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Biển số xe đại diện
-                  </label>
-                  <input
-                    type="text"
-                    value={rLicensePlate}
-                    onChange={(e) => setRLicensePlate(e.target.value)}
-                    placeholder="59B1-123.45"
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm uppercase focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Hạn tạm trú (nếu có)
-                  </label>
-                  <input
-                    type="date"
-                    value={rResidenceExpiry}
-                    onChange={(e) => setRResidenceExpiry(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div className="col-span-2 p-3 rounded-xl bg-slate-50 border border-[#D9EFF1] space-y-2.5">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Cách tính nước
-                    </label>
-                    <select
-                      value={rWaterMode}
-                      onChange={(e) => setRWaterMode(e.target.value as RoomWaterBillingMode)}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
-                    >
-                      <option value="meter">Theo khối (m³)</option>
-                      <option value="per_person">Khoán theo người</option>
-                      <option value="fixed_monthly">Khoán cố định / tháng</option>
-                      <option value="building_default">
-                        Theo mặc định tòa nhà ({formatBuildingWaterDefaultLabel(activeBuilding)})
+                  <select
+                    value={rPaymentStatus}
+                    onChange={(e) => setRPaymentStatus(e.target.value as RoomPaymentStatus)}
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm truncate focus:outline-none focus:border-[#0FA9B3]"
+                  >
+                    {(Object.keys(ROOM_PAYMENT_META) as RoomPaymentStatus[]).map((ps) => (
+                      <option key={ps} value={ps}>
+                        {ROOM_PAYMENT_META[ps].label}
                       </option>
-                    </select>
-                  </div>
-                  {rWaterMode !== 'building_default' && (
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        {rWaterMode === 'fixed_monthly'
-                          ? 'Mức nước khoán (VNĐ/tháng)'
-                          : rWaterMode === 'meter'
-                            ? 'Đơn giá nước riêng (đ/m³)'
-                            : 'Đơn giá khoán riêng (đ/người/tháng)'}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        step={rWaterMode === 'meter' ? 1000 : 10000}
-                        value={rCustomWaterPrice}
-                        onChange={(e) => setRCustomWaterPrice(e.target.value)}
-                        placeholder={`Trống = dùng giá tòa nhà (${formatVND(
-                          rWaterMode === 'meter'
-                            ? activeBuilding?.defaultWaterPrice ?? 22000
-                            : rWaterMode === 'per_person'
-                              ? activeBuilding?.waterPerPersonPrice ?? 100000
-                              : activeBuilding?.waterPerRoomPrice ?? 150000
-                        )})`}
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                      />
-                    </div>
-                  )}
+                    ))}
+                  </select>
                 </div>
-                <div className="col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <div className="min-w-0">
+                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
                     Ảnh đại diện phòng
                   </label>
                   <select
                     value={rImageUrl}
                     onChange={(e) => setRImageUrl(e.target.value)}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm truncate focus:outline-none focus:border-[#0FA9B3]"
                   >
                     {ROOM_PRESET_IMAGES.map((img) => (
                       <option key={img.url} value={img.url}>
@@ -2880,7 +2924,9 @@ export function RoomsPage({
                     ))}
                   </select>
                 </div>
-                <div className="col-span-2">
+
+                {/* 10. Mô tả phòng */}
+                <div className="col-span-2 min-w-0 max-w-full">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Mô tả phòng
                   </label>
@@ -2889,7 +2935,7 @@ export function RoomsPage({
                     value={rDescription}
                     onChange={(e) => setRDescription(e.target.value)}
                     placeholder="Ban công thoáng, đầy đủ nội thất..."
-                    className="w-full px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
               </div>
@@ -3098,9 +3144,6 @@ export function RoomsPage({
           .sort((a, b) => b.floor - a.floor);
         const hasRoomsOnFloor = floorPendingDelete.rooms.length > 0;
         const canMoveAndDelete = remainingFloors.length > 0;
-        const confirmLabelText = hasRoomsOnFloor
-          ? `Chuyển ${floorPendingDelete.rooms.length} phòng & Đồng ý xóa`
-          : 'Đồng ý xóa';
 
         return (
           <ConfirmDeleteModal
@@ -3108,7 +3151,6 @@ export function RoomsPage({
             title={`Xóa ${floorPendingDelete.label}`}
             subtitle={activeBuilding.name}
             confirmText={floorPendingDelete.label.trim() || `Tầng ${floorPendingDelete.floor}`}
-            confirmLabel={confirmLabelText}
             confirmDisabled={isDeletingFloor}
             hideConfirmInput={!canMoveAndDelete}
             description={

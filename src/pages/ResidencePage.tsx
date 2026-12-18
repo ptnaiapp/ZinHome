@@ -63,7 +63,7 @@ export function ResidencePage({
     deleteResidence,
     showToast,
   } = useStore();
-  const { requestDelete } = useConfirmDelete();
+  const { requestDelete, requestConfirm } = useConfirmDelete();
 
   const canCreate = activePermissions.residence.create;
   const canEdit = activePermissions.residence.edit;
@@ -609,7 +609,37 @@ export function ResidencePage({
                   <select
                     disabled={!canSubmitModal}
                     value={formStatus}
-                    onChange={(e) => setFormStatus(e.target.value as ResidenceStatus)}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value as ResidenceStatus;
+                      if (nextStatus === formStatus) return;
+                      if (!editingRecord) {
+                        setFormStatus(nextStatus);
+                        return;
+                      }
+                      requestConfirm({
+                        title: 'Xác nhận đổi trạng thái tạm trú',
+                        subtitle: editingRecord.roomCode ? `Phòng ${editingRecord.roomCode}` : undefined,
+                        targetName: formTenantName.trim() || editingRecord.tenantName,
+                        tone:
+                          nextStatus === 'registered'
+                            ? 'teal'
+                            : nextStatus === 'expiring'
+                              ? 'amber'
+                              : 'danger',
+                        changes: [
+                          {
+                            label: 'Trạng thái tạm trú',
+                            from: RESIDENCE_STATUS_LABELS[formStatus],
+                            to: RESIDENCE_STATUS_LABELS[nextStatus],
+                          },
+                        ],
+                        description:
+                          'Hãy bấm lưu hồ sơ sau khi đồng ý để đồng bộ lên Cloud Firestore.',
+                        onConfirm: () => {
+                          setFormStatus(nextStatus);
+                        },
+                      });
+                    }}
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     <option value="unregistered">Chưa đăng ký</option>

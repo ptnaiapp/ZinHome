@@ -17,15 +17,14 @@ import {
   CloudUpload,
   Copy,
   FileCheck2,
-  FolderArchive,
   Home,
   LayoutGrid,
   MapPin,
   Megaphone,
   MessageSquareText,
+  PieChart,
   Plus,
   Receipt,
-  ShieldCheck,
   Trash2,
   TrendingUp,
   Trophy,
@@ -131,14 +130,19 @@ export function OverviewPage({
     showToast,
     activePermissions,
     activeAccount,
+    isSuperAdmin,
+    canAccessShareholders,
     cloudStatus,
     isCloudEmpty,
     syncing,
     retryCloudConnection,
   } = useStore();
-  const { requestDelete } = useConfirmDelete();
+  const { requestDelete, requestConfirm } = useConfirmDelete();
 
-  const canViewFinance = activePermissions.overview.viewProfitAndExpenses;
+  const isRegularAdmin = activeAccount.role === 'admin' && !isSuperAdmin;
+  const canViewFinance =
+    isSuperAdmin || (!isRegularAdmin && activePermissions.overview.viewProfitAndExpenses);
+  const canViewRevenueCard = canViewFinance;
   const canCalcBilling = activePermissions.rooms.calculateBilling;
   const canUpdatePayment = activePermissions.rooms.updatePayment;
   const canManageContracts = activePermissions.rooms.create || activePermissions.rooms.edit;
@@ -151,16 +155,12 @@ export function OverviewPage({
   const canViewResidence = activePermissions.residence.view;
   const canViewBuildings = activePermissions.buildings.view;
   const canCreateBuilding = activePermissions.buildings.create;
-  const canViewDocuments =
-    isAdminOrSuperAdmin(activeAccount) || (activePermissions.documents?.view ?? true);
   const canViewSeoPortal =
     isAdminOrSuperAdmin(activeAccount) ||
     activeAccount.role === 'seo_leader' ||
     activeAccount.role === 'seo' ||
     activeAccount.role === 'viewer' ||
     (activePermissions.seo?.view ?? activeAccount.role !== 'accountant');
-  const canManageAccounts =
-    isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage;
 
   const [scopePickerOpen, setScopePickerOpen] = useState(false);
   const [top5Criterion, setTop5Criterion] = useState<Top5Criterion>(
@@ -216,7 +216,6 @@ export function OverviewPage({
   const [renewDate, setRenewDate] = useState('');
   const [renewSubmitting, setRenewSubmitting] = useState(false);
   const [completingKey, setCompletingKey] = useState<string | null>(null);
-  const [confirmVacantRoom, setConfirmVacantRoom] = useState<Room | null>(null);
 
   const buildingMap = useMemo(() => {
     const map = new Map<string, (typeof buildings)[number]>();
@@ -780,24 +779,48 @@ export function OverviewPage({
     }
   };
 
-  const handleQuickMarkPaid = async (room: Room) => {
+  const handleQuickMarkPaid = (room: Room) => {
     const bld = buildingMap.get(room.buildingId);
     const calc = calculateRoomMonthlyTotal(room, bld);
-    await updateRoomBilling(room.id, {
-      elecOld: room.elecOld,
-      elecNew: room.elecNew,
-      waterOld: room.waterOld,
-      waterNew: room.waterNew,
-      serviceFee: room.serviceFee,
-      parkingFee: room.parkingFee,
-      isPaidThisMonth: true,
-      paidAmount: calc.total,
+    const shortBld = (bld?.name || '').replace('Zin Home — ', '');
+    const currentLabel =
+      room.paymentStatus === 'debt' ? 'Nợ / Chưa thu' : 'Chưa thu / Sắp tới kỳ';
+    requestConfirm({
+      title: 'Xác nhận đã thu tiền phòng',
+      subtitle: shortBld || undefined,
+      targetName: `Phòng ${room.code}${room.tenantName ? ` · ${room.tenantName}` : ''}`,
+      tone: 'teal',
+      changes: [
+        {
+          label: 'Trạng thái thu tiền tháng này',
+          from: currentLabel,
+          to: 'Đã thu',
+        },
+      ],
+      description: (
+        <span>
+          Tổng số tiền ghi nhận đã thu:{' '}
+          <strong className="text-[#0F292E] tabular-nums">{formatVND(calc.total)}</strong>. Cập nhật
+          ngay lên Cloud Firestore?
+        </span>
+      ),
+      onConfirm: async () => {
+        await updateRoomBilling(room.id, {
+          elecOld: room.elecOld,
+          elecNew: room.elecNew,
+          waterOld: room.waterOld,
+          waterNew: room.waterNew,
+          serviceFee: room.serviceFee,
+          parkingFee: room.parkingFee,
+          isPaidThisMonth: true,
+          paidAmount: calc.total,
+        });
+      },
     });
   };
 
-  const handleSaveQuickBilling = async (markPaid: boolean) => {
-    if (!selectedBillingRoom) return;
-    await updateRoomBilling(selectedBillingRoom.id, {
+  const executeSaveQuickBilling = async (room: Room, markPaid: boolean) => {
+    await updateRoomBilling(room.id, {
       occupants: resolvedModalOccupants,
       elecOld: Math.max(0, Number(bElecOld) || 0),
       elecNew: Math.max(0, Number(bElecNew) || 0),
@@ -811,6 +834,42 @@ export function OverviewPage({
     if (markPaid) {
       setBillingModalOpen(false);
     }
+  };
+
+  const handleSaveQuickBilling = async (markPaid: boolean) => {
+    if (!selectedBillingRoom) return;
+    if (markPaid && !selectedBillingRoom.isPaidThisMonth) {
+      const target = selectedBillingRoom;
+      const bld = buildingMap.get(target.buildingId);
+      const shortBld = (bld?.name || '').replace('Zin Home — ', '');
+      requestConfirm({
+        title: 'Xác nhận đã thu tiền phòng',
+        subtitle: shortBld || undefined,
+        targetName: `Phòng ${target.code}${target.tenantName ? ` · ${target.tenantName}` : ''}`,
+        tone: 'teal',
+        changes: [
+          {
+            label: 'Trạng thái thu tiền tháng này',
+            from: target.paymentStatus === 'debt' ? 'Nợ / Chưa thu' : 'Chưa thu',
+            to: 'Đã thu',
+          },
+        ],
+        description: (
+          <span>
+            Lưu chỉ số mới và ghi nhận đã thu{' '}
+            <strong className="text-[#0F292E] tabular-nums">
+              {formatVND(modalBillingCalc.total)}
+            </strong>{' '}
+            lên Cloud Firestore.
+          </span>
+        ),
+        onConfirm: async () => {
+          await executeSaveQuickBilling(target, true);
+        },
+      });
+      return;
+    }
+    await executeSaveQuickBilling(selectedBillingRoom, markPaid);
   };
 
   const handleCopyModalInvoice = async () => {
@@ -943,17 +1002,34 @@ export function OverviewPage({
     setExpAmount('');
   };
 
-  const handleCompleteResidenceItem = async (item: ResidenceAlertItem) => {
+  const handleCompleteResidenceItem = (item: ResidenceAlertItem) => {
     if (completingKey) return;
-    setCompletingKey(item.key);
-    try {
-      await completeResidenceAlert({
-        roomId: item.roomId,
-        residenceId: item.residence?.id,
-      });
-    } finally {
-      setCompletingKey((prev) => (prev === item.key ? null : prev));
-    }
+    requestConfirm({
+      title: 'Xác nhận hoàn thành tạm trú',
+      subtitle: item.buildingName,
+      targetName: `Phòng ${item.roomCode} · ${item.tenantDisplay}`,
+      tone: 'teal',
+      changes: [
+        {
+          label: 'Trạng thái hồ sơ tạm trú',
+          from: item.missingItems.join(' · ') || 'Chưa hoàn tất',
+          to: 'Đã đăng ký / Hoàn thành',
+        },
+      ],
+      description:
+        'Hồ sơ tạm trú của phòng sẽ được đánh dấu hoàn thành và ẩn khỏi danh sách cảnh báo thiếu giấy tờ.',
+      onConfirm: async () => {
+        setCompletingKey(item.key);
+        try {
+          await completeResidenceAlert({
+            roomId: item.roomId,
+            residenceId: item.residence?.id,
+          });
+        } finally {
+          setCompletingKey((prev) => (prev === item.key ? null : prev));
+        }
+      },
+    });
   };
 
   const handleOpenRenewContract = (room: Room) => {
@@ -983,26 +1059,63 @@ export function OverviewPage({
     }
   };
 
-  const handleMarkRoomVacant = async () => {
-    if (!confirmVacantRoom) return;
-    await saveRoom(
-      {
-        ...confirmVacantRoom,
-        status: 'vacant',
-        tenantName: '',
-        tenantPhone: '',
-        contractEnd: '',
-        residenceExpiry: '',
-        renewalConfirmed: false,
-        newTenantDeposited: false,
+  const handleRequestMarkRoomVacant = (room: Room) => {
+    const bld = buildingMap.get(room.buildingId);
+    const shortBld = (bld?.name || '').replace('Zin Home — ', '');
+    requestConfirm({
+      title: `Xác nhận báo trống phòng ${room.code}`,
+      subtitle: shortBld || undefined,
+      targetName: `Phòng ${room.code}${room.tenantName ? ` · Khách ${room.tenantName}` : ''}`,
+      tone: 'amber',
+      changes: [
+        {
+          label: 'Trạng thái phòng',
+          from: ROOM_STATUS_META[room.status].label,
+          to: ROOM_STATUS_META.vacant.label,
+        },
+      ],
+      description: (
+        <>
+          Phòng <strong>{room.code}</strong> (khách{' '}
+          <strong className="text-[#0F292E]">{room.tenantName || 'hiện tại'}</strong>) sẽ chuyển
+          sang trạng thái <strong>Phòng trống</strong>, xóa thông tin khách thuê hiện tại khỏi thẻ
+          phòng và hiển thị ở danh sách sẵn sàng cho thuê.
+        </>
+      ),
+      onConfirm: async () => {
+        await saveRoom(
+          {
+            ...room,
+            status: 'vacant',
+            tenantName: '',
+            tenantPhone: '',
+            contractEnd: '',
+            residenceExpiry: '',
+            renewalConfirmed: false,
+            newTenantDeposited: false,
+          },
+          false
+        );
+        showToast(`Đã chuyển phòng ${room.code} sang trạng thái Trống`);
       },
-      false
-    );
-    showToast(`Đã chuyển phòng ${confirmVacantRoom.code} sang trạng thái Trống`);
-    setConfirmVacantRoom(null);
+    });
   };
 
   const quickActions = [
+    // Hàng 1: QL phòng, Chốt điện nước, Thu chi lãi lỗ, Thông tin SEO
+    {
+      id: 'rooms',
+      label: 'QL phòng',
+      icon: LayoutGrid,
+      boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
+      onClick: () => {
+        if (!canViewRooms) {
+          showToast('Tài khoản chưa được cấp quyền xem Quản lý phòng');
+          return;
+        }
+        onNavigate('rooms');
+      },
+    },
     {
       id: 'excel_billing',
       label: 'Chốt điện nước',
@@ -1023,18 +1136,44 @@ export function OverviewPage({
       },
     },
     {
-      id: 'room_history',
-      label: 'Lịch sử phòng',
-      icon: CalendarRange,
+      id: 'finance',
+      label: 'Thu chi lãi lỗ',
+      icon: Wallet,
       boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
       onClick: () => {
-        if (!canViewRooms) {
-          showToast('Tài khoản chưa được cấp quyền xem Lịch sử phòng');
-          return;
+        if (canViewFinance) {
+          setExpBuildingId(
+            selectedBuildingFilter !== 'all'
+              ? selectedBuildingFilter
+              : buildings[0]?.id || ''
+          );
+          setShowExpenseModal(true);
+        } else if (isRegularAdmin) {
+          showToast(
+            canAccessShareholders
+              ? 'Admin không tự động xem thu chi chung. Hãy mở mục Cổ đông để xem tòa nhà được cấp quyền.'
+              : 'Tài khoản Admin không tự động có quyền xem doanh thu, chi phí & lợi nhuận.'
+          );
+        } else {
+          showToast('Tài khoản chưa được cấp quyền xem chi phí & lợi nhuận.');
         }
-        onNavigate('room_history');
       },
     },
+    {
+      id: 'seo_portal',
+      label: 'Thông tin SEO',
+      icon: Megaphone,
+      boxClass:
+        'bg-gradient-to-br from-[#E6F7F8] via-[#F4FAFB] to-amber-50 text-[#0FA9B3] border-[#F59E0B]/60',
+      onClick: () => {
+        if (!canViewSeoPortal) {
+          showToast('Tài khoản chưa được cấp quyền xem Thông tin SEO');
+          return;
+        }
+        onNavigate('seo_portal');
+      },
+    },
+    // Hàng 2: Tạm trú & CCCD, Danh sách xe, Lịch sử phòng, Tòa nhà
     {
       id: 'residence',
       label: 'Tạm trú & CCCD',
@@ -1066,25 +1205,16 @@ export function OverviewPage({
       },
     },
     {
-      id: 'finance',
-      label: 'Thu chi lãi lỗ',
-      icon: Wallet,
+      id: 'room_history',
+      label: 'Lịch sử phòng',
+      icon: CalendarRange,
       boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
       onClick: () => {
-        if (canViewFinance) {
-          setExpBuildingId(
-            selectedBuildingFilter !== 'all'
-              ? selectedBuildingFilter
-              : buildings[0]?.id || ''
-          );
-          setShowExpenseModal(true);
-        } else {
-          financeSectionRef.current?.scrollIntoView({
-            behavior: 'smooth',
-            block: 'start',
-          });
-          showToast('Bạn đang xem doanh thu theo phạm vi phân quyền');
+        if (!canViewRooms) {
+          showToast('Tài khoản chưa được cấp quyền xem Lịch sử phòng');
+          return;
         }
+        onNavigate('room_history');
       },
     },
     {
@@ -1102,47 +1232,18 @@ export function OverviewPage({
         }
       },
     },
-    {
-      id: 'rooms',
-      label: 'QL phòng',
-      icon: LayoutGrid,
-      boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
-      onClick: () => {
-        if (!canViewRooms) {
-          showToast('Tài khoản chưa được cấp quyền xem Quản lý phòng');
-          return;
-        }
-        onNavigate('rooms');
-      },
-    },
-    {
-      id: 'accounts',
-      label: 'Tài khoản',
-      icon: ShieldCheck,
-      boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
-      onClick: () => {
-        if (canManageAccounts) {
-          onNavigate('accounts');
-        } else {
-          showToast(
-            `${activeAccount.fullName} (${roleMeta.shortLabel}) · Liên hệ Admin để phân quyền`
-          );
-        }
-      },
-    },
-    {
-      id: 'documents',
-      label: 'Lưu trữ hồ sơ',
-      icon: FolderArchive,
-      boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
-      onClick: () => {
-        if (!canViewDocuments) {
-          showToast('Tài khoản chưa được cấp quyền xem Lưu trữ hồ sơ');
-          return;
-        }
-        onNavigate('documents');
-      },
-    },
+    ...(canAccessShareholders
+      ? [
+          {
+            id: 'shareholders',
+            label: 'Cổ đông',
+            icon: PieChart,
+            boxClass:
+              'bg-gradient-to-br from-amber-50 via-[#FFFBEB] to-[#E6F7F8] text-[#0B8A93] border-[#F59E0B]/60',
+            onClick: () => onNavigate('shareholders'),
+          },
+        ]
+      : []),
   ];
 
   const scrollToActionCenter = () => {
@@ -1375,12 +1476,15 @@ export function OverviewPage({
 
       {/* MAIN BODY CONTENT (padded cleanly on mobile below full-bleed header) */}
       <div className="px-4 md:px-0 space-y-6">
-        {/* CHỨC NĂNG NHANH (9 MỤC THEO THỨ TỰ CHUẨN: 3x3 trên Mobile, 9 cột trên Desktop) */}
-        <section aria-label="Chức năng nhanh" className="zin-card p-4 sm:p-5 space-y-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <div>
+        {/* CHỨC NĂNG NHANH (8 MỤC CÂN ĐỐI: 4x2 trên cả Mobile & Desktop) */}
+        <section
+          aria-label="Chức năng nhanh"
+          className="zin-card max-w-full overflow-hidden px-3 py-4 sm:p-5 space-y-3.5"
+        >
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0">
               <h2 className="text-base font-bold text-[#0F292E]">Chức năng nhanh</h2>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs text-slate-500 leading-snug">
                 Truy cập 1 chạm tới các nghiệp vụ quản lý hằng ngày
               </p>
             </div>
@@ -1396,7 +1500,7 @@ export function OverviewPage({
             )}
           </div>
 
-          <div className="grid grid-cols-3 lg:grid-cols-9 gap-2 sm:gap-3">
+          <div className="grid grid-cols-4 gap-2 sm:gap-3">
             {quickActions.map((item) => {
               const Icon = item.icon;
               return (
@@ -1404,14 +1508,14 @@ export function OverviewPage({
                   key={item.id}
                   type="button"
                   onClick={item.onClick}
-                  className="group flex flex-col items-center text-center gap-2 p-2 rounded-2xl hover:bg-[#F4FAFB] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
+                  className="group min-w-0 flex flex-col items-center text-center gap-1.5 sm:gap-2 px-1 py-1.5 sm:p-2.5 rounded-2xl hover:bg-[#F4FAFB] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
                 >
                   <span
-                    className={`w-12 h-12 sm:w-13 sm:h-13 rounded-2xl border flex items-center justify-center transition-transform group-hover:-translate-y-0.5 group-active:scale-95 ${item.boxClass}`}
+                    className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl border flex items-center justify-center shrink-0 transition-transform group-hover:-translate-y-0.5 group-active:scale-95 ${item.boxClass}`}
                   >
-                    <Icon className="w-5 h-5 sm:w-6 sm:h-6" />
+                    <Icon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
                   </span>
-                  <span className="text-[11px] sm:text-xs font-semibold text-[#0F292E] leading-tight line-clamp-2">
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#0F292E] leading-tight line-clamp-2 max-w-full break-words">
                     {item.label}
                   </span>
                 </button>
@@ -1453,51 +1557,96 @@ export function OverviewPage({
             </div>
           </button>
 
-          {/* Thẻ 2 - Thực thu tháng này + thanh tiến độ */}
-          <div className="zin-card p-3.5 sm:p-5 flex flex-col justify-between gap-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
-                Thực thu tháng này
-              </span>
-              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center shrink-0">
-                <Wallet className="w-4 h-4" />
+          {/* Thẻ 2 - Thực thu tháng này (ẩn số tiền VNĐ nếu không có quyền xem tài chính) */}
+          {canViewRevenueCard ? (
+            <div className="zin-card p-3.5 sm:p-5 flex flex-col justify-between gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
+                  Thực thu tháng này
+                </span>
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center shrink-0">
+                  <Wallet className="w-4 h-4" />
+                </div>
               </div>
-            </div>
-            <div className="space-y-1.5 min-w-0">
-              <div className="flex items-baseline gap-1 flex-wrap">
-                <p className="text-base sm:text-[26px] font-bold text-[#0F292E] tabular-nums tracking-tight break-words">
-                  {formatVND(stats.actualCollected)}
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex items-baseline gap-1 flex-wrap">
+                  <p className="text-base sm:text-[26px] font-bold text-[#0F292E] tabular-nums tracking-tight break-words">
+                    {formatVND(stats.actualCollected)}
+                  </p>
+                  <span className="hidden sm:inline text-xs text-slate-400 tabular-nums">
+                    / {formatVND(stats.expectedTotal)}
+                  </span>
+                </div>
+
+                <div className="w-full h-1.5 sm:h-2 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#0FA9B3] transition-all duration-300"
+                    style={{ width: `${stats.collectionProgress}%` }}
+                  />
+                </div>
+
+                <p className="text-[11px] sm:text-xs text-slate-500 tabular-nums flex items-center justify-between gap-1.5">
+                  <span className="truncate">
+                    {stats.unpaidCount > 0 ? (
+                      <>
+                        <span className="font-semibold text-amber-700">
+                          {stats.unpaidCount} phòng chưa đóng
+                        </span>
+                      </>
+                    ) : (
+                      <span className="font-semibold text-[#0FA9B3]">Thu đủ 100%</span>
+                    )}
+                  </span>
+                  <span className="font-semibold text-slate-700 shrink-0">
+                    {stats.collectionProgress}%
+                  </span>
                 </p>
-                <span className="hidden sm:inline text-xs text-slate-400 tabular-nums">
-                  / {formatVND(stats.expectedTotal)}
-                </span>
               </div>
-
-              <div className="w-full h-1.5 sm:h-2 rounded-full bg-slate-100 overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-[#0FA9B3] transition-all duration-300"
-                  style={{ width: `${stats.collectionProgress}%` }}
-                />
-              </div>
-
-              <p className="text-[11px] sm:text-xs text-slate-500 tabular-nums flex items-center justify-between gap-1.5">
-                <span className="truncate">
-                  {stats.unpaidCount > 0 ? (
-                    <>
-                      <span className="font-semibold text-amber-700">
-                        {stats.unpaidCount} phòng chưa đóng
-                      </span>
-                    </>
-                  ) : (
-                    <span className="font-semibold text-[#0FA9B3]">Thu đủ 100%</span>
-                  )}
-                </span>
-                <span className="font-semibold text-slate-700 shrink-0">
-                  {stats.collectionProgress}%
-                </span>
-              </p>
             </div>
-          </div>
+          ) : (
+            (() => {
+              const roomTotalForBilling = stats.paidCount + stats.unpaidCount;
+              const roomProgress =
+                roomTotalForBilling > 0
+                  ? Math.min(100, Math.round((stats.paidCount / roomTotalForBilling) * 100))
+                  : 0;
+              return (
+                <div className="zin-card p-3.5 sm:p-5 flex flex-col justify-between gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
+                      Tiến độ đóng tiền
+                    </span>
+                    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center shrink-0">
+                      <Wallet className="w-4 h-4" />
+                    </div>
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <p className="text-xl sm:text-[26px] font-bold text-[#0F292E] tabular-nums tracking-tight">
+                      {stats.paidCount}/{roomTotalForBilling} phòng
+                    </p>
+                    <div className="w-full h-1.5 sm:h-2 rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-[#0FA9B3] transition-all duration-300"
+                        style={{ width: `${roomProgress}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] sm:text-xs text-slate-500 tabular-nums flex items-center justify-between gap-1.5">
+                      <span className="truncate">
+                        {stats.unpaidCount > 0 ? (
+                          <span className="font-semibold text-amber-700">
+                            {stats.unpaidCount} phòng chưa đóng
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-[#0FA9B3]">Đã đóng đủ</span>
+                        )}
+                      </span>
+                      <span className="font-semibold text-slate-700 shrink-0">{roomProgress}%</span>
+                    </p>
+                  </div>
+                </div>
+              );
+            })()
+          )}
 
           {/* Thẻ 3 - Tổng chi phí tháng (chỉ hiện nếu có quyền xem tài chính) */}
           {canViewFinance && (
@@ -2021,7 +2170,7 @@ export function OverviewPage({
                                 {canEditRoom && (
                                   <button
                                     type="button"
-                                    onClick={() => setConfirmVacantRoom(item.room)}
+                                    onClick={() => handleRequestMarkRoomVacant(item.room)}
                                     className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold transition-colors whitespace-nowrap"
                                   >
                                     Báo trống
@@ -2043,11 +2192,37 @@ export function OverviewPage({
                                     type="checkbox"
                                     disabled={!canEditRoom}
                                     checked={renewalChecked}
-                                    onChange={(e) =>
-                                      void updateRoomRenewalStatus(item.room.id, {
-                                        renewalConfirmed: e.target.checked,
-                                      })
-                                    }
+                                    onChange={(e) => {
+                                      const nextChecked = e.target.checked;
+                                      const bldName = (
+                                        buildingMap.get(item.room.buildingId)?.name || ''
+                                      ).replace('Zin Home — ', '');
+                                      requestConfirm({
+                                        title: 'Xác nhận trạng thái gia hạn hợp đồng',
+                                        subtitle: bldName || undefined,
+                                        targetName: `Phòng ${item.room.code}`,
+                                        tone: nextChecked ? 'teal' : 'amber',
+                                        changes: [
+                                          {
+                                            label: 'Gia hạn / Tái ký hợp đồng',
+                                            from: renewalChecked
+                                              ? 'Đã xác nhận gia hạn'
+                                              : 'Chưa xác nhận',
+                                            to: nextChecked
+                                              ? 'Đã xác nhận gia hạn'
+                                              : 'Chưa xác nhận',
+                                          },
+                                        ],
+                                        description: nextChecked
+                                          ? 'Phòng sẽ không tự động đẩy sang Trang thông tin SEO trong kỳ hợp đồng hiện tại.'
+                                          : 'Bỏ xác nhận gia hạn; nếu hợp đồng còn 1–23 ngày phòng sẽ tự động hiển thị trên Trang thông tin SEO.',
+                                        onConfirm: async () => {
+                                          await updateRoomRenewalStatus(item.room.id, {
+                                            renewalConfirmed: nextChecked,
+                                          });
+                                        },
+                                      });
+                                    }}
                                     className="h-3.5 w-3.5 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3]"
                                   />
                                   <span>Xác nhận gia hạn / Tái ký hợp đồng (Không đẩy SEO)</span>
@@ -2064,11 +2239,37 @@ export function OverviewPage({
                                     type="checkbox"
                                     disabled={!canEditRoom}
                                     checked={depositedChecked}
-                                    onChange={(e) =>
-                                      void updateRoomRenewalStatus(item.room.id, {
-                                        newTenantDeposited: e.target.checked,
-                                      })
-                                    }
+                                    onChange={(e) => {
+                                      const nextChecked = e.target.checked;
+                                      const bldName = (
+                                        buildingMap.get(item.room.buildingId)?.name || ''
+                                      ).replace('Zin Home — ', '');
+                                      requestConfirm({
+                                        title: 'Xác nhận trạng thái đặt cọc mới',
+                                        subtitle: bldName || undefined,
+                                        targetName: `Phòng ${item.room.code}`,
+                                        tone: nextChecked ? 'teal' : 'amber',
+                                        changes: [
+                                          {
+                                            label: 'Khách mới đặt cọc giữ chỗ',
+                                            from: depositedChecked
+                                              ? 'Đã có khách mới đặt cọc'
+                                              : 'Chưa có khách đặt cọc',
+                                            to: nextChecked
+                                              ? 'Đã có khách mới đặt cọc'
+                                              : 'Chưa có khách đặt cọc',
+                                          },
+                                        ],
+                                        description: nextChecked
+                                          ? 'Phòng sẽ tạm ẩn khỏi Trang thông tin SEO vì đã có khách mới đặt cọc giữ chỗ.'
+                                          : 'Bỏ đánh dấu khách mới đặt cọc.',
+                                        onConfirm: async () => {
+                                          await updateRoomRenewalStatus(item.room.id, {
+                                            newTenantDeposited: nextChecked,
+                                          });
+                                        },
+                                      });
+                                    }}
                                     className="h-3.5 w-3.5 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3]"
                                   />
                                   <span>Khách mới đã đặt cọc</span>
@@ -2908,39 +3109,6 @@ export function OverviewPage({
         </div>
       )}
 
-      {/* MODAL 4: Mark Room Vacant Confirmation */}
-      {confirmVacantRoom && (
-        <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl p-5 space-y-4">
-            <h2 className="text-base font-bold text-[#0F292E]">
-              Báo trống phòng {confirmVacantRoom.code}?
-            </h2>
-            <p className="text-sm text-slate-600 leading-relaxed">
-              Phòng {confirmVacantRoom.code} (khách{' '}
-              <span className="font-semibold text-[#0F292E]">
-                {confirmVacantRoom.tenantName || 'hiện tại'}
-              </span>
-              ) sẽ chuyển sang trạng thái <strong>Phòng trống</strong> và hiển thị ở danh sách sẵn sàng cho thuê.
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmVacantRoom(null)}
-                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                onClick={handleMarkRoomVacant}
-                className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
-              >
-                Xác nhận báo trống
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* MODAL 5: Monthly Expenses Modal */}
       {showExpenseModal && canViewFinance && (

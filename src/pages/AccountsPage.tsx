@@ -75,7 +75,7 @@ export function AccountsPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>(
     () => (loadPersistedNavState().accStatus as 'all' | AccountStatus) || 'all'
   );
-  const { requestDelete } = useConfirmDelete();
+  const { requestDelete, requestConfirm } = useConfirmDelete();
 
   useEffect(() => {
     updatePersistedNavState({
@@ -230,7 +230,27 @@ export function AccountsPage() {
     if (acc.id === activeAccount.id && acc.status === 'active') return;
     if (isAdminOrSuperAdmin(acc) && acc.status === 'active' && activeAdminCount <= 1) return;
     const nextStatus: AccountStatus = acc.status === 'active' ? 'locked' : 'active';
-    await toggleAccountStatus(acc.id, nextStatus);
+    requestConfirm({
+      title:
+        nextStatus === 'locked' ? 'Xác nhận tạm khóa tài khoản' : 'Xác nhận mở khóa tài khoản',
+      subtitle: ACCOUNT_ROLE_META[acc.role]?.shortLabel,
+      targetName: `${acc.fullName} (@${acc.username})`,
+      tone: nextStatus === 'locked' ? 'amber' : 'teal',
+      changes: [
+        {
+          label: 'Trạng thái tài khoản',
+          from: acc.status === 'active' ? 'Đang hoạt động' : 'Tạm khóa',
+          to: nextStatus === 'locked' ? 'Tạm khóa' : 'Đang hoạt động',
+        },
+      ],
+      description:
+        nextStatus === 'locked'
+          ? 'Tài khoản này sẽ bị tạm khóa và không thể đăng nhập cho đến khi được mở khóa lại.'
+          : 'Tài khoản này sẽ được kích hoạt trở lại và có thể đăng nhập bình thường.',
+      onConfirm: async () => {
+        await toggleAccountStatus(acc.id, nextStatus);
+      },
+    });
   };
 
   const handleConfirmDelete = async (acc: StaffAccount) => {
@@ -714,6 +734,7 @@ function AccountEditorModal({
   onClose,
   onSave,
 }: AccountEditorModalProps) {
+  const { requestConfirm } = useConfirmDelete();
   const [form, setForm] = useState<StaffAccount>(initialAccount);
   const [showCode, setShowCode] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -753,15 +774,27 @@ function AccountEditorModal({
         nextRole === 'seo_leader'
           ? prev.seoTeamId || createSafeId('team')
           : undefined,
-      permissions: getDefaultPermissionsForRole(nextRole),
+      permissions: (() => {
+        const nextPerms = getDefaultPermissionsForRole(nextRole);
+        if (!isCurrentUserSuperAdmin && nextRole !== 'super_admin') {
+          nextPerms.overview.viewProfitAndExpenses = false;
+        }
+        return nextPerms;
+      })(),
     }));
   };
 
   const handleApplyPreset = () => {
-    setForm((prev) => ({
-      ...prev,
-      permissions: getDefaultPermissionsForRole(prev.role),
-    }));
+    setForm((prev) => {
+      const nextPerms = getDefaultPermissionsForRole(prev.role);
+      if (!isCurrentUserSuperAdmin && prev.role !== 'super_admin') {
+        nextPerms.overview.viewProfitAndExpenses = false;
+      }
+      return {
+        ...prev,
+        permissions: nextPerms,
+      };
+    });
   };
 
   const toggleBuildingId = (buildingId: string) => {
@@ -801,7 +834,11 @@ function AccountEditorModal({
         if (key === 'view' && !value) {
           next.overview.viewProfitAndExpenses = false;
         } else if (key === 'viewProfitAndExpenses' && value) {
-          next.overview.view = true;
+          if (!isCurrentUserSuperAdmin) {
+            next.overview.viewProfitAndExpenses = false;
+          } else {
+            next.overview.view = true;
+          }
         }
       } else if (section === 'buildings') {
         if (key === 'view' && !value) {
@@ -1042,9 +1079,31 @@ function AccountEditorModal({
                     isLastActiveAdmin ||
                     isProtectedPrimarySuperAdmin
                   }
-                  onChange={(e) =>
-                    setForm({ ...form, status: e.target.value as AccountStatus })
-                  }
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as AccountStatus;
+                    if (nextStatus === form.status) return;
+                    if (isNew) {
+                      setForm({ ...form, status: nextStatus });
+                      return;
+                    }
+                    requestConfirm({
+                      title: 'Xác nhận đổi trạng thái tài khoản',
+                      targetName: `${form.fullName || initialAccount.fullName} (@${form.username || initialAccount.username})`,
+                      tone: nextStatus === 'locked' ? 'amber' : 'teal',
+                      changes: [
+                        {
+                          label: 'Trạng thái tài khoản',
+                          from: form.status === 'active' ? 'Đang hoạt động' : 'Tạm khóa',
+                          to: nextStatus === 'locked' ? 'Tạm khóa' : 'Đang hoạt động',
+                        },
+                      ],
+                      description:
+                        'Hãy bấm lưu tài khoản sau khi đồng ý để đồng bộ trạng thái mới lên Cloud Firestore.',
+                      onConfirm: () => {
+                        setForm((prev) => ({ ...prev, status: nextStatus }));
+                      },
+                    });
+                  }}
                   className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3] disabled:bg-slate-50 disabled:text-slate-500"
                 >
                   <option value="active">Đang hoạt động</option>
@@ -1229,10 +1288,22 @@ function AccountEditorModal({
                 </h3>
                 {isAdminPreset && (
                   <span className="text-xs font-semibold text-[#0B8A93]">
-                    Vai trò {form.role === 'super_admin' ? 'Super Admin' : 'Admin'} tự động có toàn quyền
+                    {form.role === 'super_admin'
+                      ? 'Vai trò Super Admin tự động có toàn quyền (gồm tài chính & cổ đông)'
+                      : 'Admin quản trị vận hành; riêng doanh thu/lợi nhuận & cổ đông do Super Admin cấp theo từng tòa nhà'}
                   </span>
                 )}
               </div>
+
+              {form.role === 'admin' && !isSuperAdminAccount(form) && (
+                <div className="rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/60 px-3.5 py-2.5 text-xs text-[#0F292E] leading-relaxed">
+                  <strong>Tách biệt quyền tài chính & cổ đông:</strong> Tài khoản{' '}
+                  <strong>Admin</strong> không tự động xem được doanh thu, chi phí, lợi nhuận hay
+                  danh sách cổ đông. Chỉ khi <strong>Super Admin</strong> thêm trực tiếp vào danh
+                  sách cổ đông của một tòa nhà trong mục <strong>Cổ đông & Góp vốn</strong> thì tài
+                  khoản này mới xem được tòa nhà đó (chế độ chỉ xem).
+                </div>
+              )}
 
               {isSeoLockedRole ? (
                 <div className="rounded-xl border border-[#F59E0B]/40 bg-[#FEF3C7]/60 px-3.5 py-2.5 text-xs text-[#92400E] leading-relaxed">
@@ -1263,8 +1334,14 @@ function AccountEditorModal({
                     onChange: (v) => updatePerm('overview', 'view', v),
                   },
                   {
-                    label: 'Xem chi phí, lợi nhuận ròng & quản lý chi phí tháng',
-                    checked: form.permissions.overview.viewProfitAndExpenses,
+                    label: 'Xem doanh thu, chi phí, lợi nhuận ròng & quản lý chi phí tháng',
+                    checked:
+                      form.role === 'super_admin'
+                        ? true
+                        : form.role === 'admin'
+                          ? false
+                          : form.permissions.overview.viewProfitAndExpenses,
+                    disabled: !isCurrentUserSuperAdmin || form.role === 'admin',
                     onChange: (v) => updatePerm('overview', 'viewProfitAndExpenses', v),
                   },
                 ]}
@@ -1470,7 +1547,7 @@ function PermissionGroupCard({
 }: {
   title: string;
   disabled: boolean;
-  items: { label: string; checked: boolean; onChange: (val: boolean) => void }[];
+  items: { label: string; checked: boolean; disabled?: boolean; onChange: (val: boolean) => void }[];
 }) {
   return (
     <div className="rounded-xl border border-[#D9EFF1] bg-white p-3.5 space-y-2.5">
@@ -1478,23 +1555,26 @@ function PermissionGroupCard({
         {title}
       </div>
       <div className="space-y-2">
-        {items.map((item) => (
-          <label
-            key={item.label}
-            className={`flex items-start gap-2.5 text-xs ${
-              disabled ? 'text-slate-500 cursor-not-allowed' : 'text-slate-700 cursor-pointer'
-            }`}
-          >
-            <input
-              type="checkbox"
-              checked={item.checked}
-              disabled={disabled}
-              onChange={(e) => item.onChange(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3] disabled:opacity-60"
-            />
-            <span className="leading-snug">{item.label}</span>
-          </label>
-        ))}
+        {items.map((item) => {
+          const itemDisabled = disabled || Boolean(item.disabled);
+          return (
+            <label
+              key={item.label}
+              className={`flex items-start gap-2.5 text-xs ${
+                itemDisabled ? 'text-slate-500 cursor-not-allowed' : 'text-slate-700 cursor-pointer'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={item.checked}
+                disabled={itemDisabled}
+                onChange={(e) => item.onChange(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3] disabled:opacity-60"
+              />
+              <span className="leading-snug">{item.label}</span>
+            </label>
+          );
+        })}
       </div>
     </div>
   );

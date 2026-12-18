@@ -33,7 +33,7 @@ import {
   isAdminOrSuperAdmin,
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
-import { ConfirmDeleteModal } from '../components/ConfirmDeleteModal';
+import { ConfirmDeleteModal, useConfirmDelete } from '../components/ConfirmDeleteModal';
 import {
   formatFileSize,
   getLocalDocImage,
@@ -147,6 +147,7 @@ export function DocumentArchivePage() {
     deleteArchiveDocument,
     showToast,
   } = useStore();
+  const { requestDelete } = useConfirmDelete();
 
   const canUpload =
     isAdminOrSuperAdmin(activeAccount) ||
@@ -1238,9 +1239,24 @@ export function DocumentArchivePage() {
                         </div>
                         <button
                           type="button"
-                          onClick={() =>
-                            setUpFiles((prev) => prev.filter((_, i) => i !== idx))
-                          }
+                          aria-label={`Xóa tệp ${f.name}`}
+                          onClick={() => {
+                            const confirmName = f.name.trim() || `Tệp #${idx + 1}`;
+                            requestDelete({
+                              title: 'Xóa tệp khỏi danh sách tải lên',
+                              subtitle: formatFileSize(f.size),
+                              description: (
+                                <>
+                                  Tệp <strong className="break-all">{confirmName}</strong> sẽ bị xóa
+                                  khỏi danh sách chuẩn bị tải lên.
+                                </>
+                              ),
+                              confirmText: confirmName,
+                              onConfirm: () => {
+                                setUpFiles((prev) => prev.filter((_, i) => i !== idx));
+                              },
+                            });
+                          }}
                           className="p-1 text-slate-400 hover:text-rose-600"
                         >
                           <X className="w-3.5 h-3.5" />

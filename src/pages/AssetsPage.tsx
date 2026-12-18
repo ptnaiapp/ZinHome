@@ -52,7 +52,7 @@ export function AssetsPage() {
     updateAssetCondition,
     deleteAsset,
   } = useStore();
-  const { requestDelete } = useConfirmDelete();
+  const { requestDelete, requestConfirm } = useConfirmDelete();
 
   const canCreate = activePermissions.assets.create;
   const canEdit = activePermissions.assets.edit;
@@ -307,13 +307,33 @@ export function AssetsPage() {
                       <select
                         aria-label={`Tình trạng của ${ast.name}`}
                         value={ast.condition}
-                        onChange={(e) =>
-                          updateAssetCondition(
-                            ast.id,
-                            e.target.value as AssetCondition,
-                            ast.note
-                          )
-                        }
+                        onChange={(e) => {
+                          const nextCondition = e.target.value as AssetCondition;
+                          if (nextCondition === ast.condition) return;
+                          requestConfirm({
+                            title: 'Xác nhận đổi tình trạng tài sản',
+                            subtitle: ast.roomCode || undefined,
+                            targetName: ast.name,
+                            tone:
+                              nextCondition === 'broken'
+                                ? 'danger'
+                                : nextCondition === 'maintenance'
+                                  ? 'amber'
+                                  : 'teal',
+                            changes: [
+                              {
+                                label: 'Tình trạng tài sản',
+                                from: ASSET_CONDITION_LABELS[ast.condition],
+                                to: ASSET_CONDITION_LABELS[nextCondition],
+                              },
+                            ],
+                            description:
+                              'Tình trạng mới của tài sản sẽ được cập nhật ngay lên Cloud Firestore.',
+                            onConfirm: async () => {
+                              await updateAssetCondition(ast.id, nextCondition, ast.note);
+                            },
+                          });
+                        }}
                         className={`min-h-[38px] pr-2 py-1 text-xs font-semibold bg-transparent focus:outline-none cursor-pointer ${CONDITION_COLOR[ast.condition]}`}
                       >
                         {(Object.keys(ASSET_CONDITION_LABELS) as AssetCondition[]).map((c) => (
@@ -505,7 +525,36 @@ export function AssetsPage() {
                   </label>
                   <select
                     value={formCondition}
-                    onChange={(e) => setFormCondition(e.target.value as AssetCondition)}
+                    onChange={(e) => {
+                      const nextCondition = e.target.value as AssetCondition;
+                      if (nextCondition === formCondition) return;
+                      if (!editingAsset) {
+                        setFormCondition(nextCondition);
+                        return;
+                      }
+                      requestConfirm({
+                        title: 'Xác nhận đổi tình trạng tài sản',
+                        targetName: formName.trim() || editingAsset.name,
+                        tone:
+                          nextCondition === 'broken'
+                            ? 'danger'
+                            : nextCondition === 'maintenance'
+                              ? 'amber'
+                              : 'teal',
+                        changes: [
+                          {
+                            label: 'Tình trạng tài sản',
+                            from: ASSET_CONDITION_LABELS[formCondition],
+                            to: ASSET_CONDITION_LABELS[nextCondition],
+                          },
+                        ],
+                        description:
+                          'Hãy bấm lưu tài sản sau khi đồng ý để đồng bộ lên Cloud Firestore.',
+                        onConfirm: () => {
+                          setFormCondition(nextCondition);
+                        },
+                      });
+                    }}
                     className="w-full min-h-[42px] px-2.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
                   >
                     <option value="good">Hoạt động tốt</option>
