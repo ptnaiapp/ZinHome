@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bike,
   Building2,
@@ -6,29 +6,34 @@ import {
   Copy,
   FileCheck2,
   IdCard,
+  LayoutGrid,
   Phone,
+  Plus,
   Search,
+  Table2,
   UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
+  Building,
   RESIDENCE_STATUS_LABELS,
   ResidenceOpenTarget,
+  ResidenceRecord,
   ResidenceStatus,
   Room,
+  RoomMember,
   findMatchingResidenceForMember,
   getEffectiveBuildingDistrict,
+  getResidenceContractRefs,
   normalizeLicensePlate,
+  normalizePhoneDigits,
 } from '../types';
 import { RoomModalTab } from '../components/RoomActionModal';
+import { AddTenantModal, AddedTenantInfo } from '../components/AddTenantModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
-import {
-  TenantsVehicleFilter,
-  loadPersistedNavState,
-  updatePersistedNavState,
-} from '../lib/navStatePersistence';
+import { TenantsVehicleFilter, updatePersistedNavState } from '../lib/navStatePersistence';
 
 interface TenantsPageProps {
   initialVehicleOnly?: boolean;
@@ -37,7 +42,7 @@ interface TenantsPageProps {
   onOpenResidence?: (target: ResidenceOpenTarget) => void;
 }
 
-interface TenantEntry {
+export interface TenantEntry {
   id: string;
   memberId?: string;
   residenceId?: string | null;
@@ -53,14 +58,280 @@ interface TenantEntry {
   buildingName: string;
   district: string;
   residenceStatus: ResidenceStatus | 'none';
+  contractRefs: string[];
 }
+
+type LegacyRoomMember = Partial<RoomMember> & {
+  name?: string;
+  tenantName?: string;
+};
+
+type RoomWithLegacyTenants = Room & {
+  tenants?: LegacyRoomMember[];
+};
+
+type TenantsViewMode = 'cards' | 'table';
+
+const TENANTS_VIEW_STORAGE_KEY = 'zinhome_tenants_view_v2';
 
 const RESIDENCE_TEXT_CLASS: Record<ResidenceStatus | 'none', string> = {
   registered: 'text-[#0B8A93]',
   expiring: 'text-amber-700',
-  unregistered: 'text-rose-700',
-  none: 'text-rose-700',
+  unregistered: 'text-rose-600',
+  none: 'text-rose-600',
 };
+
+function normalizeComparableName(raw?: string | null): string {
+  return (raw || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function buildTenantList(
+  buildings: Building[],
+  rooms: Room[],
+  residences: ResidenceRecord[]
+): TenantEntry[] {
+  const buildingMap = new Map<string, Building>();
+  (Array.isArray(buildings) ? buildings : []).forEach((b) => {
+    if (b?.id) buildingMap.set(b.id, b);
+  });
+
+  const safeResidences = Array.isArray(residences) ? residences : [];
+  const list: TenantEntry[] = [];
+
+  (Array.isArray(rooms) ? rooms : []).forEach((rawRoom) => {
+    if (!rawRoom || !rawRoom.id) return;
+    const room = rawRoom as RoomWithLegacyTenants;
+    const roomCode = (room.code ?? '').toString().trim();
+    const normalizedRoom = roomCode === room.code ? room : { ...room, code: roomCode };
+    const repName = (room.tenantName ?? '').toString().trim();
+    const repPhone = (room.tenantPhone ?? '').toString().trim();
+
+    const primaryMembers = Array.isArray(room.members) ? room.members : [];
+    const legacyTenants = Array.isArray(room.tenants) ? room.tenants : [];
+    const rawMembers: LegacyRoomMember[] = [];
+    const seenPrimaryIds = new Set<string>();
+    const seenPrimaryNames = new Set<string>();
+    const seenPrimaryPhones = new Set<string>();
+
+    primaryMembers.forEach((m) => {
+      if (!m || typeof m !== 'object') return;
+      const name = (m.fullName ?? '').toString().trim();
+      const phone = (m.phone ?? '').toString().trim();
+      const cccd = (m.cccdNumber ?? '').toString().trim();
+      const plate = normalizeLicensePlate(m.licensePlate || '');
+      if (!name && !phone && !cccd && !plate) return;
+
+      const idKey = (m.id ?? '').toString().trim();
+      if (idKey) {
+        if (seenPrimaryIds.has(idKey)) return;
+        seenPrimaryIds.add(idKey);
+      }
+      const normName = normalizeComparableName(name);
+      const normPhone = normalizePhoneDigits(phone);
+      if (normName) seenPrimaryNames.add(normName);
+      if (normPhone.length >= 7) seenPrimaryPhones.add(normPhone);
+
+      rawMembers.push({ ...m, fullName: name, phone });
+    });
+
+    legacyTenants.forEach((m) => {
+      if (!m || typeof m !== 'object') return;
+      const name = (m.fullName ?? m.name ?? m.tenantName ?? '').toString().trim();
+      const phone = (m.phone ?? '').toString().trim();
+      const cccd = (m.cccdNumber ?? '').toString().trim();
+      const plate = normalizeLicensePlate(m.licensePlate || '');
+      if (!name && !phone && !cccd && !plate) return;
+
+      const idKey = (m.id ?? '').toString().trim();
+      const normName = normalizeComparableName(name);
+      const normPhone = normalizePhoneDigits(phone);
+      if (idKey && seenPrimaryIds.has(idKey)) return;
+      if (normName && seenPrimaryNames.has(normName)) return;
+      if (normPhone.length >= 7 && seenPrimaryPhones.has(normPhone)) return;
+
+      if (idKey) seenPrimaryIds.add(idKey);
+      if (normName) seenPrimaryNames.add(normName);
+      if (normPhone.length >= 7) seenPrimaryPhones.add(normPhone);
+
+      rawMembers.push({ ...m, fullName: name, phone });
+    });
+
+    const hasNamedMember = rawMembers.some((m) => (m.fullName || '').trim().length > 0);
+    const hasAnyMember = rawMembers.length > 0;
+    const isInactiveStatus = room.status === 'vacant' || room.status === 'maintenance';
+
+    // Only skip vacant/maintenance rooms when they truly contain no members and no tenantName
+    if (isInactiveStatus && !hasNamedMember && !repName) {
+      return;
+    }
+
+    const bld = buildingMap.get(room.buildingId);
+    const buildingName = (bld?.name || 'Zin Home').toString().trim();
+    const district = bld ? getEffectiveBuildingDistrict(bld) : '';
+    const usedResIds = new Set<string>();
+    const roomEntries: TenantEntry[] = [];
+
+    const findUnusedRoomResidence = (): ResidenceRecord | undefined =>
+      safeResidences.find(
+        (r) =>
+          r.roomId === room.id &&
+          (!room.buildingId || !r.buildingId || r.buildingId === room.buildingId) &&
+          !usedResIds.has(r.id)
+      );
+
+    if (hasAnyMember) {
+      const hasExplicitRep = rawMembers.some((m) => Boolean(m.isRepresentative));
+
+      rawMembers.forEach((m, index) => {
+        const isRep = hasExplicitRep ? Boolean(m.isRepresentative) : index === 0;
+        const memberName = (m.fullName || '').trim();
+        const memberPhone = (m.phone || '').trim();
+        const resolvedName = memberName || (isRep ? repName : '') || 'Khách thuê';
+        const resolvedPhone = memberPhone || (isRep ? repPhone : '') || '';
+        const matchedRes = findMatchingResidenceForMember(safeResidences, {
+          buildingId: room.buildingId,
+          roomId: room.id,
+          memberId: m.id,
+          phone: resolvedPhone,
+          cccdNumber: m.cccdNumber,
+          fullName: resolvedName,
+          excludeIds: usedResIds,
+        });
+        if (matchedRes) {
+          usedResIds.add(matchedRes.id);
+        }
+
+        const vehicleType = (m.vehicleType ?? 'Không có xe').toString().trim() || 'Không có xe';
+        const plate = normalizeLicensePlate(m.licensePlate || '');
+        const hasVehicle =
+          (vehicleType !== '' && vehicleType !== 'Không có xe') || plate !== '';
+
+        roomEntries.push({
+          id: `${room.id}_${(m.id ?? '').toString().trim() || index}`,
+          memberId: m.id ? String(m.id) : undefined,
+          residenceId: matchedRes?.id || null,
+          fullName: resolvedName,
+          phone: resolvedPhone,
+          cccdNumber: (matchedRes?.cccdNumber || m.cccdNumber || '').toString().trim(),
+          vehicleType,
+          licensePlate: plate,
+          hasVehicle,
+          isRepresentative: isRep,
+          room: normalizedRoom,
+          buildingId: room.buildingId || '',
+          buildingName,
+          district,
+          residenceStatus: matchedRes?.status || m.residenceStatus || 'none',
+          contractRefs: matchedRes ? getResidenceContractRefs(matchedRes) : [],
+        });
+      });
+
+      // Synthesize and prepend representative entry if room.tenantName is missing from room.members
+      if (repName) {
+        const normRepName = normalizeComparableName(repName);
+        const normRepPhone = normalizePhoneDigits(repPhone);
+        const matchedIdx = roomEntries.findIndex((entry) => {
+          if (normalizeComparableName(entry.fullName) === normRepName) return true;
+          const entryPhone = normalizePhoneDigits(entry.phone);
+          return normRepPhone.length >= 7 && entryPhone === normRepPhone;
+        });
+
+        if (matchedIdx === -1) {
+          const matchedRes =
+            findMatchingResidenceForMember(safeResidences, {
+              buildingId: room.buildingId,
+              roomId: room.id,
+              phone: repPhone,
+              fullName: repName,
+              excludeIds: usedResIds,
+            }) || findUnusedRoomResidence();
+          if (matchedRes) {
+            usedResIds.add(matchedRes.id);
+          }
+          if (!hasExplicitRep) {
+            roomEntries.forEach((entry) => {
+              entry.isRepresentative = false;
+            });
+          }
+          roomEntries.unshift({
+            id: `${room.id}_rep`,
+            residenceId: matchedRes?.id || null,
+            fullName: repName,
+            phone: repPhone,
+            cccdNumber: (matchedRes?.cccdNumber || '').toString().trim(),
+            vehicleType: 'Không có xe',
+            licensePlate: '',
+            hasVehicle: false,
+            isRepresentative: true,
+            room: normalizedRoom,
+            buildingId: room.buildingId || '',
+            buildingName,
+            district,
+            residenceStatus: matchedRes?.status || 'none',
+            contractRefs: matchedRes ? getResidenceContractRefs(matchedRes) : [],
+          });
+        } else if (!hasExplicitRep && matchedIdx > 0) {
+          roomEntries.forEach((entry, idx) => {
+            entry.isRepresentative = idx === matchedIdx;
+          });
+        }
+      }
+    } else if (repName) {
+      const matchedRes =
+        findMatchingResidenceForMember(safeResidences, {
+          buildingId: room.buildingId,
+          roomId: room.id,
+          phone: repPhone,
+          fullName: repName,
+        }) || findUnusedRoomResidence();
+      if (matchedRes) {
+        usedResIds.add(matchedRes.id);
+      }
+      const hasVehicle = (Number(room.vehicleCount) || 0) > 0;
+      roomEntries.push({
+        id: `${room.id}_rep`,
+        residenceId: matchedRes?.id || null,
+        fullName: repName,
+        phone: repPhone,
+        cccdNumber: (matchedRes?.cccdNumber || '').toString().trim(),
+        vehicleType: hasVehicle ? 'Xe máy' : 'Không có xe',
+        licensePlate: '',
+        hasVehicle,
+        isRepresentative: true,
+        room: normalizedRoom,
+        buildingId: room.buildingId || '',
+        buildingName,
+        district,
+        residenceStatus: matchedRes?.status || 'none',
+        contractRefs: matchedRes ? getResidenceContractRefs(matchedRes) : [],
+      });
+    }
+
+    // Fallback for a sole representative in a room who still has no matched residence record
+    if (roomEntries.length === 1 && roomEntries[0].isRepresentative && !roomEntries[0].residenceId) {
+      const fallbackRes = findUnusedRoomResidence();
+      if (fallbackRes) {
+        usedResIds.add(fallbackRes.id);
+        roomEntries[0].residenceId = fallbackRes.id;
+        roomEntries[0].residenceStatus = fallbackRes.status || roomEntries[0].residenceStatus;
+        if (!roomEntries[0].cccdNumber && fallbackRes.cccdNumber) {
+          roomEntries[0].cccdNumber = fallbackRes.cccdNumber.trim();
+        }
+        roomEntries[0].contractRefs = getResidenceContractRefs(fallbackRes);
+      }
+    }
+
+    list.push(...roomEntries);
+  });
+
+  return list.sort((a, b) => {
+    const bCmp = a.buildingName.localeCompare(b.buildingName, 'vi');
+    if (bCmp !== 0) return bCmp;
+    const rCmp = (a.room.code || '').localeCompare(b.room.code || '', 'vi', { numeric: true });
+    if (rCmp !== 0) return rCmp;
+    return a.isRepresentative === b.isRepresentative ? 0 : a.isRepresentative ? -1 : 1;
+  });
+}
 
 export function TenantsPage({
   initialVehicleOnly,
@@ -70,35 +341,61 @@ export function TenantsPage({
 }: TenantsPageProps) {
   const { buildings, rooms, residences, activePermissions, showToast } = useStore();
 
+  const canEditMembers = activePermissions.rooms.editMembers;
+
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedDistrict, setSelectedDistrict] = useState(
-    () => loadPersistedNavState().tenDistrict || 'all'
+  const [selectedDistrict, setSelectedDistrict] = useState('all');
+  const [selectedBuildingId, setSelectedBuildingId] = useState('all');
+  const [vehicleFilter, setVehicleFilter] = useState<TenantsVehicleFilter>(() =>
+    initialVehicleOnly ? 'with_vehicle' : 'all'
   );
-  const [selectedBuildingId, setSelectedBuildingId] = useState(
-    () => loadPersistedNavState().tenBuilding || 'all'
-  );
-  const [vehicleFilter, setVehicleFilter] = useState<TenantsVehicleFilter>(
-    () => loadPersistedNavState().tenVeh || 'all'
-  );
+  const [viewMode, setViewMode] = useState<TenantsViewMode>(() => {
+    try {
+      return window.localStorage.getItem(TENANTS_VIEW_STORAGE_KEY) === 'table' ? 'table' : 'cards';
+    } catch {
+      return 'cards';
+    }
+  });
+  const [showAddTenant, setShowAddTenant] = useState(false);
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
 
+  const handleChangeViewMode = (mode: TenantsViewMode) => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem(TENANTS_VIEW_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  };
+
+  const handleResetAllFilters = useCallback(() => {
+    setSearchQuery('');
+    setSelectedDistrict('all');
+    setSelectedBuildingId('all');
+    setVehicleFilter('all');
+  }, []);
+
+  // Clear stale persisted tenant filters on mount so opening this page never stays locked on a narrow filter
   useEffect(() => {
     updatePersistedNavState({
-      tenDistrict: selectedDistrict,
-      tenBuilding: selectedBuildingId,
-      tenVeh: vehicleFilter,
+      tenDistrict: 'all',
+      tenBuilding: 'all',
+      tenVeh: 'all',
     });
-  }, [selectedDistrict, selectedBuildingId, vehicleFilter]);
+  }, []);
 
   useEffect(() => {
     if (initialVehicleOnly) {
+      setSearchQuery('');
+      setSelectedDistrict('all');
+      setSelectedBuildingId('all');
       setVehicleFilter('with_vehicle');
       onConsumeInitial?.();
     }
   }, [initialVehicleOnly, onConsumeInitial]);
 
   const buildingMap = useMemo(() => {
-    const map = new Map<string, (typeof buildings)[number]>();
+    const map = new Map<string, Building>();
     buildings.forEach((b) => map.set(b.id, b));
     return map;
   }, [buildings]);
@@ -111,93 +408,23 @@ export function TenantsPage({
     return buildings.filter((b) => getEffectiveBuildingDistrict(b) === selectedDistrict);
   }, [buildings, selectedDistrict]);
 
-  const allTenants = useMemo<TenantEntry[]>(() => {
-    const list: TenantEntry[] = [];
+  useEffect(() => {
+    if (selectedBuildingId !== 'all' && !buildings.some((b) => b.id === selectedBuildingId)) {
+      setSelectedBuildingId('all');
+    }
+  }, [buildings, selectedBuildingId]);
 
-    rooms.forEach((room) => {
-      if (room.status === 'vacant' || room.status === 'maintenance') return;
+  useEffect(() => {
+    if (selectedDistrict !== 'all' && buildings.length > 0 && buildingsInDistrict.length === 0) {
+      setSelectedDistrict('all');
+      setSelectedBuildingId('all');
+    }
+  }, [buildings.length, buildingsInDistrict.length, selectedDistrict]);
 
-      const bld = buildingMap.get(room.buildingId);
-      const buildingName = bld?.name || 'Zin Home';
-      const district = bld ? getEffectiveBuildingDistrict(bld) : '';
-
-      if (room.members && room.members.length > 0) {
-        const usedResIds = new Set<string>();
-        room.members.forEach((m, index) => {
-          const isRep = Boolean(m.isRepresentative || index === 0);
-          const resolvedName = m.fullName || (isRep ? room.tenantName : '') || 'Khách thuê';
-          const resolvedPhone = m.phone || (isRep ? room.tenantPhone : '') || '';
-          const matchedRes = findMatchingResidenceForMember(residences, {
-            buildingId: room.buildingId,
-            roomId: room.id,
-            memberId: m.id,
-            phone: resolvedPhone,
-            cccdNumber: m.cccdNumber,
-            fullName: resolvedName,
-            excludeIds: usedResIds,
-          });
-          if (matchedRes) {
-            usedResIds.add(matchedRes.id);
-          }
-
-          const vehicleType = (m.vehicleType || 'Không có xe').trim();
-          const plate = normalizeLicensePlate(m.licensePlate || '');
-          const hasVehicle =
-            (vehicleType !== '' && vehicleType !== 'Không có xe') || plate !== '';
-          list.push({
-            id: `${room.id}_${m.id || index}`,
-            memberId: m.id,
-            residenceId: matchedRes?.id || null,
-            fullName: resolvedName,
-            phone: resolvedPhone,
-            cccdNumber: matchedRes?.cccdNumber || m.cccdNumber || '',
-            vehicleType,
-            licensePlate: plate,
-            hasVehicle,
-            isRepresentative: isRep,
-            room,
-            buildingId: room.buildingId,
-            buildingName,
-            district,
-            residenceStatus: matchedRes?.status || m.residenceStatus || 'none',
-          });
-        });
-      } else if (room.tenantName.trim()) {
-        const matchedRes =
-          findMatchingResidenceForMember(residences, {
-            buildingId: room.buildingId,
-            roomId: room.id,
-            phone: room.tenantPhone,
-            fullName: room.tenantName,
-          }) || residences.find((r) => r.roomId === room.id);
-        const hasVehicle = (room.vehicleCount || 0) > 0;
-        list.push({
-          id: `${room.id}_rep`,
-          residenceId: matchedRes?.id || null,
-          fullName: room.tenantName.trim(),
-          phone: room.tenantPhone || '',
-          cccdNumber: matchedRes?.cccdNumber || '',
-          vehicleType: hasVehicle ? 'Xe máy' : 'Không có xe',
-          licensePlate: '',
-          hasVehicle,
-          isRepresentative: true,
-          room,
-          buildingId: room.buildingId,
-          buildingName,
-          district,
-          residenceStatus: matchedRes?.status || 'none',
-        });
-      }
-    });
-
-    return list.sort((a, b) => {
-      const bCmp = a.buildingName.localeCompare(b.buildingName, 'vi');
-      if (bCmp !== 0) return bCmp;
-      const rCmp = a.room.code.localeCompare(b.room.code, 'vi', { numeric: true });
-      if (rCmp !== 0) return rCmp;
-      return a.isRepresentative === b.isRepresentative ? 0 : a.isRepresentative ? -1 : 1;
-    });
-  }, [rooms, buildingMap, residences]);
+  const allTenants = useMemo<TenantEntry[]>(
+    () => buildTenantList(buildings, rooms, residences),
+    [buildings, rooms, residences]
+  );
 
   const scopedTenants = useMemo(() => {
     const allowedBuildingIds = new Set(buildingsInDistrict.map((b) => b.id));
@@ -256,105 +483,126 @@ export function TenantsPage({
     }
   };
 
-  return (
-    <div className="space-y-5">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div>
-          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
-            {vehicleFilter === 'with_vehicle'
-              ? 'Danh sách xe & Biển số'
-              : 'Danh sách người thuê'}
-          </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Tra cứu nhanh khách thuê theo tên, số điện thoại, CCCD, biển số xe và số phòng toàn hệ thống.
-          </p>
-        </div>
+  const handleTenantSaved = useCallback(
+    (info: AddedTenantInfo) => {
+      const savedBuilding = buildingMap.get(info.buildingId);
+      const savedDistrict = savedBuilding ? getEffectiveBuildingDistrict(savedBuilding) : '';
+      const districtMismatch =
+        selectedDistrict !== 'all' &&
+        (selectedDistrict === '__unassigned__'
+          ? savedDistrict !== ''
+          : savedDistrict !== selectedDistrict);
+      const buildingMismatch =
+        selectedBuildingId !== 'all' && selectedBuildingId !== info.buildingId;
+      const vehicleMismatch = vehicleFilter === 'with_vehicle' && !info.hasVehicle;
+      const hasSearch = searchQuery.trim().length > 0;
 
-        {/* Mode Switch: All Tenants vs Vehicles */}
-        <div className="inline-flex items-center p-1 rounded-xl bg-white border border-[#D9EFF1] self-start sm:self-auto shrink-0">
-          <button
-            type="button"
-            onClick={() => setVehicleFilter('all')}
-            className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              vehicleFilter === 'all'
-                ? 'bg-[#0FA9B3] text-white'
-                : 'text-slate-600 hover:text-[#0F292E]'
-            }`}
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Tất cả ({stats.total})</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setVehicleFilter('with_vehicle')}
-            className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-              vehicleFilter === 'with_vehicle'
-                ? 'bg-[#F59E0B] text-white'
-                : 'text-slate-600 hover:text-[#0F292E]'
-            }`}
-          >
-            <Bike className="w-3.5 h-3.5" />
-            <span>Có xe / Biển số ({stats.withVehicle})</span>
-          </button>
+      if (districtMismatch) setSelectedDistrict('all');
+      if (buildingMismatch || districtMismatch) setSelectedBuildingId('all');
+      if (vehicleMismatch) setVehicleFilter('all');
+      if (hasSearch) setSearchQuery('');
+    },
+    [buildingMap, selectedDistrict, selectedBuildingId, vehicleFilter, searchQuery]
+  );
+
+  const hasActiveFilter =
+    searchQuery.trim().length > 0 ||
+    selectedDistrict !== 'all' ||
+    selectedBuildingId !== 'all' ||
+    vehicleFilter !== 'all';
+
+  const isVehicleOnlyEmpty =
+    stats.total > 0 && vehicleFilter === 'with_vehicle' && searchQuery.trim().length === 0;
+
+  const defaultModalBuildingId =
+    selectedBuildingId !== 'all'
+      ? selectedBuildingId
+      : buildingsInDistrict[0]?.id || buildings[0]?.id;
+
+  return (
+    <div className="space-y-3.5 sm:space-y-4 min-w-0 max-w-full overflow-x-clip">
+      {/* Page Header */}
+      <div className="space-y-1 min-w-0">
+        <div className="flex items-center justify-between gap-2.5 min-w-0">
+          <h1 className="text-xl sm:text-[26px] font-bold tracking-tight text-[#0F292E] truncate min-w-0">
+            Danh sách người thuê
+          </h1>
+          {canEditMembers && buildings.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAddTenant(true)}
+              className="min-h-[40px] sm:min-h-[42px] px-3 sm:px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 shadow-xs transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Thêm người thuê</span>
+            </button>
+          )}
         </div>
+        <p className="text-xs sm:text-sm text-slate-500">
+          Tra cứu nhanh khách thuê theo tên, số điện thoại, CCCD, biển số xe và số phòng toàn hệ thống.
+        </p>
       </div>
 
       {/* Quick Summary Strip */}
-      <div className="grid grid-cols-3 gap-3">
-        <div className="zin-card px-4 py-3">
-          <p className="text-xs text-slate-500">Tổng người thuê</p>
-          <p className="text-xl font-bold text-[#0F292E] tabular-nums mt-0.5">{stats.total}</p>
+      <div className="grid grid-cols-3 gap-2 sm:gap-3">
+        <div className="zin-card px-3 sm:px-4 py-2.5 sm:py-3 min-w-0">
+          <p className="text-[11px] sm:text-xs text-slate-500 truncate">Tổng người thuê</p>
+          <p className="text-lg sm:text-xl font-bold text-[#0F292E] tabular-nums mt-0.5">
+            {stats.total}
+          </p>
         </div>
-        <div className="zin-card px-4 py-3">
-          <p className="text-xs text-slate-500">Xe đăng ký</p>
-          <p className="text-xl font-bold text-[#0FA9B3] tabular-nums mt-0.5">
+        <div className="zin-card px-3 sm:px-4 py-2.5 sm:py-3 min-w-0">
+          <p className="text-[11px] sm:text-xs text-slate-500 truncate">Xe đăng ký</p>
+          <p className="text-lg sm:text-xl font-bold text-[#0FA9B3] tabular-nums mt-0.5">
             {stats.withVehicle}
           </p>
         </div>
-        <div className="zin-card px-4 py-3">
-          <p className="text-xs text-slate-500">Chờ hoàn tất tạm trú</p>
-          <p className="text-xl font-bold text-[#F59E0B] tabular-nums mt-0.5">
+        <div className="zin-card px-3 sm:px-4 py-2.5 sm:py-3 min-w-0">
+          <p className="text-[11px] sm:text-xs text-slate-500 truncate">Chờ hoàn tất tạm trú</p>
+          <p className="text-lg sm:text-xl font-bold text-[#F59E0B] tabular-nums mt-0.5">
             {stats.pendingRes}
           </p>
         </div>
       </div>
 
-      {/* Search + District + Building Filters */}
-      <div className="zin-card p-4 space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-7 relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+      {/* Search + Building + District + View Mode Filters */}
+      <div className="zin-card p-3 sm:p-4 space-y-2.5 sm:space-y-3 min-w-0 max-w-full">
+        {/* Row 1: Search & Building select on one balanced row */}
+        <div className="grid grid-cols-2 gap-2 min-w-0 max-w-full">
+          <div className="relative min-w-0">
+            <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-slate-400 absolute left-2.5 sm:left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Tìm tên khách, SĐT, số CCCD, biển số xe, mã phòng..."
-              className="w-full min-h-[44px] pl-10 pr-10 py-2 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/60 focus:bg-white text-sm text-[#0F292E] placeholder:text-slate-400 focus:outline-none focus:border-[#0FA9B3]"
+              className="w-full min-w-0 max-w-full min-h-[40px] sm:min-h-[44px] pl-8 sm:pl-10 pr-8 sm:pr-10 py-2 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/60 focus:bg-white text-xs sm:text-sm text-[#0F292E] placeholder:text-slate-400 focus:outline-none focus:border-[#0FA9B3] truncate"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Xóa từ khóa tìm kiếm"
-                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 absolute right-1.5 top-1/2 -translate-y-1/2"
+                className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 absolute right-1 top-1/2 -translate-y-1/2"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </button>
             )}
           </div>
 
-          <div className="md:col-span-5">
+          <div className="min-w-0">
             <select
               value={selectedBuildingId}
               onChange={(e) => setSelectedBuildingId(e.target.value)}
               aria-label="Lọc theo tòa nhà"
-              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm font-medium text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+              className="w-full min-w-0 max-w-full min-h-[40px] sm:min-h-[44px] px-2.5 sm:px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-medium text-[#0F292E] focus:outline-none focus:border-[#0FA9B3] truncate"
             >
               <option value="all">
                 {selectedDistrict === 'all'
                   ? `Tất cả tòa nhà (${buildings.length})`
-                  : `Tất cả tòa nhà thuộc ${selectedDistrict} (${buildingsInDistrict.length})`}
+                  : selectedDistrict === '__unassigned__'
+                    ? `Tất cả tòa nhà chưa gán quận (${buildingsInDistrict.length})`
+                    : `Tất cả tòa nhà thuộc ${selectedDistrict} (${buildingsInDistrict.length})`}
               </option>
               {buildingsInDistrict.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -365,50 +613,144 @@ export function TenantsPage({
           </div>
         </div>
 
+        {/* Row 2: Dedicated District filter row */}
         {buildings.length > 0 && (
-          <DistrictFilterBar
-            buildings={buildings}
-            selectedDistrict={selectedDistrict}
-            onSelectDistrict={(d) => {
-              setSelectedDistrict(d);
-              setSelectedBuildingId('all');
-            }}
-            compact
-          />
+          <div className="min-w-0 max-w-full">
+            <DistrictFilterBar
+              buildings={buildings}
+              selectedDistrict={selectedDistrict}
+              onSelectDistrict={(d) => {
+                if (d === 'all') {
+                  handleResetAllFilters();
+                  return;
+                }
+                setSelectedDistrict(d);
+                setSelectedBuildingId('all');
+              }}
+              compact
+            />
+          </div>
         )}
-      </div>
 
-      {/* Tenant Directory Cards */}
-      {filteredTenants.length === 0 ? (
-        <div className="zin-card p-10 text-center space-y-3">
-          <Users className="w-10 h-10 text-[#0FA9B3] mx-auto" />
-          <h2 className="text-base font-bold text-[#0F292E]">
-            Không tìm thấy người thuê phù hợp
-          </h2>
-          <p className="text-sm text-slate-500 max-w-md mx-auto">
-            Thử đổi từ khóa tìm kiếm hoặc chọn tòa nhà khác để xem danh sách khách đang lưu trú.
-          </p>
-          {(searchQuery || selectedDistrict !== 'all' || selectedBuildingId !== 'all' || vehicleFilter !== 'all') && (
+        {/* Row 3: Dedicated right-aligned view mode buttons (Dạng ô / Dạng lưới) */}
+        <div className="flex items-center justify-end gap-2 min-w-0">
+          {vehicleFilter === 'with_vehicle' && (
             <button
               type="button"
-              onClick={() => {
-                setSearchQuery('');
-                setSelectedDistrict('all');
-                setSelectedBuildingId('all');
-                setVehicleFilter('all');
-              }}
-              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
+              onClick={handleResetAllFilters}
+              className="mr-auto min-h-[32px] px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
             >
-              Xóa bộ lọc
+              <Bike className="w-3.5 h-3.5 shrink-0" />
+              <span>Chỉ có xe ({stats.withVehicle})</span>
+              <X className="w-3 h-3 shrink-0" />
             </button>
           )}
+          <div
+            role="group"
+            aria-label="Chế độ hiển thị danh sách người thuê"
+            className="flex items-center justify-end gap-2 shrink-0"
+          >
+            <button
+              type="button"
+              aria-pressed={viewMode === 'cards'}
+              onClick={() => handleChangeViewMode('cards')}
+              className={`min-h-[34px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                viewMode === 'cards'
+                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                  : 'bg-[#F4FAFB] border-[#D9EFF1] text-slate-600 hover:text-[#0F292E] hover:border-[#0FA9B3]/50'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+              <span>Dạng ô</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === 'table'}
+              onClick={() => handleChangeViewMode('table')}
+              className={`min-h-[34px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                viewMode === 'table'
+                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                  : 'bg-[#F4FAFB] border-[#D9EFF1] text-slate-600 hover:text-[#0F292E] hover:border-[#0FA9B3]/50'
+              }`}
+            >
+              <Table2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Dạng lưới</span>
+            </button>
+          </div>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+      </div>
+
+      {/* Tenant Directory Cards / Grid */}
+      {filteredTenants.length === 0 ? (
+        <div className="zin-card p-8 sm:p-10 text-center space-y-3">
+          {isVehicleOnlyEmpty ? (
+            <Bike className="w-10 h-10 text-[#F59E0B] mx-auto" />
+          ) : (
+            <Users className="w-10 h-10 text-[#0FA9B3] mx-auto" />
+          )}
+          <h2 className="text-base font-bold text-[#0F292E]">
+            {isVehicleOnlyEmpty
+              ? 'Chưa có người thuê đăng ký xe'
+              : allTenants.length === 0
+                ? 'Chưa có người thuê nào'
+                : 'Không tìm thấy người thuê phù hợp'}
+          </h2>
+          <p className="text-sm text-slate-500 max-w-md mx-auto">
+            {isVehicleOnlyEmpty
+              ? `Hiện có ${stats.total} người thuê trong phạm vi đang chọn nhưng chưa ai khai báo xe hoặc biển số.`
+              : allTenants.length === 0
+                ? 'Thêm người thuê đầu tiên để đồng bộ danh sách khách, sơ đồ phòng và hồ sơ tạm trú.'
+                : 'Thử đổi từ khóa tìm kiếm hoặc chọn quận/tòa nhà khác để xem danh sách khách đang lưu trú.'}
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {isVehicleOnlyEmpty ? (
+              <button
+                type="button"
+                onClick={handleResetAllFilters}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold inline-flex items-center gap-1.5"
+              >
+                <Users className="w-4 h-4" />
+                <span>Xem tất cả người thuê ({stats.total})</span>
+              </button>
+            ) : (
+              hasActiveFilter && (
+                <button
+                  type="button"
+                  onClick={handleResetAllFilters}
+                  className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-700 text-sm font-semibold"
+                >
+                  Xóa bộ lọc
+                </button>
+              )
+            )}
+            {canEditMembers && buildings.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAddTenant(true)}
+                className={`min-h-[42px] px-4 py-2 rounded-xl text-sm font-semibold inline-flex items-center gap-1.5 ${
+                  isVehicleOnlyEmpty
+                    ? 'border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-700'
+                    : 'bg-[#0FA9B3] hover:bg-[#0B8A93] text-white'
+                }`}
+              >
+                <Plus className="w-4 h-4" />
+                <span>Thêm người thuê</span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : viewMode === 'cards' ? (
+        /* Dạng ô: Compact Card View — 2 cols on mobile, 3 cols on tablet & desktop */
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-2 sm:gap-2.5 min-w-0 max-w-full">
           {filteredTenants.map((tenant) => {
-            const resLabel =
+            const shortBuilding = tenant.buildingName.replace('Zin Home — ', '');
+            const resLabelFull =
               tenant.residenceStatus === 'none'
                 ? 'Chưa khai báo tạm trú'
+                : RESIDENCE_STATUS_LABELS[tenant.residenceStatus];
+            const resLabelCompact =
+              tenant.residenceStatus === 'none' || tenant.residenceStatus === 'unregistered'
+                ? 'Chưa khai báo'
                 : RESIDENCE_STATUS_LABELS[tenant.residenceStatus];
 
             return (
@@ -423,109 +765,125 @@ export function TenantsPage({
                     onOpenRoom(tenant.room.id, 'members');
                   }
                 }}
-                className="zin-card p-4 sm:p-5 flex flex-col justify-between gap-3.5 cursor-pointer hover:border-[#0FA9B3]/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
+                className="zin-card p-2.5 sm:p-3 flex flex-col justify-between gap-2 min-w-0 max-w-full overflow-hidden cursor-pointer hover:border-[#0FA9B3]/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
               >
-                <div className="space-y-2.5">
-                  {/* Name + Room */}
-                  <div className="flex items-start justify-between gap-2.5">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <h3 className="text-base font-bold text-[#0F292E] truncate">
-                          {tenant.fullName}
-                        </h3>
-                        {tenant.isRepresentative && (
-                          <span
-                            title="Người đại diện hợp đồng"
-                            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0B8A93]"
-                          >
-                            <UserCheck className="w-3.5 h-3.5" />
-                            <span>Đại diện</span>
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 truncate">
-                        <Building2 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
-                        <span className="font-bold text-[#0F292E]">
-                          Phòng {tenant.room.code}
-                        </span>
-                        <span aria-hidden="true">·</span>
-                        <span className="truncate">
-                          {tenant.buildingName.replace('Zin Home — ', '')}
-                        </span>
-                      </p>
-                    </div>
+                <div className="space-y-1 min-w-0">
+                  {/* Name + Representative */}
+                  <div className="flex items-center gap-1 min-w-0">
+                    <h3
+                      title={tenant.fullName}
+                      className="text-xs sm:text-sm font-bold text-[#0F292E] truncate leading-tight min-w-0"
+                    >
+                      {tenant.fullName}
+                    </h3>
+                    {tenant.isRepresentative && (
+                      <span
+                        title="Người đại diện hợp đồng"
+                        className="inline-flex items-center gap-0.5 text-[9.5px] sm:text-[10.5px] font-semibold text-[#0B8A93] whitespace-nowrap shrink-0"
+                      >
+                        <UserCheck className="w-3 h-3 shrink-0" />
+                        <span>Đại diện</span>
+                      </span>
+                    )}
                   </div>
 
-                  {/* Metadata lines (unboxed typographic style) */}
-                  <div className="space-y-1.5 text-xs text-slate-600 pt-1">
-                    <div className="flex items-center gap-2">
-                      <Bike
-                        className={`w-3.5 h-3.5 shrink-0 ${
-                          tenant.hasVehicle ? 'text-[#F59E0B]' : 'text-slate-400'
-                        }`}
-                      />
-                      {tenant.hasVehicle ? (
-                        <span className="font-medium text-[#0F292E] tabular-nums">
-                          {tenant.vehicleType}
-                          {tenant.licensePlate ? ` · Biển số ${tenant.licensePlate}` : ''}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">Không đăng ký xe</span>
-                      )}
-                    </div>
+                  {/* Room · Building */}
+                  <p
+                    title={`Phòng ${tenant.room.code} · ${shortBuilding}`}
+                    className="text-[10.5px] sm:text-xs text-slate-500 flex items-center gap-1 min-w-0 truncate leading-tight"
+                  >
+                    <Building2 className="w-3 h-3 text-[#0FA9B3] shrink-0" />
+                    <span className="font-bold text-[#0F292E] whitespace-nowrap shrink-0">
+                      <span className="sm:hidden">P.{tenant.room.code}</span>
+                      <span className="hidden sm:inline">Phòng {tenant.room.code}</span>
+                    </span>
+                    <span aria-hidden="true" className="shrink-0">
+                      ·
+                    </span>
+                    <span className="truncate">{shortBuilding}</span>
+                  </p>
 
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <FileCheck2 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
-                      <span className={`font-semibold ${RESIDENCE_TEXT_CLASS[tenant.residenceStatus]}`}>
-                        {resLabel}
+                  {/* Vehicle */}
+                  <div className="flex items-center gap-1 text-[10.5px] sm:text-xs min-w-0 leading-tight pt-0.5">
+                    <Bike
+                      className={`w-3 h-3 shrink-0 ${
+                        tenant.hasVehicle ? 'text-[#F59E0B]' : 'text-slate-400'
+                      }`}
+                    />
+                    {tenant.hasVehicle ? (
+                      <span
+                        title={`${tenant.vehicleType}${tenant.licensePlate ? ` · ${tenant.licensePlate}` : ''}`}
+                        className="font-medium text-[#0F292E] tabular-nums truncate min-w-0"
+                      >
+                        <span className="sm:hidden">
+                          {tenant.licensePlate || tenant.vehicleType}
+                        </span>
+                        <span className="hidden sm:inline">
+                          {tenant.vehicleType}
+                          {tenant.licensePlate ? ` · ${tenant.licensePlate}` : ''}
+                        </span>
                       </span>
-                      {tenant.cccdNumber && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono tabular-nums text-slate-600">
-                            CCCD {tenant.cccdNumber}
-                          </span>
-                        </>
-                      )}
-                    </div>
+                    ) : (
+                      <span className="text-slate-400 truncate">Không có xe</span>
+                    )}
+                  </div>
+
+                  {/* Residence Status */}
+                  <div className="flex items-center gap-1 text-[10.5px] sm:text-xs min-w-0 leading-tight">
+                    <FileCheck2
+                      className={`w-3 h-3 shrink-0 ${RESIDENCE_TEXT_CLASS[tenant.residenceStatus]}`}
+                    />
+                    <span
+                      title={resLabelFull}
+                      className={`font-semibold truncate min-w-0 ${RESIDENCE_TEXT_CLASS[tenant.residenceStatus]}`}
+                    >
+                      <span className="sm:hidden">{resLabelCompact}</span>
+                      <span className="hidden sm:inline">{resLabelFull}</span>
+                    </span>
                   </div>
                 </div>
 
-                {/* Footer Actions: Call / Copy / Room Detail */}
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                  {tenant.phone ? (
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="text-xs font-semibold text-[#0F292E] tabular-nums truncate">
-                        {tenant.phone}
+                {/* Phone + Compact Actions */}
+                <div className="pt-1.5 border-t border-slate-100 space-y-1.5 min-w-0">
+                  <div className="flex items-center justify-between gap-1 min-w-0">
+                    {tenant.phone ? (
+                      <>
+                        <span className="text-[10.5px] sm:text-xs font-semibold text-[#0F292E] tabular-nums truncate min-w-0">
+                          {tenant.phone}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <a
+                            href={`tel:${tenant.phone.replace(/\s+/g, '')}`}
+                            onClick={(e) => e.stopPropagation()}
+                            aria-label={`Gọi ${tenant.fullName}`}
+                            title="Gọi điện"
+                            className="w-6 h-6 sm:w-7 sm:h-7 rounded-md border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0FA9B3] inline-flex items-center justify-center transition-colors shrink-0"
+                          >
+                            <Phone className="w-3 h-3" />
+                          </a>
+                          <button
+                            type="button"
+                            onClick={(e) => handleCopyPhone(e, tenant)}
+                            aria-label={`Sao chép SĐT ${tenant.fullName}`}
+                            title="Copy SĐT / Zalo"
+                            className="w-6 h-6 sm:w-7 sm:h-7 rounded-md border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-600 inline-flex items-center justify-center transition-colors shrink-0"
+                          >
+                            {copiedPhoneId === tenant.id ? (
+                              <Check className="w-3 h-3 text-[#0FA9B3]" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <span className="text-[10.5px] sm:text-xs text-slate-400 truncate">
+                        Chưa có SĐT
                       </span>
-                      <a
-                        href={`tel:${tenant.phone.replace(/\s+/g, '')}`}
-                        onClick={(e) => e.stopPropagation()}
-                        aria-label={`Gọi ${tenant.fullName}`}
-                        title="Gọi điện"
-                        className="min-h-[36px] min-w-[36px] rounded-lg border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0FA9B3] inline-flex items-center justify-center transition-colors shrink-0"
-                      >
-                        <Phone className="w-3.5 h-3.5" />
-                      </a>
-                      <button
-                        type="button"
-                        onClick={(e) => handleCopyPhone(e, tenant)}
-                        aria-label={`Sao chép SĐT ${tenant.fullName}`}
-                        title="Copy SĐT / Zalo"
-                        className="min-h-[36px] min-w-[36px] rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-600 inline-flex items-center justify-center transition-colors shrink-0"
-                      >
-                        {copiedPhoneId === tenant.id ? (
-                          <Check className="w-3.5 h-3.5 text-[#0FA9B3]" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  ) : (
-                    <span className="text-xs text-slate-400">Chưa có SĐT</span>
-                  )}
+                    )}
+                  </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
                     {onOpenResidence && activePermissions.residence.view && (
                       <button
                         type="button"
@@ -541,13 +899,13 @@ export function TenantsPage({
                             cccdNumber: tenant.cccdNumber,
                           });
                         }}
-                        className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0B8A93] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                        className="min-h-[28px] sm:min-h-[30px] px-1.5 sm:px-2 py-0.5 rounded-md border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0B8A93] text-[10px] sm:text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                       >
-                        <IdCard className="w-3.5 h-3.5" />
+                        <IdCard className="w-3 h-3 shrink-0" />
                         <span>Tạm trú</span>
                       </button>
                     )}
-                    <span className="text-xs font-semibold text-[#0FA9B3] whitespace-nowrap">
+                    <span className="text-[10.5px] sm:text-xs font-semibold text-[#0FA9B3] whitespace-nowrap shrink-0 ml-auto">
                       Phòng →
                     </span>
                   </div>
@@ -556,6 +914,205 @@ export function TenantsPage({
             );
           })}
         </div>
+      ) : (
+        /* Dạng lưới: Excel-style bordered table inside internal horizontal scroll wrapper */
+        <div className="zin-card overflow-hidden min-w-0 max-w-full">
+          <div className="w-full max-w-full overflow-x-auto max-h-[70vh] overflow-y-auto">
+            <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="bg-[#E6F7F8] text-[#0F292E]">
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
+                  >
+                    Họ tên
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
+                  >
+                    Phòng · Tòa
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
+                  >
+                    SĐT
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
+                  >
+                    Xe
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
+                  >
+                    Tạm trú
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap text-right"
+                  >
+                    Thao tác
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredTenants.map((tenant) => {
+                  const shortBuilding = tenant.buildingName.replace('Zin Home — ', '');
+                  const resLabel =
+                    tenant.residenceStatus === 'none'
+                      ? 'Chưa khai báo tạm trú'
+                      : RESIDENCE_STATUS_LABELS[tenant.residenceStatus];
+
+                  return (
+                    <tr
+                      key={tenant.id}
+                      onClick={() => onOpenRoom(tenant.room.id, 'members')}
+                      className="odd:bg-white even:bg-[#F9FCFD] hover:bg-[#EDF8F9] transition-colors cursor-pointer"
+                    >
+                      {/* Họ tên + Đại diện */}
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="font-bold text-[#0F292E]">{tenant.fullName}</span>
+                          {tenant.isRepresentative && (
+                            <span
+                              title="Người đại diện hợp đồng"
+                              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#0B8A93]"
+                            >
+                              <UserCheck className="w-3 h-3 shrink-0" />
+                              <span>Đại diện</span>
+                            </span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* Phòng · Tòa */}
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap text-slate-600">
+                        <span className="font-bold text-[#0F292E]">P.{tenant.room.code}</span>
+                        <span aria-hidden="true" className="mx-1 text-slate-400">
+                          ·
+                        </span>
+                        <span>{shortBuilding}</span>
+                      </td>
+
+                      {/* SĐT */}
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap">
+                        {tenant.phone ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className="font-semibold text-[#0F292E] tabular-nums">
+                              {tenant.phone}
+                            </span>
+                            <a
+                              href={`tel:${tenant.phone.replace(/\s+/g, '')}`}
+                              onClick={(e) => e.stopPropagation()}
+                              aria-label={`Gọi ${tenant.fullName}`}
+                              title="Gọi điện"
+                              className="w-6 h-6 rounded border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0FA9B3] inline-flex items-center justify-center transition-colors shrink-0"
+                            >
+                              <Phone className="w-3 h-3" />
+                            </a>
+                            <button
+                              type="button"
+                              onClick={(e) => handleCopyPhone(e, tenant)}
+                              aria-label={`Sao chép SĐT ${tenant.fullName}`}
+                              title="Copy SĐT / Zalo"
+                              className="w-6 h-6 rounded border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-600 inline-flex items-center justify-center transition-colors shrink-0"
+                            >
+                              {copiedPhoneId === tenant.id ? (
+                                <Check className="w-3 h-3 text-[#0FA9B3]" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">Chưa có SĐT</span>
+                        )}
+                      </td>
+
+                      {/* Xe */}
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap">
+                        {tenant.hasVehicle ? (
+                          <div className="inline-flex items-center gap-1 font-medium text-[#0F292E] tabular-nums">
+                            <Bike className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+                            <span>
+                              {tenant.vehicleType}
+                              {tenant.licensePlate ? ` · ${tenant.licensePlate}` : ''}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">Không có xe</span>
+                        )}
+                      </td>
+
+                      {/* Tạm trú */}
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <FileCheck2
+                            className={`w-3.5 h-3.5 shrink-0 ${RESIDENCE_TEXT_CLASS[tenant.residenceStatus]}`}
+                          />
+                          <span
+                            className={`font-semibold ${RESIDENCE_TEXT_CLASS[tenant.residenceStatus]}`}
+                          >
+                            {resLabel}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Thao tác */}
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap text-right">
+                        <div className="inline-flex items-center justify-end gap-2">
+                          {onOpenResidence && activePermissions.residence.view && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenResidence({
+                                  residenceId: tenant.residenceId || null,
+                                  buildingId: tenant.buildingId,
+                                  roomId: tenant.room.id,
+                                  memberId: tenant.memberId || null,
+                                  tenantName: tenant.fullName,
+                                  phone: tenant.phone,
+                                  cccdNumber: tenant.cccdNumber,
+                                });
+                              }}
+                              className="min-h-[28px] px-2 py-0.5 rounded-md border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0B8A93] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <IdCard className="w-3 h-3 shrink-0" />
+                              <span>Tạm trú</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenRoom(tenant.room.id, 'members');
+                            }}
+                            className="min-h-[28px] px-1.5 py-0.5 text-xs font-semibold text-[#0FA9B3] hover:text-[#0B8A93] whitespace-nowrap"
+                          >
+                            Phòng -&gt;
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {showAddTenant && canEditMembers && buildings.length > 0 && (
+        <AddTenantModal
+          defaultBuildingId={defaultModalBuildingId}
+          onSaved={handleTenantSaved}
+          onClose={() => setShowAddTenant(false)}
+        />
       )}
     </div>
   );

@@ -162,6 +162,9 @@ function MainAppContent() {
         return;
       }
       if (!permittedTabs.includes(nextTab)) return;
+      if (nextTab === 'tenants') {
+        setTargetTenantsVehicleOnly(false);
+      }
       setActiveTab(nextTab);
       updatePersistedNavState({ tab: nextTab });
     },
@@ -223,7 +226,12 @@ function MainAppContent() {
   const handleOpenVehicles = () => {
     if (isSeoLocked || (!activePermissions.rooms.view && !activePermissions.residence.view)) return;
     setTargetTenantsVehicleOnly(true);
-    updatePersistedNavState({ tab: 'tenants', tenVeh: 'with_vehicle' });
+    updatePersistedNavState({
+      tab: 'tenants',
+      tenDistrict: 'all',
+      tenBuilding: 'all',
+      tenVeh: 'all',
+    });
     setActiveTab('tenants');
   };
 

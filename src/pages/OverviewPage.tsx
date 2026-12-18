@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Bell,
-  Bike,
   Building2,
   CalendarClock,
   CalendarRange,
@@ -113,7 +112,6 @@ export function OverviewPage({
   onOpenResidence,
   onOpenRoom,
   onOpenQuickExcel,
-  onOpenVehicles,
   onOpenAddBuilding,
 }: OverviewPageProps) {
   const {
@@ -1181,7 +1179,7 @@ export function OverviewPage({
         onNavigate('seo_portal');
       },
     },
-    // Hàng 2: Tạm trú & CCCD, Danh sách xe, Lịch sử phòng, Tòa nhà
+    // Hàng 2+: Tạm trú & CCCD, Lịch sử phòng, Tòa nhà, Cổ đông, Tài khoản của tôi
     {
       id: 'residence',
       label: 'Tạm trú & CCCD',
@@ -1193,23 +1191,6 @@ export function OverviewPage({
           return;
         }
         onNavigate('residence');
-      },
-    },
-    {
-      id: 'vehicles',
-      label: 'Danh sách xe',
-      icon: Bike,
-      boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
-      onClick: () => {
-        if (!canViewRooms && !canViewResidence) {
-          showToast('Tài khoản chưa được cấp quyền xem Danh sách xe');
-          return;
-        }
-        if (onOpenVehicles) {
-          onOpenVehicles();
-        } else {
-          onNavigate('tenants');
-        }
       },
     },
     {
