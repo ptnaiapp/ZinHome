@@ -1035,7 +1035,7 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
       const contractDays = getDaysUntil(
         typeof r.contractEnd === 'string' ? r.contractEnd : fallback?.contractEnd ?? ''
       );
-      const inWindow = contractDays !== null && contractDays >= 1 && contractDays <= 30;
+      const inWindow = contractDays !== null && contractDays >= 0 && contractDays <= 30;
       if (status === 'vacant' && !inWindow) return false;
       return Boolean(r.renewalConfirmed ?? fallback?.renewalConfirmed ?? false);
     })(),
@@ -1043,7 +1043,7 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
       const contractDays = getDaysUntil(
         typeof r.contractEnd === 'string' ? r.contractEnd : fallback?.contractEnd ?? ''
       );
-      const inWindow = contractDays !== null && contractDays >= 1 && contractDays <= 30;
+      const inWindow = contractDays !== null && contractDays >= 0 && contractDays <= 30;
       if (status === 'vacant' && !inWindow) return false;
       return Boolean(r.newTenantDeposited ?? fallback?.newTenantDeposited ?? false);
     })(),
@@ -3458,7 +3458,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       );
       const nextContractDays = cleanContractEnd ? getDaysUntil(cleanContractEnd) : null;
       const inRenewalWindow30 =
-        nextContractDays !== null && nextContractDays >= 1 && nextContractDays <= 30;
+        nextContractDays !== null && nextContractDays >= 0 && nextContractDays <= 30;
       const extendedBeyond30 = Boolean(
         nextContractDays !== null &&
           nextContractDays > 30 &&

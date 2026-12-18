@@ -45,21 +45,16 @@ import {
   AccountStatus,
   Building,
   BuildingScopeMode,
-  Room,
+  SeoAndVacantBuildingGroup,
+  SeoAndVacantRoomEntry,
   StaffAccount,
   foldVietnameseText,
-  formatBuildingWaterDefaultLabel,
+  formatSeoVacantCountLabel,
   formatVND,
-  getDefaultFloorLabel,
   getEffectiveBuildingDistrict,
-  getEffectiveBuildingFloors,
-  getEffectiveRoomSeoCommission,
-  getRoomSeoAvailability,
-  getRoomSeoImages,
-  isRoomNewlyUpdatedForSeo,
+  getSeoAndVacantRooms,
   isSeoRestrictedAccount,
   isSeoTeamLeader,
-  resolveRoomWaterConfig,
 } from '../types';
 import {
   loadPersistedNavState,
@@ -72,50 +67,8 @@ type SeoPortalSubTab = 'listings' | 'team' | 'profile';
 type SeoPriceFilter = 'all' | 'under_4m' | '4m_to_6m' | 'over_6m';
 type SeoAvailabilityFilter = 'all' | 'vacant_now' | 'expiring_soon';
 
-interface SeoVacantRoomPublic {
-  id: string;
-  buildingId: string;
-  code: string;
-  floor: number;
-  floorLabel: string;
-  sortOrder?: number;
-  area: number;
-  rentPrice: number;
-  waterLabel: string;
-  hasCustomWater: boolean;
-  serviceFee: number;
-  images: string[];
-  description: string;
-  seoCommission: string;
-  seoUpdatedAt: string;
-  isNew: boolean;
-  seoKind: 'vacant' | 'expiring_soon';
-  daysLeft: number | null;
-  availableFromDisplay: string;
-}
-
-interface SeoBuildingPublicGroup {
-  id: string;
-  name: string;
-  address: string;
-  district: string;
-  elecPrice: number;
-  waterLabel: string;
-  serviceFee: number;
-  parkingFee: number;
-  freeVehiclesPerRoom: number;
-  amenitiesNote: string;
-  seoCommission: string;
-  images: string[];
-  latestSeoUpdatedAt: string;
-  rooms: SeoVacantRoomPublic[];
-}
-
-function formatWaterUnit(mode: 'meter' | 'per_person' | 'per_room', price: number): string {
-  if (mode === 'per_person') return `${formatVND(price)}/người`;
-  if (mode === 'per_room') return `${formatVND(price)}/phòng`;
-  return `${formatVND(price)}/m³`;
-}
+type SeoVacantRoomPublic = SeoAndVacantRoomEntry;
+type SeoBuildingPublicGroup = SeoAndVacantBuildingGroup;
 
 function sanitizeBuildingParkingLabel(
   parkingFee: number,
@@ -211,193 +164,16 @@ export function SeoPortalPage() {
   }, [selectedDistrict, selectedBuildingId, priceFilter]);
 
   /**
-   * STRICT SANITIZATION & REAL-TIME VISIBILITY LAYER:
-   * - Only shows buildings within the user's scoped `buildings` list.
-   * - Shows vacant rooms (`seoEnabled !== false`) AND occupied/expiring rooms at ≤ 23 days
-   *   when neither `renewalConfirmed` nor `newTenantDeposited` is set.
-   * - Automatically strips tenant details, contracts, debt/overdue alerts,
-   *   residence records, landlord info, and internal financials.
+   * SINGLE SOURCE OF TRUTH (shared with OverviewPage "Danh sách phòng trống"):
+   * Uses `getSeoAndVacantRooms(buildings, rooms)` so counts and statuses always match 100%.
    */
-  const { allVacantBuildingGroups, districtSourceBuildings } = useMemo(() => {
-    const buildingById = new Map<string, Building>(buildings.map((b) => [b.id, b]));
-    const seoRoomsByBuilding = new Map<
-      string,
-      Array<{ room: Room; seoKind: 'vacant' | 'expiring_soon'; daysLeft: number | null; availableFromDisplay: string }>
-    >();
-
-    rooms.forEach((room) => {
-      if (!buildingById.has(room.buildingId)) return;
-      const seoAvail = getRoomSeoAvailability(room);
-      if (!seoAvail.available || seoAvail.kind === 'none') return;
-      const bucket = seoRoomsByBuilding.get(room.buildingId) || [];
-      bucket.push({
-        room,
-        seoKind: seoAvail.kind,
-        daysLeft: seoAvail.daysLeft,
-        availableFromDisplay: seoAvail.availableFromDisplay,
-      });
-      seoRoomsByBuilding.set(room.buildingId, bucket);
-    });
-
-    const groups: SeoBuildingPublicGroup[] = [];
-    const sourceBuildingsWithVacants: Building[] = [];
-
-    seoRoomsByBuilding.forEach((rawEntries, buildingId) => {
-      const bld = buildingById.get(buildingId);
-      if (!bld || rawEntries.length === 0) return;
-
-      sourceBuildingsWithVacants.push(bld);
-
-      const effectiveFloors = getEffectiveBuildingFloors(
-        bld,
-        rawEntries.map((entry) => entry.room)
-      );
-      const floorLabelMap = new Map<number, string>(
-        effectiveFloors.map((f) => [f.floor, f.name])
-      );
-
-      const buildingWaterLabel = formatBuildingWaterDefaultLabel(bld);
-      const elecPrice = Math.max(0, Number(bld.defaultElecPrice ?? 3800) || 0);
-      const buildingServiceFee = Math.max(0, Number(bld.defaultServiceFee ?? 0) || 0);
-      const parkingFee = Math.max(
-        0,
-        Number(bld.vehicleFee ?? bld.defaultParkingFee ?? 0) || 0
-      );
-      const freeVehiclesPerRoom = Math.max(
-        0,
-        Math.round(Number(bld.freeVehiclesPerRoom ?? 0) || 0)
-      );
-
-      const sanitizedRooms: SeoVacantRoomPublic[] = rawEntries
-        .map(({ room: r, seoKind, daysLeft, availableFromDisplay }) => {
-          const waterCfg = resolveRoomWaterConfig(r, bld);
-          const hasCustomWater = waterCfg.isCustomMode || waterCfg.isCustomPrice;
-          const roomWaterLabel = hasCustomWater
-            ? formatWaterUnit(waterCfg.mode, waterCfg.unitPrice)
-            : buildingWaterLabel;
-
-          return {
-            id: r.id,
-            buildingId: r.buildingId,
-            code: r.code,
-            floor: r.floor,
-            floorLabel: floorLabelMap.get(r.floor) || getDefaultFloorLabel(r.floor),
-            sortOrder: r.sortOrder,
-            area: Math.max(0, Number(r.area) || 0),
-            rentPrice: Math.max(0, Number(r.rentPrice) || 0),
-            waterLabel: roomWaterLabel,
-            hasCustomWater,
-            serviceFee:
-              r.serviceFee !== undefined && r.serviceFee !== null && r.serviceFee >= 0
-                ? Number(r.serviceFee)
-                : buildingServiceFee,
-            images: getRoomSeoImages(r, bld),
-            description: (r.description || '').trim(),
-            seoCommission: getEffectiveRoomSeoCommission(r, bld),
-            seoUpdatedAt: (r.seoUpdatedAt || '').trim(),
-            isNew: isRoomNewlyUpdatedForSeo(r, 48),
-            seoKind,
-            daysLeft,
-            availableFromDisplay,
-          };
-        })
-        .sort((a, b) => {
-          // Urgent expiring-soon rooms sorted nearest-first; vacant rooms sorted by Mới / update time
-          if (a.seoKind !== b.seoKind) {
-            return a.seoKind === 'vacant' ? -1 : 1;
-          }
-          if (a.seoKind === 'expiring_soon' && b.seoKind === 'expiring_soon') {
-            const aDays = a.daysLeft ?? Number.MAX_SAFE_INTEGER;
-            const bDays = b.daysLeft ?? Number.MAX_SAFE_INTEGER;
-            if (aDays !== bDays) return aDays - bDays;
-          }
-          if (a.isNew !== b.isNew) return a.isNew ? -1 : 1;
-          if (a.seoUpdatedAt !== b.seoUpdatedAt) {
-            return b.seoUpdatedAt.localeCompare(a.seoUpdatedAt);
-          }
-          if (a.floor !== b.floor) return a.floor - b.floor;
-          const aOrder =
-            typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
-          const bOrder =
-            typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
-          if (aOrder !== bOrder) return aOrder - bOrder;
-          return a.code.localeCompare(b.code, 'vi', { numeric: true, sensitivity: 'base' });
-        });
-
-      const latestSeoUpdatedAt = sanitizedRooms.reduce(
-        (latest, rm) => (rm.seoUpdatedAt > latest ? rm.seoUpdatedAt : latest),
-        ''
-      );
-
-      const rawBuildingImages = Array.isArray(bld.images)
-        ? bld.images.map((u) => (u || '').trim()).filter(Boolean)
-        : [];
-      const coverIdx = Math.min(
-        Math.max(0, Number(bld.coverImageIndex) || 0),
-        Math.max(0, rawBuildingImages.length - 1)
-      );
-      const orderedBuildingImages =
-        rawBuildingImages.length > 1 && coverIdx > 0
-          ? [
-              rawBuildingImages[coverIdx],
-              ...rawBuildingImages.filter((_, idx) => idx !== coverIdx),
-            ]
-          : rawBuildingImages;
-
-      groups.push({
-        id: bld.id,
-        name: bld.name || 'Zin Home',
-        address: (bld.address || '').trim(),
-        district: getEffectiveBuildingDistrict(bld),
-        elecPrice,
-        waterLabel: buildingWaterLabel,
-        serviceFee: buildingServiceFee,
-        parkingFee,
-        freeVehiclesPerRoom,
-        amenitiesNote: (bld.operationNote || '').trim(),
-        seoCommission: (bld.seoCommission || '').trim(),
-        images: orderedBuildingImages,
-        latestSeoUpdatedAt,
-        rooms: sanitizedRooms,
-      });
-    });
-
-    groups.sort((a, b) => {
-      const aHasNew = a.rooms.some((r) => r.isNew);
-      const bHasNew = b.rooms.some((r) => r.isNew);
-      if (aHasNew !== bHasNew) return aHasNew ? -1 : 1;
-      if (a.latestSeoUpdatedAt !== b.latestSeoUpdatedAt) {
-        return b.latestSeoUpdatedAt.localeCompare(a.latestSeoUpdatedAt);
-      }
-      return a.name.localeCompare(b.name, 'vi', { numeric: true, sensitivity: 'base' });
-    });
-
-    return {
-      allVacantBuildingGroups: groups,
-      districtSourceBuildings: sourceBuildingsWithVacants,
-    };
-  }, [buildings, rooms]);
-
-  const { totalNewRoomsCount, totalVacantNowCount, totalExpiringSoonCount } = useMemo(() => {
-    let newCount = 0;
-    let vacantNow = 0;
-    let expiringSoon = 0;
-    allVacantBuildingGroups.forEach((g) => {
-      g.rooms.forEach((r) => {
-        if (r.isNew) newCount += 1;
-        if (r.seoKind === 'expiring_soon') {
-          expiringSoon += 1;
-        } else {
-          vacantNow += 1;
-        }
-      });
-    });
-    return {
-      totalNewRoomsCount: newCount,
-      totalVacantNowCount: vacantNow,
-      totalExpiringSoonCount: expiringSoon,
-    };
-  }, [allVacantBuildingGroups]);
+  const {
+    groups: allVacantBuildingGroups,
+    sourceBuildings: districtSourceBuildings,
+    newCount: totalNewRoomsCount,
+    vacantCount: totalVacantNowCount,
+    expiringSoonCount: totalExpiringSoonCount,
+  } = useMemo(() => getSeoAndVacantRooms(buildings, rooms), [buildings, rooms]);
 
   const districtMatchedGroups = useMemo(() => {
     if (selectedDistrict === 'all') return allVacantBuildingGroups;
@@ -515,9 +291,15 @@ export function SeoPortalPage() {
     const serviceText =
       serviceFeeValue > 0 ? `${formatVND(serviceFeeValue)}/tháng` : 'Miễn phí';
 
-    const isExpiringSoon = room.seoKind === 'expiring_soon' && room.daysLeft !== null;
+    const isExpiringSoon = room.seoKind === 'expiring_soon';
     const moveInLine = isExpiringSoon
-      ? `Thời gian nhận phòng: Từ ngày ${room.availableFromDisplay} (còn ${room.daysLeft} ngày)`
+      ? room.daysLeft !== null && room.availableFromDisplay
+        ? `Thời gian nhận phòng: Từ ngày ${room.availableFromDisplay} (${
+            room.daysLeft === 0 ? 'hôm nay' : `còn ${room.daysLeft} ngày`
+          })`
+        : room.availableFromDisplay
+          ? `Thời gian nhận phòng: Từ ngày ${room.availableFromDisplay}`
+          : 'Tình trạng: Phòng sắp trống (liên hệ xác nhận ngày nhận phòng)'
       : null;
 
     const lines = [
@@ -562,8 +344,14 @@ export function SeoPortalPage() {
         r.floorLabel,
         r.area > 0 ? `${r.area} m²` : null,
         `${formatVND(r.rentPrice)}/tháng`,
-        r.seoKind === 'expiring_soon' && r.daysLeft !== null
-          ? `Nhận phòng từ ${r.availableFromDisplay} (còn ${r.daysLeft} ngày)`
+        r.seoKind === 'expiring_soon'
+          ? r.daysLeft !== null && r.availableFromDisplay
+            ? `Nhận phòng từ ${r.availableFromDisplay} (${
+                r.daysLeft === 0 ? 'hôm nay' : `còn ${r.daysLeft} ngày`
+              })`
+            : r.availableFromDisplay
+              ? `Nhận phòng từ ${r.availableFromDisplay}`
+              : 'Sắp trống'
           : 'Ở ngay',
       ]
         .filter(Boolean)
@@ -925,13 +713,7 @@ export function SeoPortalPage() {
                           {(() => {
                             const vCount = group.rooms.filter((rm) => rm.seoKind === 'vacant').length;
                             const eCount = group.rooms.length - vCount;
-                            if (vCount > 0 && eCount > 0) {
-                              return `${vCount} trống ngay · ${eCount} sắp trống`;
-                            }
-                            if (eCount > 0) {
-                              return `${eCount} phòng sắp trống`;
-                            }
-                            return `${vCount} phòng trống`;
+                            return formatSeoVacantCountLabel(vCount, eCount);
                           })()}
                         </span>
                       </div>
@@ -1153,10 +935,16 @@ export function SeoPortalPage() {
 
                             {/* Top-left New / Expiring / Photo Count Badges */}
                             <div className="absolute top-2.5 left-2.5 right-2.5 flex flex-wrap items-center gap-1.5 pointer-events-none">
-                              {room.seoKind === 'expiring_soon' && room.daysLeft !== null ? (
+                              {room.seoKind === 'expiring_soon' ? (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F59E0B] text-white text-[11px] font-extrabold shadow-sm tabular-nums">
                                   <CalendarClock className="w-3 h-3" />
-                                  <span>Sắp trống · Còn {room.daysLeft} ngày</span>
+                                  <span>
+                                    {room.daysLeft === 0
+                                      ? 'Sắp trống · Hôm nay'
+                                      : room.daysLeft !== null
+                                        ? `Sắp trống · Còn ${room.daysLeft} ngày`
+                                        : 'Sắp trống'}
+                                  </span>
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#0FA9B3] text-white text-[11px] font-extrabold shadow-sm">
@@ -1286,11 +1074,23 @@ export function SeoPortalPage() {
                             </div>
 
                             {/* Expiring Soon Availability Badge */}
-                            {room.seoKind === 'expiring_soon' && room.daysLeft !== null && (
+                            {room.seoKind === 'expiring_soon' && (
                               <div className="rounded-xl bg-[#FEF3C7] border border-[#F59E0B]/60 px-3 py-2 flex items-center gap-2 text-xs font-bold text-[#92400E] tabular-nums">
                                 <CalendarClock className="w-4 h-4 text-[#D97706] shrink-0" />
                                 <span>
-                                  Sắp trống · Còn {room.daysLeft} ngày (Từ {room.availableFromDisplay})
+                                  {room.daysLeft === 0
+                                    ? `Sắp trống · Hết hạn hôm nay${
+                                        room.availableFromDisplay
+                                          ? ` (${room.availableFromDisplay})`
+                                          : ''
+                                      }`
+                                    : room.daysLeft !== null
+                                      ? `Sắp trống · Còn ${room.daysLeft} ngày${
+                                          room.availableFromDisplay
+                                            ? ` (Từ ${room.availableFromDisplay})`
+                                            : ''
+                                        }`
+                                      : 'Sắp trống · Liên hệ xác nhận ngày nhận phòng'}
                                 </span>
                               </div>
                             )}

@@ -160,6 +160,10 @@ export function BuildingDetailModal({
     freeVehiclesPerRoom: building.freeVehiclesPerRoom ?? 0,
     vehicleFee: building.vehicleFee ?? building.defaultParkingFee ?? 0,
   }));
+  const [floorsInput, setFloorsInput] = useState<string>(() =>
+    String(Math.max(1, Number(building.totalFloors) || 1))
+  );
+  const [floorsError, setFloorsError] = useState<string>('');
   const [slideIdx, setSlideIdx] = useState<number>(building.coverImageIndex || 0);
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [floorPlanUrlInput, setFloorPlanUrlInput] = useState('');
@@ -200,6 +204,8 @@ export function BuildingDetailModal({
       vehicleFee: liveBuilding.vehicleFee ?? liveBuilding.defaultParkingFee ?? prev.vehicleFee,
       defaultParkingFee: liveBuilding.defaultParkingFee,
     }));
+    setFloorsInput(String(Math.max(1, Number(liveBuilding.totalFloors) || 1)));
+    setFloorsError('');
   }, [
     liveBuilding.floors,
     liveBuilding.totalFloors,
@@ -257,11 +263,87 @@ export function BuildingDetailModal({
     [draft, buildingRooms]
   );
 
+  const floorSafetyInfo = useMemo(() => {
+    const roomsCountByFloor = new Map<number, number>();
+    buildingRooms.forEach((rm) => {
+      const f = Number.isNaN(Number(rm.floor)) ? 1 : Math.max(0, Math.round(Number(rm.floor)));
+      roomsCountByFloor.set(f, (roomsCountByFloor.get(f) || 0) + 1);
+    });
+
+    const highestOccupiedFloorIdx = effectiveFloors.reduce((lastIdx, fl, idx) => {
+      return (roomsCountByFloor.get(fl.floor) || 0) > 0 ? idx : lastIdx;
+    }, -1);
+
+    const minSafeFloors = highestOccupiedFloorIdx >= 0 ? highestOccupiedFloorIdx + 1 : 1;
+    const rawTrimmed = floorsInput.trim();
+    const parsedValue = rawTrimmed ? Number(rawTrimmed) : null;
+    const isBelowOccupied =
+      parsedValue !== null &&
+      Number.isFinite(parsedValue) &&
+      parsedValue >= 1 &&
+      parsedValue < minSafeFloors;
+
+    const affectedOccupiedFloors = isBelowOccupied
+      ? effectiveFloors
+          .slice(parsedValue)
+          .map((fl) => ({ ...fl, count: roomsCountByFloor.get(fl.floor) || 0 }))
+          .filter((fl) => fl.count > 0)
+      : [];
+
+    const affectedEmptyFloors =
+      parsedValue !== null &&
+      Number.isFinite(parsedValue) &&
+      parsedValue >= 1 &&
+      parsedValue < effectiveFloors.length &&
+      !isBelowOccupied
+        ? effectiveFloors.slice(parsedValue)
+        : [];
+
+    return {
+      roomsCountByFloor,
+      minSafeFloors,
+      isBelowOccupied,
+      affectedOccupiedFloors,
+      affectedEmptyFloors,
+    };
+  }, [buildingRooms, effectiveFloors, floorsInput]);
+
   const alerts = useMemo(() => getBuildingAlerts(draft), [draft]);
 
   const persistDraftImmediate = async (next: Building) => {
     setDraft(next);
     await saveBuilding(next, false);
+  };
+
+  const buildFloorsForTotal = (targetTotal: number) => {
+    const normalizedExisting = normalizeBuildingFloors(draft.floors);
+    const baseFloors = normalizedExisting.length > 0 ? normalizedExisting : effectiveFloors;
+
+    if (targetTotal > baseFloors.length) {
+      if (normalizedExisting.length === 0 && targetTotal >= effectiveFloors.length) {
+        return draft.floors;
+      }
+      const floorSet = new Set(baseFloors.map((f) => f.floor));
+      const nextFloors = [...baseFloors];
+      let candidate = 1;
+      while (nextFloors.length < targetTotal && candidate <= 99) {
+        if (!floorSet.has(candidate)) {
+          floorSet.add(candidate);
+          nextFloors.push({
+            floor: candidate,
+            name: getDefaultFloorLabel(candidate),
+          });
+        }
+        candidate += 1;
+      }
+      return nextFloors.sort((a, b) => a.floor - b.floor);
+    }
+
+    if (targetTotal < baseFloors.length) {
+      return baseFloors.slice(0, targetTotal);
+    }
+
+    return draft.floors;
   };
 
   const handleSaveAll = async (e?: React.FormEvent) => {
@@ -270,6 +352,97 @@ export function BuildingDetailModal({
       showToast('Vui lòng nhập đầy đủ tên và địa chỉ tòa nhà');
       return;
     }
+
+    const rawFloors = floorsInput.trim();
+    const fallbackTotal = Math.max(1, Math.min(100, Math.round(Number(draft.totalFloors) || 1)));
+    if (!rawFloors) {
+      setFloorsInput(String(fallbackTotal));
+      setFloorsError(`Vui lòng nhập số tầng hợp lệ (tối thiểu 1). Đã khôi phục ${fallbackTotal} tầng.`);
+      setActiveTab('info');
+      showToast('Vui lòng nhập số tầng hợp lệ (từ 1 đến 100)');
+      return;
+    }
+
+    const parsedFloors = Math.round(Number(rawFloors));
+    if (!Number.isFinite(parsedFloors) || parsedFloors < 1 || parsedFloors > 100) {
+      const clamped = Number.isFinite(parsedFloors)
+        ? Math.min(100, Math.max(1, parsedFloors))
+        : fallbackTotal;
+      setFloorsInput(String(clamped));
+      setFloorsError('Số tầng hợp lệ từ 1 đến 100.');
+      setActiveTab('info');
+      showToast('Số tầng phải nằm trong khoảng từ 1 đến 100');
+      return;
+    }
+
+    const nextFloors = buildFloorsForTotal(parsedFloors);
+    const normalizedCurrent = normalizeBuildingFloors(draft.floors);
+    const currentBaseFloors = normalizedCurrent.length > 0 ? normalizedCurrent : effectiveFloors;
+
+    if (parsedFloors < currentBaseFloors.length) {
+      const removedFloors = currentBaseFloors.slice(parsedFloors);
+      const protectedRemoved = removedFloors
+        .map((fl) => ({
+          ...fl,
+          count: floorSafetyInfo.roomsCountByFloor.get(fl.floor) || 0,
+        }))
+        .filter((fl) => fl.count > 0);
+
+      if (protectedRemoved.length > 0) {
+        const floorList = protectedRemoved.map((fl) => `${fl.name} (${fl.count} phòng)`).join(', ');
+        const msg = `Không thể giảm xuống ${parsedFloors} tầng vì đang có phòng tại: ${floorList}. Dữ liệu phòng và cư dân vẫn được giữ nguyên.`;
+        setFloorsError(msg);
+        setActiveTab('info');
+        showToast('Không thể giảm số tầng thấp hơn tầng đang có phòng');
+        return;
+      }
+
+      const nextDistrict =
+        (draft.district || '').trim() || inferHcmcDistrict(draft.address, draft.name);
+      const cleanFloorPlanImage =
+        trimmedFloorPlan &&
+        trimmedFloorPlan !== BUILDING_FLOORPLAN_SAMPLE &&
+        !draft.images.includes(trimmedFloorPlan)
+          ? trimmedFloorPlan
+          : '';
+      const emptyNames = removedFloors.map((fl) => fl.name).join(', ');
+      requestConfirm({
+        title: 'Xác nhận giảm số tầng tòa nhà',
+        subtitle: draft.name,
+        targetName: `Giảm từ ${currentBaseFloors.length} tầng xuống ${parsedFloors} tầng`,
+        tone: 'amber',
+        changes: [
+          {
+            label: 'Số tầng',
+            from: `${currentBaseFloors.length} tầng`,
+            to: `${parsedFloors} tầng`,
+          },
+          {
+            label: 'Tầng trống sẽ xóa khỏi sơ đồ',
+            from: emptyNames,
+            to: 'Đã gỡ bỏ',
+          },
+        ],
+        description:
+          'Các tầng bị gỡ bỏ hiện không có phòng nào. Dữ liệu phòng và cư dân ở các tầng còn lại được giữ nguyên và đồng bộ lên Cloud Firestore.',
+        onConfirm: async () => {
+          setFloorsError('');
+          await saveBuilding(
+            {
+              ...draft,
+              totalFloors: parsedFloors,
+              floors: nextFloors,
+              district: nextDistrict,
+              floorPlanImage: cleanFloorPlanImage,
+            },
+            false
+          );
+          onClose();
+        },
+      });
+      return;
+    }
+
     const nextDistrict =
       (draft.district || '').trim() || inferHcmcDistrict(draft.address, draft.name);
     const cleanFloorPlanImage =
@@ -278,8 +451,15 @@ export function BuildingDetailModal({
       !draft.images.includes(trimmedFloorPlan)
         ? trimmedFloorPlan
         : '';
+    setFloorsError('');
     await saveBuilding(
-      { ...draft, district: nextDistrict, floorPlanImage: cleanFloorPlanImage },
+      {
+        ...draft,
+        totalFloors: parsedFloors,
+        floors: nextFloors,
+        district: nextDistrict,
+        floorPlanImage: cleanFloorPlanImage,
+      },
       false
     );
     onClose();
@@ -1064,38 +1244,69 @@ export function BuildingDetailModal({
                     Số tầng
                   </label>
                   <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={draft.totalFloors}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    maxLength={3}
+                    value={floorsInput}
+                    placeholder="Nhập số tầng (1–100)"
                     onChange={(e) => {
-                      const nextTotal = Math.min(100, Math.max(1, Number(e.target.value) || 1));
-                      const existingFloors = normalizeBuildingFloors(draft.floors);
-                      if (existingFloors.length > 0 && nextTotal > existingFloors.length) {
-                        const floorSet = new Set(existingFloors.map((f) => f.floor));
-                        const nextFloors = [...existingFloors];
-                        let candidate = 1;
-                        while (nextFloors.length < nextTotal && candidate <= 99) {
-                          if (!floorSet.has(candidate)) {
-                            floorSet.add(candidate);
-                            nextFloors.push({
-                              floor: candidate,
-                              name: getDefaultFloorLabel(candidate),
-                            });
-                          }
-                          candidate += 1;
-                        }
-                        setDraft({
-                          ...draft,
-                          totalFloors: nextTotal,
-                          floors: nextFloors.sort((a, b) => a.floor - b.floor),
-                        });
-                      } else {
-                        setDraft({ ...draft, totalFloors: nextTotal });
+                      const digitsOnly = e.target.value.replace(/\D+/g, '').slice(0, 3);
+                      setFloorsInput(digitsOnly);
+                      setFloorsError('');
+                    }}
+                    onBlur={() => {
+                      const fallbackTotal = Math.max(
+                        1,
+                        Math.min(100, Math.round(Number(draft.totalFloors) || 1))
+                      );
+                      const raw = floorsInput.trim();
+                      if (!raw) {
+                        setFloorsInput(String(fallbackTotal));
+                        setFloorsError(`Không được để trống. Đã khôi phục ${fallbackTotal} tầng.`);
+                        return;
+                      }
+                      const parsed = Math.round(Number(raw));
+                      if (!Number.isFinite(parsed) || parsed < 1) {
+                        setFloorsInput(String(fallbackTotal));
+                        setFloorsError('Số tầng tối thiểu là 1.');
+                        return;
+                      }
+                      const clamped = Math.min(100, parsed);
+                      setFloorsInput(String(clamped));
+                      if (parsed > 100) {
+                        setFloorsError('Số tầng tối đa là 100.');
                       }
                     }}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-sm tabular-nums focus:outline-none transition-colors ${
+                      floorSafetyInfo.isBelowOccupied || floorsError
+                        ? 'border-[#F59E0B] focus:border-[#D97706] bg-amber-50/40'
+                        : 'border-[#D9EFF1] focus:border-[#0FA9B3]'
+                    }`}
                   />
+                  {floorSafetyInfo.isBelowOccupied ? (
+                    <p className="mt-1.5 text-[11px] font-medium text-[#B45309] leading-snug flex items-start gap-1">
+                      <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B] shrink-0 mt-0.5" />
+                      <span>
+                        Đang có phòng ở tầng cao hơn (
+                        {floorSafetyInfo.affectedOccupiedFloors
+                          .map((fl) => `${fl.name}: ${fl.count} phòng`)
+                          .join(', ')}
+                        ). Giữ tối thiểu <strong>{floorSafetyInfo.minSafeFloors} tầng</strong> hoặc
+                        chuyển/xóa phòng trước để không mất dữ liệu.
+                      </span>
+                    </p>
+                  ) : floorsError ? (
+                    <p className="mt-1.5 text-[11px] font-medium text-[#B45309] leading-snug">
+                      {floorsError}
+                    </p>
+                  ) : floorSafetyInfo.affectedEmptyFloors.length > 0 ? (
+                    <p className="mt-1.5 text-[11px] font-medium text-[#0B8A93] leading-snug">
+                      Khi lưu sẽ gỡ {floorSafetyInfo.affectedEmptyFloors.length} tầng trống (
+                      {floorSafetyInfo.affectedEmptyFloors.map((fl) => fl.name).join(', ')}) khỏi
+                      sơ đồ.
+                    </p>
+                  ) : null}
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">

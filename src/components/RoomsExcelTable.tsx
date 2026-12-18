@@ -1566,8 +1566,8 @@ export function RoomsExcelTable({
           </table>
         </div>
       ) : (
-        /* DẠNG THẺ CHỐT ĐIỆN NƯỚC (Vẫn giữ Số mới trước Số cũ & chung state nháp) */
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+        /* DẠNG THẺ CHỐT ĐIỆN NƯỚC (Bố cục 4 hàng siêu gọn, vẫn giữ Số mới trước Số cũ & chung state nháp) */
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
           {computedRows.map((row, rowIndex) => {
             const {
               room,
@@ -1601,42 +1601,45 @@ export function RoomsExcelTable({
             const isRowSaving = savingRowId === room.id;
             const isZaloCopied = copiedZaloRoomId === room.id;
 
+            const compactInputClass =
+              'w-full min-w-0 h-[30px] px-1.5 rounded-md text-xs font-mono font-bold text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]/25 transition-colors disabled:bg-slate-100 disabled:text-slate-400';
+
             return (
               <article
                 key={room.id}
-                className={`zin-card p-4 flex flex-col justify-between gap-3 ${
+                className={`zin-card p-2.5 sm:p-3 flex flex-col gap-1.5 min-w-0 max-w-full overflow-hidden ${
                   hasInvalid
                     ? 'border-2 border-rose-400 bg-rose-50/40'
                     : isDirty
-                      ? 'border-2 border-amber-400 bg-amber-50/30'
+                      ? 'border-2 border-amber-400 bg-amber-50/25'
                       : ''
                 }`}
               >
-                {/* Header */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => onOpenRoomDetail(room.id)}
-                        className="text-base font-bold text-[#0F292E] hover:text-[#0FA9B3] transition-colors"
-                      >
-                        {room.code}
-                      </button>
-                      <span
-                        className={`text-[11px] font-semibold ${statusMeta.textColor}`}
-                      >
-                        · {statusMeta.label}
+                {/* Hàng 1: Mã phòng + trạng thái + tên khách | Badge trạng thái thu */}
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => onOpenRoomDetail(room.id)}
+                      className="text-sm font-bold text-[#0F292E] hover:text-[#0FA9B3] transition-colors shrink-0 tabular-nums"
+                    >
+                      {room.code}
+                    </button>
+                    <span
+                      className={`text-[11px] font-semibold shrink-0 whitespace-nowrap ${statusMeta.textColor}`}
+                    >
+                      · {statusMeta.label}
+                    </span>
+                    {room.tenantName && (
+                      <span className="text-[11px] text-slate-600 truncate min-w-0">
+                        · {room.tenantName}
                       </span>
-                      {isDirty && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold">
-                          Chưa lưu
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-slate-600 truncate mt-0.5">
-                      {room.tenantName || 'Chưa có khách thuê'}
-                    </p>
+                    )}
+                    {isDirty && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold shrink-0 whitespace-nowrap">
+                        Chưa lưu
+                      </span>
+                    )}
                   </div>
 
                   {isOccupiedLike && (
@@ -1644,7 +1647,7 @@ export function RoomsExcelTable({
                       type="button"
                       disabled={!canUpdatePayment}
                       onClick={() => handleQuickTogglePayment(row)}
-                      className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${
+                      className={`min-h-[26px] px-2 py-0.5 rounded-md border text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${
                         isPaid
                           ? 'bg-emerald-600 border-emerald-700 text-white'
                           : paymentStatus === 'debt'
@@ -1652,38 +1655,34 @@ export function RoomsExcelTable({
                             : 'bg-amber-50 border-amber-300 text-amber-800'
                       }`}
                     >
-                      {isPaid ? 'Đã thu' : paymentStatus === 'debt' ? 'Nợ' : 'Chưa thu'}
+                      {isPaid ? 'Đã thu' : paymentStatus === 'debt' ? 'Nợ' : 'Chờ đóng'}
                     </button>
                   )}
                 </div>
 
-                {/* Electricity: Số mới trước, Số cũ sau */}
-                <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] p-3 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-[#0F292E] inline-flex items-center gap-1.5">
-                      <Zap className="w-3.5 h-3.5 text-[#F59E0B]" />
-                      Điện ({formatVND(building.defaultElecPrice)}/kWh)
-                    </span>
-                    <span
-                      className={`font-bold tabular-nums ${
-                        elecInvalid ? 'text-rose-600' : 'text-[#0FA9B3]'
-                      }`}
-                    >
-                      {elecInvalid
-                        ? `Lỗi (< ${elecOld})`
-                        : `${calc.elecUsed} kWh · ${formatVND(calc.elecCost)}`}
+                {/* Hàng 2: Điện (Mới | Cũ nằm ngang gọn, kết quả căn phải) */}
+                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 pt-1.5 border-t border-[#E6F2F3] min-w-0">
+                  <div className="flex items-center gap-1 min-w-0 shrink-0">
+                    <Zap className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+                    <span className="text-[11px] font-bold text-[#0F292E] whitespace-nowrap">
+                      Điện{' '}
+                      <span className="font-medium text-slate-500">
+                        ({formatVND(building.defaultElecPrice)}/kWh)
+                      </span>
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#0B8A93] mb-1">
-                        Điện mới
-                      </label>
+
+                  <div className="flex items-center gap-1.5 flex-1 justify-end min-w-0">
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span className="text-[10px] font-semibold text-[#0B8A93] shrink-0">
+                        Mới
+                      </span>
                       <input
                         ref={registerInputRef(`${room.id}:elecNew`)}
                         type="number"
                         inputMode="numeric"
                         min={0}
+                        aria-label={`Điện mới phòng ${room.code}`}
                         disabled={!canCalcBilling}
                         value={elecNewStr}
                         onWheel={(e) => e.currentTarget.blur()}
@@ -1695,22 +1694,23 @@ export function RoomsExcelTable({
                           })
                         }
                         onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'elecNew')}
-                        className={`${INPUT_BASE_CLASS} border-2 ${
+                        className={`${compactInputClass} w-[58px] sm:w-[66px] border ${
                           elecInvalid
                             ? 'border-rose-500 bg-rose-50 text-rose-800'
                             : 'border-[#0FA9B3]/70 bg-white text-[#0F292E]'
                         }`}
                       />
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                        Điện cũ
-                      </label>
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span className="text-[10px] font-medium text-slate-500 shrink-0">
+                        Cũ
+                      </span>
                       <input
                         ref={registerInputRef(`${room.id}:elecOld`)}
                         type="number"
                         inputMode="numeric"
                         min={0}
+                        aria-label={`Điện cũ phòng ${room.code}`}
                         disabled={!canCalcBilling}
                         value={elecOldStr}
                         onWheel={(e) => e.currentTarget.blur()}
@@ -1722,77 +1722,70 @@ export function RoomsExcelTable({
                           })
                         }
                         onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'elecOld')}
-                        className={`${INPUT_BASE_CLASS} ${
+                        className={`${compactInputClass} w-[58px] sm:w-[66px] border ${
                           elecInvalid
                             ? 'border-rose-400 bg-rose-50/70 text-rose-800'
                             : 'border-[#D9EFF1] bg-white text-slate-600'
                         }`}
                       />
                     </div>
+                    <span
+                      className={`text-[11px] font-bold tabular-nums text-right whitespace-nowrap shrink-0 min-w-[78px] ${
+                        elecInvalid ? 'text-rose-600' : 'text-[#0FA9B3]'
+                      }`}
+                    >
+                      {elecInvalid
+                        ? `Lỗi (<${elecOld})`
+                        : `${calc.elecUsed} kWh · ${formatVND(calc.elecCost)}`}
+                    </span>
                   </div>
                 </div>
 
-                {/* Water: Số mới trước, Số cũ sau (hoặc Khoán theo người / Khoán tháng + chuyển nhanh) */}
-                <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-bold text-[#0F292E] inline-flex items-center gap-1.5">
-                      <Droplets className="w-3.5 h-3.5 text-[#0FA9B3]" />
-                      {isMeterWater
-                        ? `Nước (${formatVND(waterConfig.unitPrice)}/m³)`
-                        : isPerPersonWater
-                          ? `Khoán người (${formatVND(waterConfig.unitPrice)}/ng)`
-                          : `Khoán tháng (${formatVND(waterConfig.unitPrice)})`}
-                    </span>
-                    <span
-                      className={`font-bold tabular-nums ${
-                        waterInvalid ? 'text-rose-600' : 'text-[#0FA9B3]'
-                      }`}
-                    >
-                      {isMeterWater
-                        ? waterInvalid
-                          ? `Lỗi (< ${waterOld})`
-                          : `${calc.waterUsed} m³ · ${formatVND(calc.waterCost)}`
-                        : isPerPersonWater
-                          ? `${waterQuota} người · ${formatVND(calc.waterCost)}`
-                          : `1 tháng · ${formatVND(calc.waterCost)}`}
-                    </span>
-                  </div>
+                {/* Hàng 3: Nước / Khoán (Dropdown + input nằm ngang gọn, kết quả căn phải) */}
+                <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-2 gap-y-1 pt-1.5 border-t border-[#E6F2F3] min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <Droplets className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
+                    {canCalcBilling ? (
+                      <select
+                        value={activeWaterBillingMode}
+                        aria-label={`Cách tính nước phòng ${room.code}`}
+                        onChange={(e) => {
+                          const nextMode = e.target.value as RoomWaterBillingMode;
+                          updateRoomDraft(room.id, {
+                            waterBillingMode: nextMode,
+                            customWaterPriceStr:
+                              nextMode === 'building_default' ? null : undefined,
+                            waterCostOverrideStr: null,
+                          });
+                        }}
+                        className="h-[30px] min-w-0 max-w-[168px] flex-1 px-1.5 py-0.5 rounded-md border border-[#D9EFF1] bg-white text-[11px] font-semibold text-slate-700 focus:outline-none focus:border-[#0FA9B3]"
+                      >
+                        <option value="building_default">
+                          Mặc định ({buildingDefaultShortLabel})
+                        </option>
+                        <option value="meter">Đồng hồ (m³)</option>
+                        <option value="per_person">Khoán người</option>
+                        <option value="fixed_monthly">Khoán tháng</option>
+                      </select>
+                    ) : (
+                      <span className="text-[11px] font-bold text-[#0F292E] truncate">
+                        {isMeterWater
+                          ? `Nước (${formatVND(waterConfig.unitPrice)}/m³)`
+                          : isPerPersonWater
+                            ? `Khoán người (${formatVND(waterConfig.unitPrice)}/ng)`
+                            : `Khoán tháng (${formatVND(waterConfig.unitPrice)})`}
+                      </span>
+                    )}
 
-                  {canCalcBilling && (
-                    <select
-                      value={activeWaterBillingMode}
-                      aria-label={`Cách tính nước phòng ${room.code}`}
-                      onChange={(e) => {
-                        const nextMode = e.target.value as RoomWaterBillingMode;
-                        updateRoomDraft(room.id, {
-                          waterBillingMode: nextMode,
-                          customWaterPriceStr:
-                            nextMode === 'building_default' ? null : undefined,
-                          waterCostOverrideStr: null,
-                        });
-                      }}
-                      className="w-full min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs font-semibold text-slate-700 focus:outline-none focus:border-[#0FA9B3]"
-                    >
-                      <option value="building_default">
-                        Mặc định tòa nhà ({buildingDefaultShortLabel})
-                      </option>
-                      <option value="meter">Theo đồng hồ (m³)</option>
-                      <option value="per_person">Khoán theo người</option>
-                      <option value="fixed_monthly">Khoán cố định / tháng</option>
-                    </select>
-                  )}
-
-                  {isMeterWater ? (
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-[#0B8A93] mb-1">
-                          Nước mới
-                        </label>
+                    {isMeterWater ? (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="text-[10px] font-semibold text-[#0B8A93]">Mới</span>
                         <input
                           ref={registerInputRef(`${room.id}:waterNew`)}
                           type="number"
                           inputMode="numeric"
                           min={0}
+                          aria-label={`Nước mới phòng ${room.code}`}
                           disabled={!canCalcBilling}
                           value={waterNewStr}
                           onWheel={(e) => e.currentTarget.blur()}
@@ -1804,22 +1797,19 @@ export function RoomsExcelTable({
                             })
                           }
                           onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterNew')}
-                          className={`${INPUT_BASE_CLASS} border-2 ${
+                          className={`${compactInputClass} w-[50px] sm:w-[56px] border ${
                             waterInvalid
                               ? 'border-rose-500 bg-rose-50 text-rose-800'
                               : 'border-[#0FA9B3]/70 bg-white text-[#0F292E]'
                           }`}
                         />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-slate-500 mb-1">
-                          Nước cũ
-                        </label>
+                        <span className="text-[10px] font-medium text-slate-500">Cũ</span>
                         <input
                           ref={registerInputRef(`${room.id}:waterOld`)}
                           type="number"
                           inputMode="numeric"
                           min={0}
+                          aria-label={`Nước cũ phòng ${room.code}`}
                           disabled={!canCalcBilling}
                           value={waterOldStr}
                           onWheel={(e) => e.currentTarget.blur()}
@@ -1831,27 +1821,24 @@ export function RoomsExcelTable({
                             })
                           }
                           onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterOld')}
-                          className={`${INPUT_BASE_CLASS} ${
+                          className={`${compactInputClass} w-[50px] sm:w-[56px] border ${
                             waterInvalid
                               ? 'border-rose-400 bg-rose-50/70 text-rose-800'
                               : 'border-[#D9EFF1] bg-white text-slate-600'
                           }`}
                         />
                       </div>
-                    </div>
-                  ) : isPerPersonWater ? (
-                    <div className="grid grid-cols-2 gap-2 items-center">
-                      <div className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-[#E6F7F8]/60 text-[#0F292E] flex items-center gap-1.5 text-xs font-medium">
-                        <Lock className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
-                        <span className="truncate">Khoán người</span>
-                      </div>
-                      <div className="flex items-center justify-end gap-1.5">
-                        <span className="text-xs text-slate-600 font-medium">Số người:</span>
+                    ) : isPerPersonWater ? (
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="text-[10px] font-medium text-slate-500 whitespace-nowrap">
+                          Số người
+                        </span>
                         <input
                           ref={registerInputRef(`${room.id}:waterQuota`)}
                           type="number"
                           inputMode="numeric"
                           min={0}
+                          aria-label={`Số người nước phòng ${room.code}`}
                           disabled={!canCalcBilling}
                           value={waterQuotaStr}
                           onWheel={(e) => e.currentTarget.blur()}
@@ -1863,109 +1850,116 @@ export function RoomsExcelTable({
                             })
                           }
                           onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterQuota')}
-                          className="w-16 min-h-[38px] px-2 py-1 rounded-lg border border-[#B2E5E8] bg-white text-sm font-mono font-bold text-right text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                          className={`${compactInputClass} w-11 border border-[#B2E5E8] bg-white text-[#0F292E]`}
                         />
                       </div>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 gap-2 items-center">
-                      <div className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-amber-200 bg-amber-50/70 text-amber-900 flex items-center gap-1.5 text-xs font-medium">
-                        <Lock className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
-                        <span className="truncate">Khoán tháng</span>
-                      </div>
-                      {activeWaterBillingMode === 'fixed_monthly' && canCalcBilling ? (
-                        <input
-                          type="number"
-                          min={0}
-                          step={10000}
-                          value={customWaterPriceStr}
-                          onWheel={(e) => e.currentTarget.blur()}
-                          onChange={(e) =>
-                            updateRoomDraft(room.id, {
-                              customWaterPriceStr: e.target.value,
-                              waterCostOverrideStr: null,
-                            })
-                          }
-                          placeholder={`${building.waterPerRoomPrice ?? 150000}`}
-                          className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-[#B2E5E8] bg-white text-sm font-mono font-bold text-right text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                        />
-                      ) : (
-                        <div className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-right text-sm font-bold text-[#0F292E] tabular-nums flex items-center justify-end">
-                          {formatVND(calc.waterCost)}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    ) : activeWaterBillingMode === 'fixed_monthly' && canCalcBilling ? (
+                      <input
+                        type="number"
+                        min={0}
+                        step={10000}
+                        aria-label={`Giá khoán tháng phòng ${room.code}`}
+                        value={customWaterPriceStr}
+                        onWheel={(e) => e.currentTarget.blur()}
+                        onChange={(e) =>
+                          updateRoomDraft(room.id, {
+                            customWaterPriceStr: e.target.value,
+                            waterCostOverrideStr: null,
+                          })
+                        }
+                        placeholder={`${building.waterPerRoomPrice ?? 150000}`}
+                        className={`${compactInputClass} w-[88px] border border-[#B2E5E8] bg-white text-[#0F292E] shrink-0`}
+                      />
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 shrink-0">
+                        <Lock className="w-3 h-3 text-[#F59E0B]" />
+                        <span>Khoán</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <span
+                    className={`text-[11px] font-bold tabular-nums text-right whitespace-nowrap shrink-0 ml-auto ${
+                      waterInvalid ? 'text-rose-600' : 'text-[#0FA9B3]'
+                    }`}
+                  >
+                    {isMeterWater
+                      ? waterInvalid
+                        ? `Lỗi (<${waterOld})`
+                        : `${calc.waterUsed} m³ · ${formatVND(calc.waterCost)}`
+                      : isPerPersonWater
+                        ? `${waterQuota} người · ${formatVND(calc.waterCost)}`
+                        : `1 tháng · ${formatVND(calc.waterCost)}`}
+                  </span>
                 </div>
 
-                {/* Phòng & DV + Tổng cộng */}
-                <div className="flex items-center justify-between gap-2 pt-1 text-xs tabular-nums">
-                  <div className="min-w-0">
-                    <p className="text-slate-500">
+                {/* Hàng 4: Phòng & DV + Tổng cộng | 2 nút Lưu & Copy Zalo cùng 1 hàng */}
+                <div className="pt-1.5 border-t border-[#D9EFF1] flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums min-w-0">
+                    <span className="text-slate-500 whitespace-nowrap">
                       Phòng & DV:{' '}
                       <strong className="text-[#0F292E]">
                         {formatVND(roomAndServiceTotal)}
                       </strong>
-                    </p>
+                    </span>
                     {parkingCalc.vehicleCount > 0 && (
-                      <p className="text-[11px] text-slate-400">
+                      <span className="text-[10px] text-slate-400 whitespace-nowrap">
                         {parkingCalc.parkingFee > 0
-                          ? `Xe ${formatVND(parkingCalc.parkingFee)} (${parkingCalc.vehicleCount} xe)`
-                          : `Miễn phí ${parkingCalc.vehicleCount} xe`}
-                      </p>
+                          ? `Xe ${formatVND(parkingCalc.parkingFee)}`
+                          : `Free ${parkingCalc.vehicleCount} xe`}
+                      </span>
                     )}
-                  </div>
-                  <div className="text-right shrink-0">
-                    <span className="block text-[11px] text-slate-500">Tổng cộng</span>
-                    <span
-                      className={`text-base font-bold ${
-                        hasInvalid ? 'text-rose-600' : 'text-[#0FA9B3]'
-                      }`}
-                    >
-                      {formatVND(calc.total)}
+                    <span className="whitespace-nowrap inline-flex items-baseline gap-1">
+                      <span className="text-slate-500">Tổng:</span>
+                      <strong
+                        className={`text-sm font-extrabold ${
+                          hasInvalid ? 'text-rose-600' : 'text-[#0FA9B3]'
+                        }`}
+                      >
+                        {formatVND(calc.total)}
+                      </strong>
                     </span>
                   </div>
-                </div>
 
-                {/* Card Actions */}
-                <div className="pt-2.5 border-t border-[#D9EFF1] flex items-center gap-2">
-                  {canCalcBilling && (
+                  <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                    {canCalcBilling && (
+                      <button
+                        type="button"
+                        disabled={isRowSaving || savingAll || hasInvalid}
+                        onClick={() => handleSaveSingleRow(row)}
+                        className={`h-[30px] px-2.5 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors disabled:opacity-50 whitespace-nowrap ${
+                          isDirty
+                            ? 'bg-[#0FA9B3] hover:bg-[#0B8A93] text-white'
+                            : 'bg-[#E6F7F8] hover:bg-[#D1F2F4] border border-[#B2E5E8] text-[#0B8A93]'
+                        }`}
+                      >
+                        <Save className="w-3 h-3 shrink-0" />
+                        <span>{isRowSaving ? 'Lưu...' : 'Lưu'}</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      disabled={isRowSaving || savingAll || hasInvalid}
-                      onClick={() => handleSaveSingleRow(row)}
-                      className={`flex-1 min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 ${
-                        isDirty
-                          ? 'bg-[#0FA9B3] hover:bg-[#0B8A93] text-white'
-                          : 'bg-[#E6F7F8] hover:bg-[#D1F2F4] border border-[#B2E5E8] text-[#0B8A93]'
+                      onClick={() => handleCopyZaloRow(row)}
+                      className={`h-[30px] px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                        isZaloCopied
+                          ? 'bg-emerald-600 border-emerald-700 text-white'
+                          : 'bg-white border-amber-200 hover:bg-amber-50 text-amber-800'
                       }`}
                     >
-                      <Save className="w-3.5 h-3.5" />
-                      <span>{isRowSaving ? 'Đang lưu...' : 'Lưu'}</span>
+                      {isZaloCopied ? (
+                        <>
+                          <Check className="w-3 h-3 shrink-0" />
+                          <span>Đã copy</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3 text-[#F59E0B] shrink-0" />
+                          <span>Copy Zalo</span>
+                        </>
+                      )}
                     </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => handleCopyZaloRow(row)}
-                    className={`flex-1 min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
-                      isZaloCopied
-                        ? 'bg-emerald-600 border-emerald-700 text-white'
-                        : 'bg-white border-amber-200 hover:bg-amber-50 text-amber-800'
-                    }`}
-                  >
-                    {isZaloCopied ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Đã copy</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5 text-[#F59E0B]" />
-                        <span>Copy Zalo</span>
-                      </>
-                    )}
-                  </button>
+                  </div>
                 </div>
               </article>
             );

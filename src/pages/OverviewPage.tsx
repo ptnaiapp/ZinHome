@@ -43,13 +43,16 @@ import {
   ROOM_STATUS_META,
   ResidenceRecord,
   Room,
+  SeoAndVacantRoomEntry,
   calculateRoomMonthlyTotal,
   createSafeId,
+  formatSeoVacantCountLabel,
   formatVND,
   getDaysUntil,
   getEffectiveBuildingDistrict,
   getEffectiveOccupants,
   getRoomSeoAvailability,
+  getSeoAndVacantRooms,
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
 } from '../types';
@@ -242,6 +245,14 @@ export function OverviewPage({
     }
     return null;
   }, [selectedBuildingFilter, selectedDistrictFilter, buildingsInSelectedDistrict]);
+
+  const scopedBuildings = useMemo(
+    () =>
+      scopedBuildingIds
+        ? buildings.filter((b) => scopedBuildingIds.has(b.id))
+        : buildings,
+    [buildings, scopedBuildingIds]
+  );
 
   const scopedRooms = useMemo(
     () =>
@@ -589,45 +600,13 @@ export function OverviewPage({
     return dayOfMonth > 5 ? dayOfMonth - 5 : 0;
   }, []);
 
-  // Tier 4 vacant rooms (scoped consistently to active building/district)
-  const vacantRooms = useMemo(() => {
-    return scopedRooms
-      .filter((r) => r.status === 'vacant')
-      .sort((a, b) => a.code.localeCompare(b.code, 'vi', { numeric: true }));
-  }, [scopedRooms]);
-
-  const vacantBuildingGroups = useMemo(() => {
-    const byBuilding = new Map<string, Room[]>();
-    vacantRooms.forEach((room) => {
-      const list = byBuilding.get(room.buildingId) || [];
-      list.push(room);
-      byBuilding.set(room.buildingId, list);
-    });
-
-    return Array.from(byBuilding.entries())
-      .map(([buildingId, roomsInBld]) => {
-        const building = buildingMap.get(buildingId);
-        const sortedRooms = [...roomsInBld].sort((a, b) => {
-          if (a.floor !== b.floor) return a.floor - b.floor;
-          const aOrder = typeof a.sortOrder === 'number' ? a.sortOrder : Number.MAX_SAFE_INTEGER;
-          const bOrder = typeof b.sortOrder === 'number' ? b.sortOrder : Number.MAX_SAFE_INTEGER;
-          if (aOrder !== bOrder) return aOrder - bOrder;
-          return a.code.localeCompare(b.code, 'vi', { numeric: true, sensitivity: 'base' });
-        });
-        return {
-          buildingId,
-          building,
-          buildingName: building?.name || 'Zin Home',
-          address: building?.address || '',
-          district: building ? getEffectiveBuildingDistrict(building) : '',
-          rooms: sortedRooms,
-        };
-      })
-      .filter((group) => group.rooms.length > 0)
-      .sort((a, b) =>
-        a.buildingName.localeCompare(b.buildingName, 'vi', { numeric: true, sensitivity: 'base' })
-      );
-  }, [vacantRooms, buildingMap]);
+  // Tier 4 vacant & expiring-soon rooms — SINGLE SOURCE OF TRUTH shared with "Thông tin SEO"
+  const vacantAndSeo = useMemo(
+    () => getSeoAndVacantRooms(scopedBuildings, scopedRooms),
+    [scopedBuildings, scopedRooms]
+  );
+  const vacantRooms = vacantAndSeo.allEntries;
+  const vacantBuildingGroups = vacantAndSeo.groups;
 
   const scrollVacantSlider = (buildingId: string, direction: -1 | 1) => {
     const container = vacantSliderRefs.current[buildingId];
@@ -957,26 +936,59 @@ export function OverviewPage({
     showToast(`Đã tạo hợp đồng thuê cho phòng ${targetRoom.code}`);
   };
 
-  const handleCopyListing = async (room: Room) => {
-    const bld = buildingMap.get(room.buildingId);
-    const waterDesc =
-      bld?.waterMode === 'per_person'
-        ? `Nước ${formatVND(bld.waterPerPersonPrice || 100000)}/người/tháng`
-        : `Nước ${formatVND(bld?.defaultWaterPrice || 22000)}/m³`;
+  const handleCopyListing = async (entry: SeoAndVacantRoomEntry) => {
+    const { room, building: bld } = entry;
+    const isExpiringSoon = entry.seoKind === 'expiring_soon';
+    const serviceFeeValue = entry.serviceFee > 0 ? entry.serviceFee : bld.defaultServiceFee || 0;
+    const serviceText = serviceFeeValue > 0 ? `${formatVND(serviceFeeValue)}/tháng` : 'Miễn phí';
+    const parkingFee = Math.max(0, Number(bld.vehicleFee ?? bld.defaultParkingFee ?? 0) || 0);
+    const freeVehicles = Math.max(0, Math.round(Number(bld.freeVehiclesPerRoom ?? 0) || 0));
+    const parkingText =
+      freeVehicles > 0 && parkingFee > 0
+        ? `Miễn phí ${freeVehicles} xe · Thêm ${formatVND(parkingFee)}/xe`
+        : freeVehicles > 0
+          ? `Miễn phí ${freeVehicles} xe`
+          : parkingFee > 0
+            ? `${formatVND(parkingFee)}/xe`
+            : 'Miễn phí';
+
+    const moveInLine = isExpiringSoon
+      ? entry.daysLeft !== null && entry.availableFromDisplay
+        ? `Có thể dọn vào: Từ ngày ${entry.availableFromDisplay} (${
+            entry.daysLeft === 0 ? 'hôm nay' : `còn ${entry.daysLeft} ngày`
+          })`
+        : entry.availableFromDisplay
+          ? `Có thể dọn vào: Từ ngày ${entry.availableFromDisplay}`
+          : 'Tình trạng: Phòng sắp trống (liên hệ xác nhận ngày nhận phòng)'
+      : 'Tình trạng: Phòng trống, có thể dọn vào ở ngay';
+
     const listingText = [
-      `CHO THUÊ PHÒNG ĐẸP ${room.code} — ${bld?.name || 'Zin Home'}`,
-      `Địa chỉ: ${bld?.address || 'Trung tâm TP.HCM'}`,
-      `Diện tích: ${room.area} m² (Tầng ${room.floor})`,
-      `Giá thuê: ${formatVND(room.rentPrice)}/tháng · Đặt cọc 01 tháng`,
-      `Chi phí minh bạch: Điện ${formatVND(bld?.defaultElecPrice || 3800)}/kWh · ${waterDesc} · Dịch vụ ${formatVND(bld?.defaultServiceFee || 150000)}/tháng · Gửi xe ${formatVND(bld?.defaultParkingFee || 120000)}/xe`,
-      `Tiện ích: ${room.description || 'Phòng sạch đẹp, thoáng mát, khóa vân tay, giờ giấc tự do.'}`,
+      isExpiringSoon
+        ? `CHO THUÊ PHÒNG SẮP TRỐNG ${room.code} — ${bld.name || 'Zin Home'}`
+        : `CHO THUÊ PHÒNG TRỐNG ${room.code} — ${bld.name || 'Zin Home'}`,
+      bld.address ? `Địa chỉ: ${bld.address}` : null,
+      moveInLine,
+      `Vị trí & Diện tích: ${entry.floorLabel}${entry.area > 0 ? ` · ${entry.area} m²` : ''}`,
+      `Giá thuê: ${formatVND(entry.rentPrice)}/tháng`,
+      `Chi phí minh bạch: Điện ${formatVND(bld.defaultElecPrice || 3800)}/kWh · Nước ${entry.waterLabel} · Dịch vụ ${serviceText} · Gửi xe ${parkingText}`,
+      `Tiện ích: ${
+        entry.description ||
+        bld.operationNote ||
+        'Phòng sạch đẹp, thoáng mát, khóa vân tay, giờ giấc tự do.'
+      }`,
       `Liên hệ xem phòng trực tiếp ngay hôm nay!`,
-    ].join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     try {
       await navigator.clipboard.writeText(listingText);
       setCopiedRoomId(room.id);
-      showToast(`Đã sao chép tin đăng Zalo/Facebook phòng ${room.code}`);
+      showToast(
+        isExpiringSoon
+          ? `Đã sao chép tin đăng phòng sắp trống ${room.code}`
+          : `Đã sao chép tin đăng Zalo/Facebook phòng ${room.code}`
+      );
       setTimeout(() => {
         setCopiedRoomId((prev) => (prev === room.id ? null : prev));
       }, 2200);
@@ -1097,12 +1109,14 @@ export function OverviewPage({
             parkingFee: 0,
             contractEnd: '',
             residenceExpiry: '',
+            seoEnabled: true,
+            seoUpdatedAt: new Date().toISOString(),
             renewalConfirmed: false,
             newTenantDeposited: false,
           },
           false
         );
-        showToast(`Đã chuyển phòng ${room.code} sang trạng thái Trống`);
+        showToast(`Đã chuyển phòng ${room.code} sang Trống & mở lên Thông tin SEO`);
       },
     });
   };
@@ -2092,7 +2106,7 @@ export function OverviewPage({
                       {operationalAlerts.contractAlerts.map((item) => {
                         const isRenewalWindow =
                           item.daysLeft !== null &&
-                          item.daysLeft >= 1 &&
+                          item.daysLeft >= 0 &&
                           item.daysLeft <= 30;
                         const seoAvail = getRoomSeoAvailability(item.room);
                         const renewalChecked = Boolean(item.room.renewalConfirmed);
@@ -2371,20 +2385,37 @@ export function OverviewPage({
         </div>
       </section>
 
-        {/* TẦNG 4: Khu vực "Danh sách phòng trống (X)" */}
+        {/* TẦNG 4: Khu vực "Danh sách phòng trống (X)" — Đồng bộ 100% với "Thông tin SEO" */}
         <section
           ref={directoryRef}
-          aria-label={`Danh sách phòng trống (${vacantRooms.length})`}
+          aria-label={`Danh sách phòng trống (${vacantAndSeo.totalCount})`}
           className="space-y-3.5 scroll-mt-16"
         >
           <div className="flex flex-col gap-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h2 className="text-lg font-bold text-[#0F292E] tabular-nums">
-                  Danh sách phòng trống ({vacantRooms.length})
-                </h2>
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-bold text-[#0F292E] tabular-nums">
+                    Danh sách phòng trống ({vacantAndSeo.totalCount})
+                  </h2>
+                  {vacantAndSeo.totalCount > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {vacantAndSeo.vacantCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-md bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[11px] font-bold tabular-nums">
+                          {vacantAndSeo.vacantCount} trống
+                        </span>
+                      )}
+                      {vacantAndSeo.expiringSoonCount > 0 && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF3C7] border border-[#F59E0B]/50 text-[#92400E] text-[11px] font-bold tabular-nums">
+                          <CalendarClock className="w-3 h-3 text-[#D97706]" />
+                          <span>{vacantAndSeo.expiringSoonCount} sắp trống</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
                 <p className="text-xs sm:text-sm text-slate-500">
-                  Chọn nhanh Quận để đội SEO sao chép tin đăng phòng trống lên Zalo, Facebook.
+                  Đồng bộ trực tiếp với trang Thông tin SEO (gồm phòng trống và phòng sắp hết hạn ≤ 23 ngày chưa gia hạn/cọc mới).
                 </p>
               </div>
               {canViewSeoPortal && (
@@ -2419,10 +2450,10 @@ export function OverviewPage({
                 <Home className="w-6 h-6" />
               </div>
               <h3 className="text-base font-semibold text-[#0F292E]">
-                Không có phòng trống trong khu vực đang chọn
+                Không có phòng trống hoặc sắp trống trong khu vực đang chọn
               </h3>
               <p className="text-sm text-slate-500 max-w-md mx-auto">
-                Tất cả phòng thuộc phạm vi này hiện đang có khách ở hoặc đang bảo trì.
+                Tất cả phòng thuộc phạm vi này hiện đang có khách ở ổn định, đã gia hạn/cọc mới hoặc đang bảo trì.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2.5">
                 {(selectedDistrictFilter !== 'all' || selectedBuildingFilter !== 'all') && (
@@ -2451,13 +2482,17 @@ export function OverviewPage({
           ) : (
             <div className="space-y-4">
               {vacantBuildingGroups.map((group) => {
-                const bldShort = group.buildingName.replace('Zin Home — ', '') || 'Zin Home';
+                const bldShort = group.name.replace('Zin Home — ', '') || 'Zin Home';
+                const groupCountText = formatSeoVacantCountLabel(
+                  group.vacantCount,
+                  group.expiringSoonCount
+                );
                 return (
                   <div
-                    key={group.buildingId}
-                    className="zin-card p-3.5 sm:p-4 space-y-3"
+                    key={group.id}
+                    className="zin-card p-3.5 sm:p-4 space-y-3 min-w-0 max-w-full overflow-hidden"
                   >
-                    {/* Building Header: Name, Full Address & Vacant Room Count */}
+                    {/* Building Header: Name, Full Address & Exact Vacant / Expiring-Soon Count */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-[#E8F4F5]">
                       <div className="flex items-start gap-2.5 min-w-0">
                         <div className="w-9 h-9 rounded-xl bg-[#E6F7F8] border border-[#B2E5E8] text-[#0FA9B3] flex items-center justify-center shrink-0 mt-0.5">
@@ -2466,7 +2501,7 @@ export function OverviewPage({
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <h3 className="text-sm sm:text-base font-bold text-[#0F292E] leading-snug">
-                              {group.buildingName}
+                              {group.name}
                             </h3>
                             {group.district && (
                               <span className="px-1.5 py-0.5 rounded-md bg-[#F4FAFB] border border-[#D9EFF1] text-[10px] font-semibold text-[#0B8A93]">
@@ -2484,15 +2519,21 @@ export function OverviewPage({
                       </div>
 
                       <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 pl-11 sm:pl-0">
-                        <span className="px-2.5 py-1 rounded-lg bg-[#FEF3C7]/75 border border-[#F59E0B]/35 text-[#B45309] text-xs font-bold tabular-nums whitespace-nowrap">
-                          {group.rooms.length} phòng trống
+                        <span
+                          className={`px-2.5 py-1 rounded-lg border text-xs font-bold tabular-nums whitespace-nowrap ${
+                            group.expiringSoonCount > 0
+                              ? 'bg-[#FEF3C7]/85 border-[#F59E0B]/45 text-[#92400E]'
+                              : 'bg-[#E6F7F8] border-[#B2E5E8] text-[#0B8A93]'
+                          }`}
+                        >
+                          {groupCountText}
                         </span>
 
                         {group.rooms.length > 2 && (
                           <div className="hidden sm:flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={() => scrollVacantSlider(group.buildingId, -1)}
+                              onClick={() => scrollVacantSlider(group.id, -1)}
                               aria-label={`Trượt trái danh sách phòng trống ${bldShort}`}
                               className="w-7 h-7 rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-600 hover:text-[#0F292E] flex items-center justify-center transition-colors"
                             >
@@ -2500,7 +2541,7 @@ export function OverviewPage({
                             </button>
                             <button
                               type="button"
-                              onClick={() => scrollVacantSlider(group.buildingId, 1)}
+                              onClick={() => scrollVacantSlider(group.id, 1)}
                               aria-label={`Trượt phải danh sách phòng trống ${bldShort}`}
                               className="w-7 h-7 rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-600 hover:text-[#0F292E] flex items-center justify-center transition-colors"
                             >
@@ -2511,30 +2552,51 @@ export function OverviewPage({
                       </div>
                     </div>
 
-                    {/* Horizontal Slide Strip of Vacant Room Thumbnails */}
+                    {/* Horizontal Slide Strip of Vacant & Expiring-Soon Room Thumbnails */}
                     <div
                       ref={(el) => {
-                        vacantSliderRefs.current[group.buildingId] = el;
+                        vacantSliderRefs.current[group.id] = el;
                       }}
                       className="flex overflow-x-auto snap-x snap-mandatory gap-3 pb-2 -mx-1 px-1"
                     >
-                      {group.rooms.map((room) => {
+                      {group.rooms.map((entry) => {
+                        const { room } = entry;
                         const isCopied = copiedRoomId === room.id;
-                        const imgFailed = failedImages[room.id] || !room.imageUrl;
+                        const isExpiringSoon = entry.seoKind === 'expiring_soon';
+                        const previewImage = entry.images[0] || room.imageUrl || '';
+                        const imgFailed = failedImages[room.id] || !previewImage;
                         const locationLine = group.district
                           ? `${group.district} · ${bldShort}`
                           : bldShort;
+                        const shortExpiryDate = entry.availableFromDisplay
+                          ? entry.availableFromDisplay.slice(0, 5)
+                          : '';
+                        const expiryMetaText = isExpiringSoon
+                          ? entry.daysLeft === 0
+                            ? shortExpiryDate
+                              ? `Hết hạn hôm nay · ${shortExpiryDate}`
+                              : 'Hết hạn hôm nay'
+                            : entry.daysLeft !== null
+                              ? shortExpiryDate
+                                ? `Còn ${entry.daysLeft} ngày · Hết hạn ${shortExpiryDate}`
+                                : `Còn ${entry.daysLeft} ngày`
+                              : 'Chờ xác nhận ngày trả phòng'
+                          : '';
 
                         return (
                           <article
                             key={room.id}
-                            className="w-[178px] sm:w-[216px] shrink-0 snap-start rounded-2xl border border-[#D9EFF1] bg-white overflow-hidden flex flex-col"
+                            className={`w-[184px] sm:w-[222px] shrink-0 snap-start rounded-2xl border bg-white overflow-hidden flex flex-col transition-colors ${
+                              isExpiringSoon
+                                ? 'border-[#F59E0B]/60'
+                                : 'border-[#D9EFF1]'
+                            }`}
                           >
                             {/* Compact Rounded Room Photo */}
                             <div className="h-28 sm:h-36 w-full bg-slate-100 overflow-hidden relative shrink-0">
                               {!imgFailed ? (
                                 <img
-                                  src={room.imageUrl}
+                                  src={previewImage}
                                   alt={`Phòng ${room.code} - ${bldShort}`}
                                   referrerPolicy="no-referrer"
                                   onError={() =>
@@ -2550,9 +2612,22 @@ export function OverviewPage({
                                   </span>
                                 </div>
                               )}
-                              {room.area > 0 && (
+                              {/* Top-left Status Badge: Trống (teal) vs Sắp trống (amber) */}
+                              <div className="absolute top-1.5 left-1.5 flex items-center gap-1 pointer-events-none">
+                                {isExpiringSoon ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#F59E0B] text-white text-[10px] font-extrabold shadow-xs">
+                                    <CalendarClock className="w-2.5 h-2.5 shrink-0" />
+                                    <span>Sắp trống</span>
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#0FA9B3] text-white text-[10px] font-extrabold shadow-xs">
+                                    Trống
+                                  </span>
+                                )}
+                              </div>
+                              {entry.area > 0 && (
                                 <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-[#0F292E]/75 backdrop-blur-xs text-white text-[10px] font-semibold tabular-nums">
-                                  {room.area} m²
+                                  {entry.area} m²
                                 </span>
                               )}
                             </div>
@@ -2566,18 +2641,25 @@ export function OverviewPage({
                                 <p className="text-[11px] sm:text-xs text-slate-500 truncate">
                                   {locationLine}
                                 </p>
+                                {isExpiringSoon && (
+                                  <p className="text-[10.5px] font-semibold text-[#B45309] bg-[#FEF3C7]/75 border border-[#F59E0B]/35 rounded-md px-1.5 py-0.5 tabular-nums truncate">
+                                    {expiryMetaText}
+                                  </p>
+                                )}
                                 <p className="text-sm sm:text-base font-bold text-[#0FA9B3] tabular-nums pt-0.5 truncate">
-                                  {formatVND(room.rentPrice)}
+                                  {formatVND(entry.rentPrice)}
                                 </p>
                               </div>
 
                               <button
                                 type="button"
-                                onClick={() => handleCopyListing(room)}
+                                onClick={() => handleCopyListing(entry)}
                                 className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                                   isCopied
                                     ? 'bg-emerald-600 text-white'
-                                    : 'bg-[#0FA9B3] hover:bg-[#0B8A93] text-white'
+                                    : isExpiringSoon
+                                      ? 'bg-[#F59E0B] hover:bg-[#D97706] text-white'
+                                      : 'bg-[#0FA9B3] hover:bg-[#0B8A93] text-white'
                                 }`}
                               >
                                 {isCopied ? (
