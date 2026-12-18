@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   FileCheck2,
+  IdCard,
   Phone,
   Search,
   UserCheck,
@@ -14,8 +15,10 @@ import {
 import { useStore } from '../context/StoreContext';
 import {
   RESIDENCE_STATUS_LABELS,
+  ResidenceOpenTarget,
   ResidenceStatus,
   Room,
+  findMatchingResidenceForMember,
   getEffectiveBuildingDistrict,
   normalizeLicensePlate,
 } from '../types';
@@ -31,10 +34,13 @@ interface TenantsPageProps {
   initialVehicleOnly?: boolean;
   onConsumeInitial?: () => void;
   onOpenRoom: (roomId: string, tab?: RoomModalTab) => void;
+  onOpenResidence?: (target: ResidenceOpenTarget) => void;
 }
 
 interface TenantEntry {
   id: string;
+  memberId?: string;
+  residenceId?: string | null;
   fullName: string;
   phone: string;
   cccdNumber: string;
@@ -60,8 +66,9 @@ export function TenantsPage({
   initialVehicleOnly,
   onConsumeInitial,
   onOpenRoom,
+  onOpenResidence,
 }: TenantsPageProps) {
-  const { buildings, rooms, residences, showToast } = useStore();
+  const { buildings, rooms, residences, activePermissions, showToast } = useStore();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDistrict, setSelectedDistrict] = useState(
@@ -104,16 +111,6 @@ export function TenantsPage({
     return buildings.filter((b) => getEffectiveBuildingDistrict(b) === selectedDistrict);
   }, [buildings, selectedDistrict]);
 
-  const residenceByRoomId = useMemo(() => {
-    const map = new Map<string, (typeof residences)[number]>();
-    residences.forEach((res) => {
-      if (res.roomId && !map.has(res.roomId)) {
-        map.set(res.roomId, res);
-      }
-    });
-    return map;
-  }, [residences]);
-
   const allTenants = useMemo<TenantEntry[]>(() => {
     const list: TenantEntry[] = [];
 
@@ -123,39 +120,63 @@ export function TenantsPage({
       const bld = buildingMap.get(room.buildingId);
       const buildingName = bld?.name || 'Zin Home';
       const district = bld ? getEffectiveBuildingDistrict(bld) : '';
-      const res = residenceByRoomId.get(room.id);
-      const resStatus: ResidenceStatus | 'none' = res ? res.status : 'none';
-      const cccd = res?.cccdNumber || '';
 
       if (room.members && room.members.length > 0) {
+        const usedResIds = new Set<string>();
         room.members.forEach((m, index) => {
+          const isRep = Boolean(m.isRepresentative || index === 0);
+          const resolvedName = m.fullName || (isRep ? room.tenantName : '') || 'Khách thuê';
+          const resolvedPhone = m.phone || (isRep ? room.tenantPhone : '') || '';
+          const matchedRes = findMatchingResidenceForMember(residences, {
+            buildingId: room.buildingId,
+            roomId: room.id,
+            memberId: m.id,
+            phone: resolvedPhone,
+            cccdNumber: m.cccdNumber,
+            fullName: resolvedName,
+            excludeIds: usedResIds,
+          });
+          if (matchedRes) {
+            usedResIds.add(matchedRes.id);
+          }
+
           const vehicleType = (m.vehicleType || 'Không có xe').trim();
           const plate = normalizeLicensePlate(m.licensePlate || '');
           const hasVehicle =
             (vehicleType !== '' && vehicleType !== 'Không có xe') || plate !== '';
           list.push({
             id: `${room.id}_${m.id || index}`,
-            fullName: m.fullName || room.tenantName || 'Khách thuê',
-            phone: m.phone || (m.isRepresentative ? room.tenantPhone : '') || '',
-            cccdNumber: m.isRepresentative || index === 0 ? cccd : '',
+            memberId: m.id,
+            residenceId: matchedRes?.id || null,
+            fullName: resolvedName,
+            phone: resolvedPhone,
+            cccdNumber: matchedRes?.cccdNumber || m.cccdNumber || '',
             vehicleType,
             licensePlate: plate,
             hasVehicle,
-            isRepresentative: Boolean(m.isRepresentative || index === 0),
+            isRepresentative: isRep,
             room,
             buildingId: room.buildingId,
             buildingName,
             district,
-            residenceStatus: resStatus,
+            residenceStatus: matchedRes?.status || m.residenceStatus || 'none',
           });
         });
       } else if (room.tenantName.trim()) {
+        const matchedRes =
+          findMatchingResidenceForMember(residences, {
+            buildingId: room.buildingId,
+            roomId: room.id,
+            phone: room.tenantPhone,
+            fullName: room.tenantName,
+          }) || residences.find((r) => r.roomId === room.id);
         const hasVehicle = (room.vehicleCount || 0) > 0;
         list.push({
           id: `${room.id}_rep`,
+          residenceId: matchedRes?.id || null,
           fullName: room.tenantName.trim(),
           phone: room.tenantPhone || '',
-          cccdNumber: cccd,
+          cccdNumber: matchedRes?.cccdNumber || '',
           vehicleType: hasVehicle ? 'Xe máy' : 'Không có xe',
           licensePlate: '',
           hasVehicle,
@@ -164,7 +185,7 @@ export function TenantsPage({
           buildingId: room.buildingId,
           buildingName,
           district,
-          residenceStatus: resStatus,
+          residenceStatus: matchedRes?.status || 'none',
         });
       }
     });
@@ -176,7 +197,7 @@ export function TenantsPage({
       if (rCmp !== 0) return rCmp;
       return a.isRepresentative === b.isRepresentative ? 0 : a.isRepresentative ? -1 : 1;
     });
-  }, [rooms, buildingMap, residenceByRoomId]);
+  }, [rooms, buildingMap, residences]);
 
   const scopedTenants = useMemo(() => {
     const allowedBuildingIds = new Set(buildingsInDistrict.map((b) => b.id));
@@ -504,9 +525,32 @@ export function TenantsPage({
                     <span className="text-xs text-slate-400">Chưa có SĐT</span>
                   )}
 
-                  <span className="text-xs font-semibold text-[#0FA9B3] whitespace-nowrap shrink-0">
-                    Chi tiết phòng →
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onOpenResidence && activePermissions.residence.view && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenResidence({
+                            residenceId: tenant.residenceId || null,
+                            buildingId: tenant.buildingId,
+                            roomId: tenant.room.id,
+                            memberId: tenant.memberId || null,
+                            tenantName: tenant.fullName,
+                            phone: tenant.phone,
+                            cccdNumber: tenant.cccdNumber,
+                          });
+                        }}
+                        className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0B8A93] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <IdCard className="w-3.5 h-3.5" />
+                        <span>Tạm trú</span>
+                      </button>
+                    )}
+                    <span className="text-xs font-semibold text-[#0FA9B3] whitespace-nowrap">
+                      Phòng →
+                    </span>
+                  </div>
                 </div>
               </article>
             );

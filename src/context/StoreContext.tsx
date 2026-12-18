@@ -34,6 +34,7 @@ import {
   Expense,
   LIMITS,
   ResidenceRecord,
+  ResidenceStatus,
   Room,
   RoomHistoryRecord,
   RoomInvoice,
@@ -53,8 +54,11 @@ import {
   countRoomVehicles,
   createEmptyShareholderExpenses,
   createSafeId,
+  findMatchingMemberForResidence,
+  findMatchingResidenceForMember,
   getDaysUntil,
   getDefaultPermissionsForRole,
+  getResidenceContractRefs,
   getRoomSeoAvailability,
   inferHcmcDistrict,
   isAdminOrSuperAdmin,
@@ -306,7 +310,15 @@ interface StoreContextValue extends WorkspaceData {
   ) => Promise<void>;
   deleteBuilding: (buildingId: string) => Promise<void>;
 
-  saveRoom: (room: Room, isNew: boolean) => Promise<void>;
+  saveRoom: (
+    room: Room,
+    isNew: boolean,
+    options?: {
+      residencesToUpsert?: ResidenceRecord[];
+      residenceIdsToDelete?: string[];
+      skipAutoResidenceSync?: boolean;
+    }
+  ) => Promise<boolean>;
   updateRoomStatus: (roomId: string, status: Room['status']) => Promise<void>;
   quickToggleRoomSeo: (
     roomId: string,
@@ -371,7 +383,7 @@ interface StoreContextValue extends WorkspaceData {
   addExpense: (expense: Expense) => Promise<void>;
   deleteExpense: (expenseId: string) => Promise<void>;
 
-  saveResidence: (record: ResidenceRecord, isNew: boolean) => Promise<void>;
+  saveResidence: (record: ResidenceRecord, isNew: boolean) => Promise<boolean>;
   completeResidenceAlert: (params: {
     roomId: string;
     residenceId?: string;
@@ -618,6 +630,218 @@ function normalizeShareholderReportRecord(
     updatedBy:
       typeof raw.updatedBy === 'string' && raw.updatedBy.trim() ? raw.updatedBy.trim() : undefined,
   };
+}
+
+function sanitizeRoomMember(
+  m: Partial<RoomMember>,
+  fallbackId?: string
+): RoomMember {
+  const status: ResidenceStatus | undefined =
+    m.residenceStatus === 'unregistered' ||
+    m.residenceStatus === 'registered' ||
+    m.residenceStatus === 'expiring'
+      ? m.residenceStatus
+      : undefined;
+  const cccdNumber =
+    typeof m.cccdNumber === 'string' && m.cccdNumber.trim()
+      ? clampStr(m.cccdNumber.trim(), 24)
+      : undefined;
+  const residenceRegisteredDate =
+    typeof m.residenceRegisteredDate === 'string' && m.residenceRegisteredDate.trim()
+      ? clampStr(m.residenceRegisteredDate.trim(), LIMITS.DATE_MAX)
+      : undefined;
+  const residenceExpiryDate =
+    typeof m.residenceExpiryDate === 'string' && m.residenceExpiryDate.trim()
+      ? clampStr(m.residenceExpiryDate.trim(), LIMITS.DATE_MAX)
+      : undefined;
+
+  return stripUndefined({
+    id: clampStr((m.id || fallbackId || createSafeId('mem')).trim(), 64),
+    fullName: clampStr((m.fullName || '').trim(), LIMITS.NAME_MAX),
+    phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
+    vehicleType: clampStr((m.vehicleType || 'Không có xe').trim(), LIMITS.VEHICLE_TYPE_MAX),
+    licensePlate: clampStr((m.licensePlate || '').trim().toUpperCase(), LIMITS.PLATE_MAX),
+    isRepresentative: Boolean(m.isRepresentative),
+    cccdNumber,
+    residenceStatus: status,
+    residenceRegisteredDate,
+    residenceExpiryDate,
+  });
+}
+
+function normalizeResidenceRecord(
+  raw: Partial<ResidenceRecord> & { id: string }
+): ResidenceRecord {
+  const status: ResidenceStatus =
+    raw.status === 'registered' || raw.status === 'expiring'
+      ? raw.status
+      : 'unregistered';
+  const contractRefs = getResidenceContractRefs(raw)
+    .map((u) => clampStr(u, LIMITS.URL_MAX))
+    .filter(Boolean)
+    .slice(0, 12);
+  const memberId =
+    typeof raw.memberId === 'string' && raw.memberId.trim()
+      ? clampStr(raw.memberId.trim(), 64)
+      : undefined;
+  return stripUndefined({
+    ...(raw as ResidenceRecord),
+    id: clampStr(String(raw.id || createSafeId('res')).trim(), 96),
+    ownerId: raw.ownerId || DEFAULT_OWNER_ID,
+    buildingId: clampStr(String(raw.buildingId || '').trim(), 96),
+    roomId: clampStr(String(raw.roomId || '').trim(), 96),
+    roomCode: clampStr(String(raw.roomCode || '').trim(), LIMITS.CODE_MAX),
+    memberId,
+    tenantName: clampStr(String(raw.tenantName || '').trim(), LIMITS.NAME_MAX),
+    cccdNumber: clampStr(String(raw.cccdNumber || '').trim(), 24),
+    phone: clampStr(String(raw.phone || '').trim(), LIMITS.PHONE_MAX),
+    status,
+    registeredDate: clampStr(String(raw.registeredDate || '').trim(), LIMITS.DATE_MAX),
+    expiryDate: clampStr(String(raw.expiryDate || '').trim(), LIMITS.DATE_MAX),
+    cccdFrontRef: clampStr(String(raw.cccdFrontRef || '').trim(), LIMITS.URL_MAX),
+    cccdBackRef: clampStr(String(raw.cccdBackRef || '').trim(), LIMITS.URL_MAX),
+    contractRef: contractRefs[0] || '',
+    contractRefs,
+    note: clampStr(String(raw.note || '').trim(), LIMITS.NOTE_MAX),
+    profileCompleted: status === 'registered' ? Boolean(raw.profileCompleted) : false,
+    completedAt:
+      typeof raw.completedAt === 'string' && raw.completedAt.trim()
+        ? clampStr(raw.completedAt.trim(), LIMITS.DATE_MAX)
+        : undefined,
+  });
+}
+
+function computeResidenceSyncFromRoom(params: {
+  previousRoom?: Room;
+  nextRoom: Room;
+  residences: ResidenceRecord[];
+}): {
+  updatedResidences: ResidenceRecord[];
+  deletedResidenceIds: string[];
+} {
+  const { previousRoom, nextRoom, residences } = params;
+  const roomResidences = residences.filter((r) => r.roomId === nextRoom.id);
+  if (roomResidences.length === 0) {
+    return { updatedResidences: [], deletedResidenceIds: [] };
+  }
+
+  const prevMembers = previousRoom?.members || [];
+  const nextMembers = nextRoom.members || [];
+  const claimedResIds = new Set<string>();
+  const updatedResidences: ResidenceRecord[] = [];
+  const deletedResidenceIds: string[] = [];
+
+  for (const member of nextMembers) {
+    const prevMember = prevMembers.find((pm) => pm.id === member.id);
+    let matched = findMatchingResidenceForMember(roomResidences, {
+      buildingId: nextRoom.buildingId,
+      roomId: nextRoom.id,
+      memberId: member.id,
+      phone: member.phone,
+      cccdNumber: member.cccdNumber,
+      fullName: member.fullName,
+      excludeIds: claimedResIds,
+    });
+    if (!matched && prevMember) {
+      matched = findMatchingResidenceForMember(roomResidences, {
+        buildingId: previousRoom?.buildingId || nextRoom.buildingId,
+        roomId: nextRoom.id,
+        memberId: prevMember.id,
+        phone: prevMember.phone,
+        cccdNumber: prevMember.cccdNumber,
+        fullName: prevMember.fullName,
+        excludeIds: claimedResIds,
+      });
+    }
+    if (!matched) continue;
+    claimedResIds.add(matched.id);
+
+    const nameChanged = !prevMember || member.fullName !== (prevMember.fullName || '').trim();
+    const phoneChanged = !prevMember || member.phone !== (prevMember.phone || '').trim();
+    const cccdChanged =
+      Boolean(member.cccdNumber) &&
+      (!prevMember || (member.cccdNumber || '') !== (prevMember.cccdNumber || '').trim());
+    const expiryChanged = Boolean(
+      previousRoom &&
+        member.isRepresentative &&
+        nextRoom.residenceExpiry !== previousRoom.residenceExpiry
+    );
+
+    const nextTenantName =
+      nameChanged || !matched.tenantName.trim() ? member.fullName : matched.tenantName;
+    const nextPhone =
+      phoneChanged || !matched.phone.trim() ? member.phone : matched.phone;
+    const nextCccd = cccdChanged && member.cccdNumber ? member.cccdNumber : matched.cccdNumber;
+    const nextExpiry = expiryChanged ? nextRoom.residenceExpiry : matched.expiryDate;
+
+    const changed =
+      matched.buildingId !== nextRoom.buildingId ||
+      matched.roomCode !== nextRoom.code ||
+      (matched.memberId || '') !== member.id ||
+      matched.tenantName !== nextTenantName ||
+      matched.phone !== nextPhone ||
+      matched.cccdNumber !== nextCccd ||
+      matched.expiryDate !== nextExpiry;
+
+    if (changed) {
+      const contractRefs = getResidenceContractRefs(matched);
+      updatedResidences.push(
+        stripUndefined({
+          ...matched,
+          buildingId: nextRoom.buildingId,
+          roomId: nextRoom.id,
+          roomCode: nextRoom.code,
+          memberId: member.id,
+          tenantName: nextTenantName,
+          phone: nextPhone,
+          cccdNumber: nextCccd,
+          expiryDate: nextExpiry,
+          contractRef: contractRefs[0] || '',
+          contractRefs,
+        })
+      );
+    }
+  }
+
+  if (previousRoom) {
+    const survivingIds = new Set(nextMembers.map((m) => m.id));
+    const removedMembers = prevMembers.filter((pm) => !survivingIds.has(pm.id));
+    for (const rm of removedMembers) {
+      const match = findMatchingResidenceForMember(roomResidences, {
+        buildingId: previousRoom.buildingId || nextRoom.buildingId,
+        roomId: nextRoom.id,
+        memberId: rm.id,
+        phone: rm.phone,
+        cccdNumber: rm.cccdNumber,
+        fullName: rm.fullName,
+        excludeIds: claimedResIds,
+      });
+      if (match) {
+        claimedResIds.add(match.id);
+        deletedResidenceIds.push(match.id);
+      }
+    }
+  }
+
+  if (
+    previousRoom &&
+    (nextRoom.code !== previousRoom.code || nextRoom.buildingId !== previousRoom.buildingId)
+  ) {
+    for (const res of roomResidences) {
+      if (claimedResIds.has(res.id)) continue;
+      if (res.buildingId !== nextRoom.buildingId || res.roomCode !== nextRoom.code) {
+        updatedResidences.push(
+          stripUndefined({
+            ...res,
+            buildingId: nextRoom.buildingId,
+            roomCode: nextRoom.code,
+          })
+        );
+      }
+    }
+  }
+
+  return { updatedResidences, deletedResidenceIds };
 }
 
 function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room): Room {
@@ -997,7 +1221,9 @@ function loadLocalWorkspace(): WorkspaceData {
             Array.isArray(parsed.invoices) && parsed.invoices.length > 0
               ? parsed.invoices
               : buildInitialInvoices(normalizedRooms, normalizedBuildings),
-          residences: Array.isArray(parsed.residences) ? parsed.residences : sampleSeed.residences,
+          residences: (
+            Array.isArray(parsed.residences) ? parsed.residences : sampleSeed.residences
+          ).map((r) => normalizeResidenceRecord(r)),
           assets: Array.isArray(parsed.assets) ? parsed.assets : sampleSeed.assets,
           accounts: rawAccounts.map((a) =>
             normalizeAccountRecord(a, sampleAccountsById.get(a.id))
@@ -1353,7 +1579,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const expenses = cloudCache.expenses as unknown as Expense[];
       const invoices = cloudCache.invoices as unknown as RoomInvoice[];
-      const residences = cloudCache.residents as unknown as ResidenceRecord[];
+      const residences = cloudCache.residents.map((raw) =>
+        normalizeResidenceRecord(raw as Partial<ResidenceRecord> & { id: string })
+      );
       const assets = cloudCache.assets as unknown as AssetItem[];
       const roomHistories = cloudCache.room_histories as unknown as RoomHistoryRecord[];
       const documents = (cloudCache.documents as unknown as ArchiveDocument[]).sort((a, b) =>
@@ -2905,21 +3133,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const saveRoom = useCallback(
-    async (room: Room, isNew: boolean) => {
-      const previousRoom = !isNew ? data.rooms.find((r) => r.id === room.id) : undefined;
+    async (
+      room: Room,
+      isNew: boolean,
+      options?: {
+        residencesToUpsert?: ResidenceRecord[];
+        residenceIdsToDelete?: string[];
+        skipAutoResidenceSync?: boolean;
+      }
+    ): Promise<boolean> => {
+      const previousRoom = !isNew
+        ? dataRef.current.rooms.find((r) => r.id === room.id)
+        : undefined;
       const inputTenantName = clampStr((room.tenantName || '').trim(), LIMITS.NAME_MAX);
       const inputTenantPhone = clampStr((room.tenantPhone || '').trim(), LIMITS.PHONE_MAX);
 
       let cleanMembers: RoomMember[] = (room.members || [])
         .slice(0, 20)
-        .map((m) => ({
-          id: clampStr(m.id || `mem_${Date.now()}`, 64),
-          fullName: clampStr((m.fullName || '').trim(), LIMITS.NAME_MAX),
-          phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
-          vehicleType: clampStr((m.vehicleType || 'Không có xe').trim(), LIMITS.VEHICLE_TYPE_MAX),
-          licensePlate: clampStr((m.licensePlate || '').trim().toUpperCase(), LIMITS.PLATE_MAX),
-          isRepresentative: Boolean(m.isRepresentative),
-        }))
+        .map((m, idx) => sanitizeRoomMember(m, `mem_${room.id}_${idx + 1}`))
         .filter((m) => m.fullName.length > 0);
 
       const membersUntouchedRef =
@@ -3199,7 +3430,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const clean: Room = stripUndefined(cleanDraft);
 
       if (!checkPayloadSize(clean)) {
-        return;
+        return false;
       }
 
       // Auto-record outgoing tenant when replaced by another tenant or cleared to vacant
@@ -3237,15 +3468,76 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      setData((prev) => ({
-        ...prev,
-        rooms: isNew
-          ? [...prev.rooms, clean]
-          : prev.rooms.map((r) => (r.id === clean.id ? clean : r)),
-        roomHistories: tenantHistoryEntry
-          ? [tenantHistoryEntry, ...prev.roomHistories]
-          : prev.roomHistories,
-      }));
+      let upsertedResidences: ResidenceRecord[] = [];
+      let deletedResidenceIds: string[] = [];
+
+      if (options?.skipAutoResidenceSync) {
+        const deleteSet = new Set(
+          (options.residenceIdsToDelete || [])
+            .map((id) => String(id || '').trim())
+            .filter(Boolean)
+        );
+        const seenUpsert = new Set<string>();
+        for (const rawRes of options.residencesToUpsert || []) {
+          const normalized = normalizeResidenceRecord({
+            ...rawRes,
+            id: rawRes.id || createSafeId('res'),
+            ownerId: rawRes.ownerId || clean.ownerId || DEFAULT_OWNER_ID,
+            buildingId: clean.buildingId,
+            roomId: clean.id,
+            roomCode: clean.code,
+          });
+          if (!normalized.id || seenUpsert.has(normalized.id)) continue;
+          if (!checkPayloadSize(normalized)) {
+            return false;
+          }
+          seenUpsert.add(normalized.id);
+          deleteSet.delete(normalized.id);
+          upsertedResidences.push(normalized);
+        }
+        deletedResidenceIds = Array.from(deleteSet);
+      } else {
+        const synced = computeResidenceSyncFromRoom({
+          previousRoom,
+          nextRoom: clean,
+          residences: dataRef.current.residences,
+        });
+        upsertedResidences = synced.updatedResidences;
+        deletedResidenceIds = synced.deletedResidenceIds;
+      }
+
+      const upsertedResMap = new Map(upsertedResidences.map((r) => [r.id, r]));
+      const deletedResSet = new Set(deletedResidenceIds);
+      const hasResidenceSync = upsertedResidences.length > 0 || deletedResidenceIds.length > 0;
+
+      setData((prev) => {
+        const nextResidences = hasResidenceSync
+          ? (() => {
+              const existingIds = new Set<string>();
+              const updatedExisting = prev.residences
+                .filter((res) => !deletedResSet.has(res.id))
+                .map((res) => {
+                  existingIds.add(res.id);
+                  return upsertedResMap.get(res.id) ?? res;
+                });
+              const newlyAdded = upsertedResidences.filter((res) => !existingIds.has(res.id));
+              return newlyAdded.length > 0 ? [...newlyAdded, ...updatedExisting] : updatedExisting;
+            })()
+          : prev.residences;
+
+        const nextState: WorkspaceData = {
+          ...prev,
+          rooms: isNew
+            ? [...prev.rooms, clean]
+            : prev.rooms.map((r) => (r.id === clean.id ? clean : r)),
+          residences: nextResidences,
+          roomHistories: tenantHistoryEntry
+            ? [tenantHistoryEntry, ...prev.roomHistories]
+            : prev.roomHistories,
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
 
       beginWrite();
       try {
@@ -3257,6 +3549,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             _updatedAt: serverTimestamp(),
           }
         );
+        upsertedResidences.forEach((res) => {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.residents, res.id),
+            stripUndefined({
+              ...res,
+              _updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        });
+        deletedResidenceIds.forEach((resId) => {
+          batch.delete(doc(db, FIRESTORE_COLLECTIONS.residents, resId));
+        });
         if (tenantHistoryEntry) {
           batch.set(
             doc(db, FIRESTORE_COLLECTIONS.room_histories, tenantHistoryEntry.id),
@@ -3269,12 +3574,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         await batch.commit();
         endWrite();
-        showToast(isNew ? `Đã thêm phòng ${clean.code}` : `Đã lưu thông tin ${clean.code}`);
+        showToast(
+          isNew
+            ? `Đã thêm phòng ${clean.code}`
+            : hasResidenceSync
+              ? `Đã lưu phòng ${clean.code} & đồng bộ hồ sơ tạm trú`
+              : `Đã lưu thông tin ${clean.code}`
+        );
+        return true;
       } catch (err) {
         endWrite(err);
+        return false;
       }
     },
-    [data.buildings, data.rooms, beginWrite, endWrite, checkPayloadSize, showToast]
+    [data.buildings, beginWrite, endWrite, checkPayloadSize, showToast]
   );
 
   const updateRoomStatus = useCallback(
@@ -3609,13 +3922,30 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const updateRoomResidenceExpiry = useCallback(
     async (roomId: string, residenceExpiry: string) => {
       const cleanDate = clampStr(residenceExpiry.trim(), LIMITS.DATE_MAX);
-      const targetRoom = data.rooms.find((r) => r.id === roomId);
-      const matchingResidences = data.residences.filter((res) => res.roomId === roomId);
+      const targetRoom = dataRef.current.rooms.find((r) => r.id === roomId);
+      const matchingResidences = dataRef.current.residences.filter((res) => res.roomId === roomId);
+      const updatedRoomMembers = targetRoom
+        ? (targetRoom.members || []).map((m, idx) =>
+            m.isRepresentative || idx === 0
+              ? stripUndefined({
+                  ...m,
+                  residenceExpiryDate: cleanDate || undefined,
+                  residenceStatus: cleanDate ? ('registered' as const) : m.residenceStatus,
+                })
+              : m
+          )
+        : undefined;
 
       setData((prev) => ({
         ...prev,
         rooms: prev.rooms.map((r) =>
-          r.id === roomId ? { ...r, residenceExpiry: cleanDate } : r
+          r.id === roomId
+            ? {
+                ...r,
+                residenceExpiry: cleanDate,
+                ...(updatedRoomMembers ? { members: updatedRoomMembers } : {}),
+              }
+            : r
         ),
         residences: prev.residences.map((res) =>
           res.roomId === roomId
@@ -3637,6 +3967,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             stripUndefined({
               ...targetRoom,
               residenceExpiry: cleanDate,
+              ...(updatedRoomMembers ? { members: updatedRoomMembers } : {}),
               _updatedAt: serverTimestamp(),
             }),
             { merge: true }
@@ -3738,14 +4069,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (billing.members !== undefined) {
         const cleanMembers = billing.members
           .slice(0, 20)
-          .map((m) => ({
-            id: clampStr(m.id || `mem_${Date.now()}`, 64),
-            fullName: clampStr((m.fullName || '').trim(), LIMITS.NAME_MAX),
-            phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
-            vehicleType: clampStr((m.vehicleType || 'Không có xe').trim(), LIMITS.VEHICLE_TYPE_MAX),
-            licensePlate: clampStr((m.licensePlate || '').trim().toUpperCase(), LIMITS.PLATE_MAX),
-            isRepresentative: Boolean(m.isRepresentative),
-          }))
+          .map((m, idx) => sanitizeRoomMember(m, `mem_${roomId}_${idx + 1}`))
           .filter((m) => m.fullName.length > 0);
         if (cleanMembers.length > 0 && !cleanMembers.some((m) => m.isRepresentative)) {
           cleanMembers[0] = { ...cleanMembers[0], isRepresentative: true };
@@ -3843,11 +4167,34 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           })
         : null;
 
+      const billingResSync =
+        existingRoom &&
+        mergedRoom &&
+        (billing.members !== undefined || billing.tenantName !== undefined)
+          ? computeResidenceSyncFromRoom({
+              previousRoom: existingRoom,
+              nextRoom: mergedRoom,
+              residences: dataRef.current.residences,
+            })
+          : { updatedResidences: [], deletedResidenceIds: [] };
+      const billingUpdatedResMap = new Map(
+        billingResSync.updatedResidences.map((r) => [r.id, r])
+      );
+      const billingDeletedResSet = new Set(billingResSync.deletedResidenceIds);
+      const hasBillingResSync =
+        billingResSync.updatedResidences.length > 0 ||
+        billingResSync.deletedResidenceIds.length > 0;
+
       setData((prev) => ({
         ...prev,
         rooms: prev.rooms.map((r) =>
           r.id === roomId ? (mergedRoom ?? stripUndefined({ ...r, ...cleanBilling })) : r
         ),
+        residences: hasBillingResSync
+          ? prev.residences
+              .filter((res) => !billingDeletedResSet.has(res.id))
+              .map((res) => billingUpdatedResMap.get(res.id) ?? res)
+          : prev.residences,
         invoices: invoice
           ? prev.invoices.some((inv) => inv.id === invoice.id)
             ? prev.invoices.map((inv) => (inv.id === invoice.id ? invoice : inv))
@@ -3878,6 +4225,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             })
           );
         }
+        billingResSync.updatedResidences.forEach((res) => {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.residents, res.id),
+            stripUndefined({
+              ...res,
+              _updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        });
+        billingResSync.deletedResidenceIds.forEach((resId) => {
+          batch.delete(doc(db, FIRESTORE_COLLECTIONS.residents, resId));
+        });
         if (invoice) {
           batch.set(
             doc(db, FIRESTORE_COLLECTIONS.invoices, invoice.id),
@@ -4496,41 +4856,160 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const saveResidence = useCallback(
-    async (record: ResidenceRecord, isNew: boolean) => {
-      const clean: ResidenceRecord = stripUndefined({
+    async (record: ResidenceRecord, isNew: boolean): Promise<boolean> => {
+      const currentRooms = dataRef.current.rooms;
+      const currentResidences = dataRef.current.residences;
+      const previousRes = !isNew
+        ? currentResidences.find((r) => r.id === record.id)
+        : undefined;
+      const contractRefs = getResidenceContractRefs(record)
+        .map((u) => clampStr(u, LIMITS.URL_MAX))
+        .filter(Boolean)
+        .slice(0, 12);
+      const rawMemberId =
+        typeof record.memberId === 'string' && record.memberId.trim()
+          ? clampStr(record.memberId.trim(), 64)
+          : previousRes?.memberId
+            ? clampStr(previousRes.memberId.trim(), 64)
+            : undefined;
+
+      const cleanDraft: ResidenceRecord = {
         ...record,
         ownerId: record.ownerId || DEFAULT_OWNER_ID,
         roomCode: clampStr(record.roomCode.trim(), LIMITS.CODE_MAX),
+        memberId: rawMemberId,
         tenantName: clampStr(record.tenantName.trim(), LIMITS.NAME_MAX),
         cccdNumber: clampStr(record.cccdNumber.trim(), 24),
         phone: clampStr(record.phone.trim(), LIMITS.PHONE_MAX),
         registeredDate: clampStr(record.registeredDate.trim(), LIMITS.DATE_MAX),
         expiryDate: clampStr(record.expiryDate.trim(), LIMITS.DATE_MAX),
-        cccdFrontRef: clampStr(record.cccdFrontRef, LIMITS.URL_MAX),
-        cccdBackRef: clampStr(record.cccdBackRef, LIMITS.URL_MAX),
-        contractRef: clampStr(record.contractRef, LIMITS.URL_MAX),
+        cccdFrontRef: clampStr(record.cccdFrontRef.trim(), LIMITS.URL_MAX),
+        cccdBackRef: clampStr(record.cccdBackRef.trim(), LIMITS.URL_MAX),
+        contractRef: contractRefs[0] || '',
+        contractRefs,
         note: clampStr(record.note.trim(), LIMITS.NOTE_MAX),
         profileCompleted:
           record.status === 'registered' ? Boolean(record.profileCompleted) : false,
-      });
+      };
 
-      if (!checkPayloadSize(clean)) {
-        return;
+      const targetRoom = currentRooms.find((rm) => rm.id === cleanDraft.roomId);
+      let updatedRoom: Room | null = null;
+      let syncedMember = false;
+
+      if (targetRoom) {
+        const nextMembers = [...(targetRoom.members || [])].map((m, idx) =>
+          sanitizeRoomMember(m, `mem_${targetRoom.id}_${idx + 1}`)
+        );
+        const matchIdx = findMatchingMemberForResidence(nextMembers, cleanDraft, previousRes);
+        let matchedIsRep = false;
+        let syncedRepName = targetRoom.tenantName;
+        let syncedRepPhone = targetRoom.tenantPhone;
+
+        if (matchIdx >= 0) {
+          const existing = nextMembers[matchIdx];
+          const phoneClearedExplicitly = Boolean(
+            previousRes && previousRes.phone.trim() && !cleanDraft.phone
+          );
+          const nextPhone =
+            cleanDraft.phone || phoneClearedExplicitly ? cleanDraft.phone : existing.phone;
+          const nextName = cleanDraft.tenantName || existing.fullName;
+          const cccdClearedExplicitly = Boolean(
+            previousRes && previousRes.cccdNumber.trim() && !cleanDraft.cccdNumber
+          );
+          const nextCccd =
+            cleanDraft.cccdNumber || cccdClearedExplicitly
+              ? cleanDraft.cccdNumber || undefined
+              : existing.cccdNumber;
+
+          nextMembers[matchIdx] = stripUndefined({
+            ...existing,
+            fullName: nextName,
+            phone: nextPhone,
+            cccdNumber: nextCccd,
+            residenceStatus: cleanDraft.status,
+            residenceRegisteredDate: cleanDraft.registeredDate || undefined,
+            residenceExpiryDate: cleanDraft.expiryDate || undefined,
+          });
+          cleanDraft.memberId = existing.id;
+          matchedIsRep = Boolean(existing.isRepresentative || matchIdx === 0);
+          if (matchedIsRep) {
+            syncedRepName = nextName;
+            syncedRepPhone = nextPhone;
+          }
+          syncedMember = true;
+        } else if (cleanDraft.tenantName) {
+          const newMemberId = cleanDraft.memberId || createSafeId('mem');
+          const isFirst = nextMembers.length === 0;
+          nextMembers.push(
+            stripUndefined({
+              id: newMemberId,
+              fullName: cleanDraft.tenantName,
+              phone: cleanDraft.phone,
+              vehicleType: 'Không có xe',
+              licensePlate: '',
+              isRepresentative: isFirst,
+              cccdNumber: cleanDraft.cccdNumber || undefined,
+              residenceStatus: cleanDraft.status,
+              residenceRegisteredDate: cleanDraft.registeredDate || undefined,
+              residenceExpiryDate: cleanDraft.expiryDate || undefined,
+            })
+          );
+          cleanDraft.memberId = newMemberId;
+          matchedIsRep = isFirst;
+          if (isFirst) {
+            syncedRepName = cleanDraft.tenantName;
+            syncedRepPhone = cleanDraft.phone;
+          }
+          syncedMember = true;
+        }
+
+        const shouldOccupy =
+          targetRoom.status === 'vacant' &&
+          nextMembers.some((m) => m.fullName.trim().length > 0);
+        const nextRoomExpiry =
+          matchedIsRep || !targetRoom.residenceExpiry
+            ? cleanDraft.expiryDate
+            : targetRoom.residenceExpiry;
+
+        updatedRoom = stripUndefined({
+          ...targetRoom,
+          status: shouldOccupy ? 'occupied' : targetRoom.status,
+          seoEnabled: shouldOccupy ? false : targetRoom.seoEnabled,
+          tenantName: syncedRepName,
+          tenantPhone: syncedRepPhone,
+          members: nextMembers,
+          occupants: nextMembers.length > 0 ? nextMembers.length : targetRoom.occupants,
+          vehicleCount:
+            nextMembers.length > 0 ? countRoomVehicles(nextMembers) : targetRoom.vehicleCount,
+          residenceExpiry: nextRoomExpiry,
+        });
       }
 
-      const targetRoom = data.rooms.find((rm) => rm.id === clean.roomId);
+      const clean: ResidenceRecord = stripUndefined(cleanDraft);
 
-      setData((prev) => ({
-        ...prev,
-        residences: isNew
-          ? [clean, ...prev.residences]
-          : prev.residences.map((r) => (r.id === clean.id ? clean : r)),
-        rooms: prev.rooms.map((rm) =>
-          rm.id === clean.roomId
-            ? { ...rm, residenceExpiry: clean.expiryDate }
-            : rm
-        ),
-      }));
+      if (!checkPayloadSize(clean)) {
+        return false;
+      }
+      if (updatedRoom && !checkPayloadSize(updatedRoom)) {
+        return false;
+      }
+
+      setData((prev) => {
+        const exists = prev.residences.some((r) => r.id === clean.id);
+        const nextState: WorkspaceData = {
+          ...prev,
+          residences: exists
+            ? prev.residences.map((r) => (r.id === clean.id ? clean : r))
+            : [clean, ...prev.residences],
+          rooms: prev.rooms.map((rm) =>
+            rm.id === clean.roomId
+              ? updatedRoom ?? { ...rm, residenceExpiry: clean.expiryDate }
+              : rm
+          ),
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
 
       beginWrite();
       try {
@@ -4544,14 +5023,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           { merge: true }
         );
         if (clean.roomId) {
-          if (targetRoom) {
+          if (updatedRoom) {
             batch.set(
               doc(db, FIRESTORE_COLLECTIONS.rooms, clean.roomId),
-              stripUndefined({
-                ...targetRoom,
-                residenceExpiry: clean.expiryDate,
+              {
+                ...updatedRoom,
                 _updatedAt: serverTimestamp(),
-              }),
+              },
               { merge: true }
             );
           } else {
@@ -4563,12 +5041,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         await batch.commit();
         endWrite();
-        showToast(isNew ? 'Đã thêm hồ sơ tạm trú' : 'Đã cập nhật hồ sơ & giấy tờ');
+        showToast(
+          isNew
+            ? syncedMember
+              ? 'Đã thêm hồ sơ tạm trú & đồng bộ thành viên phòng'
+              : 'Đã thêm hồ sơ tạm trú'
+            : syncedMember
+              ? 'Đã cập nhật hồ sơ & đồng bộ thành viên phòng'
+              : 'Đã cập nhật hồ sơ & giấy tờ'
+        );
+        return true;
       } catch (err) {
         endWrite(err);
+        return false;
       }
     },
-    [data.rooms, beginWrite, endWrite, checkPayloadSize, showToast]
+    [beginWrite, endWrite, checkPayloadSize, showToast]
   );
 
   const completeResidenceAlert = useCallback(
@@ -4620,6 +5108,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         LIMITS.NOTE_MAX
       );
 
+      const existingContractRefs = getResidenceContractRefs(existingRes);
       const upsertedRes: ResidenceRecord = stripUndefined({
         id: existingRes?.id || createSafeId('res'),
         ownerId:
@@ -4630,6 +5119,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           (targetRoom?.code || existingRes?.roomCode || 'Phòng').trim(),
           LIMITS.CODE_MAX
         ),
+        memberId: existingRes?.memberId || targetRoom?.members?.[0]?.id || undefined,
         tenantName: clampStr(resolvedTenantName.trim(), LIMITS.NAME_MAX),
         cccdNumber: clampStr((existingRes?.cccdNumber || '').trim(), 24),
         phone: clampStr(
@@ -4646,21 +5136,37 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         expiryDate: nextExpiry,
         cccdFrontRef: existingRes?.cccdFrontRef || '',
         cccdBackRef: existingRes?.cccdBackRef || '',
-        contractRef: existingRes?.contractRef || '',
+        contractRef: existingContractRefs[0] || '',
+        contractRefs: existingContractRefs,
         note: completedNote,
         profileCompleted: true,
         completedAt: todayStr,
       });
 
       const updatedRoom: Room | null = targetRoom
-        ? stripUndefined({
-            ...targetRoom,
-            residenceExpiry: nextExpiry,
-            contractStart:
-              targetRoom.contractStart?.trim() ||
-              existingRes?.registeredDate ||
-              todayStr,
-          })
+        ? (() => {
+            const nextMembers = [...(targetRoom.members || [])].map((m, idx) =>
+              sanitizeRoomMember(m, `mem_${targetRoom.id}_${idx + 1}`)
+            );
+            const mIdx = findMatchingMemberForResidence(nextMembers, upsertedRes, existingRes);
+            if (mIdx >= 0) {
+              nextMembers[mIdx] = stripUndefined({
+                ...nextMembers[mIdx],
+                residenceStatus: 'registered' as const,
+                residenceRegisteredDate: upsertedRes.registeredDate || undefined,
+                residenceExpiryDate: nextExpiry || undefined,
+              });
+            }
+            return stripUndefined({
+              ...targetRoom,
+              members: nextMembers,
+              residenceExpiry: nextExpiry,
+              contractStart:
+                targetRoom.contractStart?.trim() ||
+                existingRes?.registeredDate ||
+                todayStr,
+            });
+          })()
         : null;
 
       const historyEntry: RoomHistoryRecord = stripUndefined({
@@ -4819,14 +5325,55 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const deleteResidence = useCallback(
     async (residenceId: string) => {
-      setData((prev) => ({
-        ...prev,
-        residences: prev.residences.filter((r) => r.id !== residenceId),
-      }));
+      const targetRes = dataRef.current.residences.find((r) => r.id === residenceId);
+      const targetRoom = targetRes
+        ? dataRef.current.rooms.find((rm) => rm.id === targetRes.roomId)
+        : undefined;
+      let updatedRoom: Room | null = null;
+      if (targetRes && targetRoom && (targetRoom.members || []).length > 0) {
+        const nextMembers = [...targetRoom.members];
+        const mIdx = findMatchingMemberForResidence(nextMembers, targetRes);
+        if (mIdx >= 0) {
+          nextMembers[mIdx] = stripUndefined({
+            ...nextMembers[mIdx],
+            residenceStatus: undefined,
+            residenceRegisteredDate: undefined,
+            residenceExpiryDate: undefined,
+          });
+          updatedRoom = stripUndefined({
+            ...targetRoom,
+            members: nextMembers,
+          });
+        }
+      }
+
+      setData((prev) => {
+        const nextState: WorkspaceData = {
+          ...prev,
+          residences: prev.residences.filter((r) => r.id !== residenceId),
+          rooms: updatedRoom
+            ? prev.rooms.map((rm) => (rm.id === updatedRoom!.id ? updatedRoom! : rm))
+            : prev.rooms,
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
 
       beginWrite();
       try {
-        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.residents, residenceId));
+        const batch = writeBatch(db);
+        batch.delete(doc(db, FIRESTORE_COLLECTIONS.residents, residenceId));
+        if (updatedRoom) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.rooms, updatedRoom.id),
+            {
+              ...updatedRoom,
+              _updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+        await batch.commit();
         endWrite();
         showToast('Đã xóa hồ sơ tạm trú');
       } catch (err) {

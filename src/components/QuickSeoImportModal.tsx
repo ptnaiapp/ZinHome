@@ -183,8 +183,8 @@ export function QuickSeoImportModal({
         next.push(compressed);
       }
       setImages(next);
-    } catch {
-      showToast('Không thể xử lý một số ảnh đã chọn');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể xử lý một số ảnh đã chọn');
     } finally {
       setUploading(false);
     }

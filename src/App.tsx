@@ -19,7 +19,7 @@ import { ShareholdersPage } from './pages/ShareholdersPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RoomModalTab } from './components/RoomActionModal';
-import { ACCOUNT_ROLE_META, NavTab, isAdminOrSuperAdmin, isSeoRestrictedAccount } from './types';
+import { ACCOUNT_ROLE_META, NavTab, ResidenceOpenTarget, isAdminOrSuperAdmin, isSeoRestrictedAccount } from './types';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -31,6 +31,7 @@ function MainAppContent() {
   );
   const [targetResidenceId, setTargetResidenceId] = useState<string | null>(null);
   const [targetResidenceRoomId, setTargetResidenceRoomId] = useState<string | null>(null);
+  const [targetResidence, setTargetResidence] = useState<ResidenceOpenTarget | null>(null);
   const [targetRoomId, setTargetRoomId] = useState<string | null>(null);
   const [targetRoomTab, setTargetRoomTab] = useState<RoomModalTab | null>(null);
   const [targetRoomsBuildingId, setTargetRoomsBuildingId] = useState<string | null>(null);
@@ -176,9 +177,28 @@ function MainAppContent() {
   }
 
   const handleOpenResidence = (residenceId: string | null, roomId?: string) => {
-    if (isSeoLocked || !activePermissions.residence.view) return;
+    if (isSeoLocked) return;
+    if (activePermissions.rooms.view && roomId) {
+      handleOpenRoom(roomId, 'members');
+      return;
+    }
+    if (!activePermissions.residence.view) return;
+    setTargetResidence(null);
     setTargetResidenceId(residenceId);
     setTargetResidenceRoomId(roomId || null);
+    handleSelectTab('residence');
+  };
+
+  const handleOpenResidenceTarget = (target: ResidenceOpenTarget) => {
+    if (isSeoLocked) return;
+    if (activePermissions.rooms.view && target.roomId) {
+      handleOpenRoom(target.roomId, 'members');
+      return;
+    }
+    if (!activePermissions.residence.view) return;
+    setTargetResidenceId(null);
+    setTargetResidenceRoomId(null);
+    setTargetResidence(target);
     handleSelectTab('residence');
   };
 
@@ -308,6 +328,7 @@ function MainAppContent() {
                 initialVehicleOnly={targetTenantsVehicleOnly}
                 onConsumeInitial={() => setTargetTenantsVehicleOnly(false)}
                 onOpenRoom={handleOpenRoom}
+                onOpenResidence={handleOpenResidenceTarget}
               />
             )}
           {!isSeoLocked && effectiveTab === 'rooms' && activePermissions.rooms.view && (
@@ -341,9 +362,11 @@ function MainAppContent() {
             <ResidencePage
               initialResidenceId={targetResidenceId}
               initialRoomId={targetResidenceRoomId}
+              initialTarget={targetResidence}
               onConsumeInitial={() => {
                 setTargetResidenceId(null);
                 setTargetResidenceRoomId(null);
+                setTargetResidence(null);
               }}
             />
           )}

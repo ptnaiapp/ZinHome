@@ -311,8 +311,8 @@ export function BuildingDetailModal({
         await persistDraftImmediate(next);
         setSlideIdx(nextImages.length - 1);
       }
-    } catch {
-      showToast('Không thể đọc tệp ảnh vừa chọn');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể đọc tệp ảnh vừa chọn');
     } finally {
       setUploadingMedia(false);
       e.target.value = '';
@@ -387,8 +387,8 @@ export function BuildingDetailModal({
         await deleteLocalFileData(draft.floorPlanImage);
       }
       await persistDraftImmediate(candidate);
-    } catch {
-      showToast('Không thể tải ảnh mặt bằng');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Không thể tải ảnh mặt bằng');
     } finally {
       setUploadingMedia(false);
       e.target.value = '';

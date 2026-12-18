@@ -119,6 +119,10 @@ export interface RoomMember {
   vehicleType: string;
   licensePlate: string;
   isRepresentative?: boolean;
+  cccdNumber?: string;
+  residenceStatus?: ResidenceStatus;
+  residenceRegisteredDate?: string;
+  residenceExpiryDate?: string;
 }
 
 export interface BuildingLeaseFile {
@@ -340,6 +344,7 @@ export interface ResidenceRecord {
   buildingId: string;
   roomId: string;
   roomCode: string;
+  memberId?: string;
   tenantName: string;
   cccdNumber: string;
   phone: string;
@@ -349,9 +354,20 @@ export interface ResidenceRecord {
   cccdFrontRef: string;
   cccdBackRef: string;
   contractRef: string;
+  contractRefs?: string[];
   note: string;
   profileCompleted?: boolean;
   completedAt?: string;
+}
+
+export interface ResidenceOpenTarget {
+  residenceId?: string | null;
+  buildingId?: string | null;
+  roomId?: string | null;
+  memberId?: string | null;
+  tenantName?: string | null;
+  phone?: string | null;
+  cccdNumber?: string | null;
 }
 
 export interface AssetItem {
@@ -487,7 +503,7 @@ export const LIMITS = {
   DATE_MAX: 24,
   DESC_MAX: 600,
   NOTE_MAX: 300,
-  URL_MAX: 260000,
+  URL_MAX: 450000,
   TITLE_MAX: 140,
   CATEGORY_MAX: 60,
   OP_NOTE_MAX: 1500,
@@ -627,6 +643,157 @@ export function foldVietnameseText(input: string): string {
     .replace(/Đ/g, 'D')
     .toLowerCase()
     .trim();
+}
+
+export function normalizePhoneDigits(raw?: string | null): string {
+  return (raw || '').replace(/\D/g, '');
+}
+
+export function normalizeIdNumber(raw?: string | null): string {
+  return (raw || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+}
+
+export function getResidenceContractRefs(
+  rec?: Partial<Pick<ResidenceRecord, 'contractRef' | 'contractRefs'>> | null
+): string[] {
+  if (!rec) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (val?: unknown) => {
+    if (typeof val !== 'string') return;
+    const trimmed = val.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  if (Array.isArray(rec.contractRefs)) {
+    rec.contractRefs.forEach((item) => push(item));
+  }
+  push(rec.contractRef);
+  return out;
+}
+
+export function findMatchingResidenceForMember(
+  residences: ResidenceRecord[],
+  params: {
+    buildingId?: string;
+    roomId: string;
+    memberId?: string;
+    phone?: string;
+    cccdNumber?: string;
+    fullName?: string;
+    excludeIds?: Set<string>;
+  }
+): ResidenceRecord | undefined {
+  if (!params.roomId) return undefined;
+  const candidates = residences.filter((res) => {
+    if (params.excludeIds?.has(res.id)) return false;
+    if (res.roomId !== params.roomId) return false;
+    if (params.buildingId && res.buildingId && res.buildingId !== params.buildingId) {
+      return false;
+    }
+    return true;
+  });
+  if (candidates.length === 0) return undefined;
+
+  const targetMemberId = (params.memberId || '').trim();
+  if (targetMemberId) {
+    const byId = candidates.find((res) => (res.memberId || '').trim() === targetMemberId);
+    if (byId) return byId;
+  }
+
+  const unownedOrSame = candidates.filter((res) => {
+    const resMid = (res.memberId || '').trim();
+    return !resMid || (targetMemberId !== '' && resMid === targetMemberId);
+  });
+
+  const targetPhone = normalizePhoneDigits(params.phone);
+  if (targetPhone.length >= 7) {
+    const byPhone = unownedOrSame.find(
+      (res) => normalizePhoneDigits(res.phone) === targetPhone
+    );
+    if (byPhone) return byPhone;
+  }
+
+  const targetCccd = normalizeIdNumber(params.cccdNumber);
+  if (targetCccd.length >= 6) {
+    const byCccd = unownedOrSame.find(
+      (res) => normalizeIdNumber(res.cccdNumber) === targetCccd
+    );
+    if (byCccd) return byCccd;
+  }
+
+  const targetName = foldVietnameseText(params.fullName || '');
+  if (targetName) {
+    const byName = unownedOrSame.find((res) => {
+      if (foldVietnameseText(res.tenantName) !== targetName) return false;
+      const resPhone = normalizePhoneDigits(res.phone);
+      if (targetPhone.length >= 7 && resPhone.length >= 7 && targetPhone !== resPhone) {
+        return false;
+      }
+      const resCccd = normalizeIdNumber(res.cccdNumber);
+      if (targetCccd.length >= 6 && resCccd.length >= 6 && targetCccd !== resCccd) {
+        return false;
+      }
+      return true;
+    });
+    if (byName) return byName;
+  }
+
+  return undefined;
+}
+
+export function findMatchingMemberForResidence(
+  members: RoomMember[],
+  res: Pick<ResidenceRecord, 'memberId' | 'phone' | 'cccdNumber' | 'tenantName'>,
+  prev?: Pick<ResidenceRecord, 'memberId' | 'phone' | 'cccdNumber' | 'tenantName'> | null
+): number {
+  if (!Array.isArray(members) || members.length === 0) return -1;
+
+  const memberIds = [res.memberId, prev?.memberId]
+    .map((v) => (v || '').trim())
+    .filter(Boolean);
+  for (const mid of memberIds) {
+    const idx = members.findIndex((m) => (m.id || '').trim() === mid);
+    if (idx >= 0) return idx;
+  }
+
+  const phones = [res.phone, prev?.phone]
+    .map((v) => normalizePhoneDigits(v))
+    .filter((v) => v.length >= 7);
+  for (const ph of phones) {
+    const idx = members.findIndex((m) => normalizePhoneDigits(m.phone) === ph);
+    if (idx >= 0) return idx;
+  }
+
+  const cccds = [res.cccdNumber, prev?.cccdNumber]
+    .map((v) => normalizeIdNumber(v))
+    .filter((v) => v.length >= 6);
+  for (const idNo of cccds) {
+    const idx = members.findIndex((m) => normalizeIdNumber(m.cccdNumber) === idNo);
+    if (idx >= 0) return idx;
+  }
+
+  const names = [prev?.tenantName, res.tenantName]
+    .map((v) => foldVietnameseText(v || ''))
+    .filter(Boolean);
+  for (const name of names) {
+    const idx = members.findIndex((m) => {
+      if (foldVietnameseText(m.fullName) !== name) return false;
+      const mPhone = normalizePhoneDigits(m.phone);
+      if (phones.length > 0 && mPhone.length >= 7 && !phones.includes(mPhone)) {
+        return false;
+      }
+      const mCccd = normalizeIdNumber(m.cccdNumber);
+      if (cccds.length > 0 && mCccd.length >= 6 && !cccds.includes(mCccd)) {
+        return false;
+      }
+      return true;
+    });
+    if (idx >= 0) return idx;
+  }
+
+  return -1;
 }
 
 export function normalizeHcmcDistrict(raw?: string): string {

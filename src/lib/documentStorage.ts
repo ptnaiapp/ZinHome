@@ -71,62 +71,302 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function encodeImageWithMaxBytes(
-  img: HTMLImageElement,
-  initialMaxDim: number,
-  maxBytes: number
-): string {
-  const attempts: { dim: number; quality: number }[] = [
-    { dim: initialMaxDim, quality: 0.78 },
-    { dim: initialMaxDim, quality: 0.62 },
-    { dim: Math.min(760, initialMaxDim), quality: 0.56 },
-    { dim: 640, quality: 0.48 },
-  ];
+export const MAX_IMAGE_FILE_BYTES = 200 * 1024 * 1024; // 200 MB
+export const DEFAULT_SKIP_COMPRESS_BYTES = 180 * 1024; // 180 KB
+export const MAX_AVATAR_FILE_BYTES = MAX_IMAGE_FILE_BYTES;
 
-  let latest = '';
-  for (const { dim, quality } of attempts) {
-    let { width, height } = img;
-    if (width > dim || height > dim) {
-      if (width > height) {
-        height = Math.round((height * dim) / width);
-        width = dim;
-      } else {
-        width = Math.round((width * dim) / height);
-        height = dim;
-      }
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, width);
-    canvas.height = Math.max(1, height);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) break;
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    latest = canvas.toDataURL('image/jpeg', quality);
-    if (latest.length <= maxBytes) {
-      return latest;
-    }
-  }
-  return latest;
+export interface SmartCompressOptions {
+  maxLongEdge?: number;
+  quality?: number;
+  skipIfUnderBytes?: number;
+  maxDataUrlChars?: number;
 }
 
-export function compressImageFile(file: File, maxBytes = 165_000): Promise<string> {
+export interface SmartCompressResult {
+  dataUrl: string;
+  mimeType: string;
+  originalSize: number;
+  outputSize: number;
+  width: number;
+  height: number;
+  skipped: boolean;
+}
+
+export function extractDataUrlMime(dataUrl: string, fallback = 'image/jpeg'): string {
+  const match = /^data:([^;,]+)/i.exec((dataUrl || '').trim());
+  return match && match[1] ? match[1].toLowerCase() : fallback;
+}
+
+export function estimateDataUrlBytes(dataUrl: string): number {
+  const value = (dataUrl || '').trim();
+  if (!value) return 0;
+  const commaIdx = value.indexOf(',');
+  if (commaIdx < 0) return value.length;
+  const header = value.slice(0, commaIdx);
+  const body = value.slice(commaIdx + 1);
+  if (/;base64$/i.test(header)) {
+    const padding = body.endsWith('==') ? 2 : body.endsWith('=') ? 1 : 0;
+    return Math.max(0, Math.floor((body.length * 3) / 4) - padding);
+  }
+  try {
+    return new Blob([decodeURIComponent(body)]).size;
+  } catch {
+    return body.length;
+  }
+}
+
+let cachedWebpSupport: boolean | null = null;
+
+function supportsWebpEncoding(): boolean {
+  if (cachedWebpSupport !== null) return cachedWebpSupport;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2;
+    canvas.height = 2;
+    const probe = canvas.toDataURL('image/webp', 0.8);
+    cachedWebpSupport = probe.startsWith('data:image/webp');
+  } catch {
+    cachedWebpSupport = false;
+  }
+  return cachedWebpSupport;
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const encoded = encodeImageWithMaxBytes(img, 1024, maxBytes);
-        resolve(encoded || (reader.result as string));
-      };
-      img.onerror = () => reject(new Error('Không thể đọc tệp ảnh'));
-      img.src = reader.result as string;
-    };
-    reader.onerror = () => reject(new Error('Không thể mở tệp'));
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(`Không thể đọc tệp ảnh "${file.name}".`));
     reader.readAsDataURL(file);
   });
 }
 
-export const MAX_AVATAR_FILE_BYTES = 200 * 1024 * 1024; // 200 MB
+function isWebSafeRaster(file: File): boolean {
+  const mime = (file.type || '').toLowerCase();
+  if (mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/webp' || mime === 'image/png') {
+    return true;
+  }
+  return /\.(jpe?g|webp|png)$/i.test(file.name);
+}
+
+function renderScaledDataUrl(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number,
+  maxDim: number,
+  mimeType: 'image/webp' | 'image/jpeg',
+  quality: number
+): { dataUrl: string; mimeType: 'image/webp' | 'image/jpeg'; width: number; height: number } {
+  let width = Math.max(1, srcWidth);
+  let height = Math.max(1, srcHeight);
+  if (width > maxDim || height > maxDim) {
+    if (width >= height) {
+      height = Math.max(1, Math.round((height * maxDim) / width));
+      width = maxDim;
+    } else {
+      width = Math.max(1, Math.round((width * maxDim) / height));
+      height = maxDim;
+    }
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Trình duyệt không hỗ trợ xử lý khung ảnh (Canvas).');
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, width, height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, 0, 0, width, height);
+
+  let dataUrl = canvas.toDataURL(mimeType, quality);
+  let actualMime: 'image/webp' | 'image/jpeg' = mimeType;
+  if (mimeType === 'image/webp' && !dataUrl.startsWith('data:image/webp')) {
+    cachedWebpSupport = false;
+    actualMime = 'image/jpeg';
+    dataUrl = canvas.toDataURL('image/jpeg', quality);
+  }
+  return { dataUrl, mimeType: actualMime, width, height };
+}
+
+export async function smartCompressImageFile(
+  file: File,
+  options: SmartCompressOptions = {}
+): Promise<SmartCompressResult> {
+  if (!file || file.size <= 0) {
+    throw new Error('Tệp ảnh không hợp lệ hoặc bị rỗng.');
+  }
+  const isImage =
+    file.type.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i.test(file.name);
+  if (!isImage) {
+    throw new Error(`Tệp "${file.name}" không phải hình ảnh hợp lệ (JPG, PNG, WebP...).`);
+  }
+  if (file.size > MAX_IMAGE_FILE_BYTES) {
+    throw new Error(
+      `Ảnh "${file.name}" vượt quá giới hạn tối đa 200 MB (hiện tại ${formatFileSize(file.size)}). Vui lòng chọn ảnh nhỏ hơn.`
+    );
+  }
+
+  const maxLongEdge = Math.max(320, options.maxLongEdge ?? 1920);
+  const quality = Math.min(0.95, Math.max(0.4, options.quality ?? 0.84));
+  const skipIfUnderBytes = Math.max(0, options.skipIfUnderBytes ?? DEFAULT_SKIP_COMPRESS_BYTES);
+  const maxDataUrlChars = options.maxDataUrlChars;
+  const webSafe = isWebSafeRaster(file);
+
+  let bitmap: ImageBitmap | null = null;
+  let wasPreResized = false;
+  try {
+    let source: CanvasImageSource;
+    let srcW = 0;
+    let srcH = 0;
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        if (file.size > 25 * 1024 * 1024) {
+          bitmap = await createImageBitmap(file, {
+            resizeWidth: maxLongEdge,
+            resizeQuality: 'high',
+          });
+          wasPreResized = true;
+        } else {
+          bitmap = await createImageBitmap(file);
+        }
+      } catch {
+        if (file.size > 15 * 1024 * 1024) {
+          try {
+            bitmap = await createImageBitmap(file, {
+              resizeWidth: maxLongEdge,
+              resizeQuality: 'medium',
+            });
+            wasPreResized = true;
+          } catch {
+            bitmap = null;
+          }
+        } else {
+          bitmap = null;
+        }
+      }
+    }
+
+    if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
+      source = bitmap;
+      srcW = bitmap.width;
+      srcH = bitmap.height;
+    } else {
+      const img = await loadImageFromObjectUrl(file);
+      source = img;
+      srcW = img.naturalWidth || img.width;
+      srcH = img.naturalHeight || img.height;
+    }
+
+    const longEdge = Math.max(srcW, srcH);
+
+    // Skip compression when the image is already lightweight & within max dimension
+    if (webSafe && !wasPreResized && file.size <= skipIfUnderBytes && longEdge <= maxLongEdge) {
+      const rawDataUrl = await readFileAsDataUrl(file);
+      if (rawDataUrl && (!maxDataUrlChars || rawDataUrl.length <= maxDataUrlChars)) {
+        return {
+          dataUrl: rawDataUrl,
+          mimeType: extractDataUrlMime(rawDataUrl, file.type || 'image/jpeg'),
+          originalSize: file.size,
+          outputSize: estimateDataUrlBytes(rawDataUrl),
+          width: srcW,
+          height: srcH,
+          skipped: true,
+        };
+      }
+    }
+
+    const preferredMime: 'image/webp' | 'image/jpeg' = supportsWebpEncoding()
+      ? 'image/webp'
+      : 'image/jpeg';
+
+    const first = renderScaledDataUrl(source, srcW, srcH, maxLongEdge, preferredMime, quality);
+    const firstBytes = estimateDataUrlBytes(first.dataUrl);
+
+    // Keep original if re-encoding didn't shrink an already reasonably sized crisp image
+    if (
+      webSafe &&
+      !wasPreResized &&
+      longEdge <= maxLongEdge &&
+      file.size <= 350 * 1024 &&
+      file.size <= firstBytes
+    ) {
+      const rawDataUrl = await readFileAsDataUrl(file);
+      if (rawDataUrl && (!maxDataUrlChars || rawDataUrl.length <= maxDataUrlChars)) {
+        return {
+          dataUrl: rawDataUrl,
+          mimeType: extractDataUrlMime(rawDataUrl, file.type || 'image/jpeg'),
+          originalSize: file.size,
+          outputSize: estimateDataUrlBytes(rawDataUrl),
+          width: srcW,
+          height: srcH,
+          skipped: true,
+        };
+      }
+    }
+
+    let best = first;
+    if (!maxDataUrlChars || best.dataUrl.length <= maxDataUrlChars) {
+      return {
+        dataUrl: best.dataUrl,
+        mimeType: best.mimeType,
+        originalSize: file.size,
+        outputSize: estimateDataUrlBytes(best.dataUrl),
+        width: best.width,
+        height: best.height,
+        skipped: false,
+      };
+    }
+
+    const fallbacks: Array<{ dim: number; q: number }> = [
+      { dim: Math.min(maxLongEdge, 1920), q: 0.76 },
+      { dim: Math.min(maxLongEdge, 1600), q: 0.78 },
+      { dim: Math.min(maxLongEdge, 1600), q: 0.7 },
+      { dim: Math.min(maxLongEdge, 1440), q: 0.68 },
+      { dim: Math.min(maxLongEdge, 1280), q: 0.66 },
+      { dim: Math.min(maxLongEdge, 1080), q: 0.62 },
+      { dim: Math.min(maxLongEdge, 900), q: 0.56 },
+      { dim: Math.min(maxLongEdge, 760), q: 0.5 },
+      { dim: Math.min(maxLongEdge, 640), q: 0.46 },
+    ];
+
+    for (const step of fallbacks) {
+      const candidate = renderScaledDataUrl(source, srcW, srcH, step.dim, best.mimeType, step.q);
+      if (candidate.dataUrl.length < best.dataUrl.length) {
+        best = candidate;
+      }
+      if (best.dataUrl.length <= maxDataUrlChars) {
+        break;
+      }
+    }
+
+    return {
+      dataUrl: best.dataUrl,
+      mimeType: best.mimeType,
+      originalSize: file.size,
+      outputSize: estimateDataUrlBytes(best.dataUrl),
+      width: best.width,
+      height: best.height,
+      skipped: false,
+    };
+  } finally {
+    if (bitmap) {
+      bitmap.close();
+    }
+  }
+}
+
+export async function compressImageFile(file: File, maxBytes = 165_000): Promise<string> {
+  const result = await smartCompressImageFile(file, {
+    maxLongEdge: 1920,
+    quality: 0.84,
+    maxDataUrlChars: maxBytes,
+  });
+  return result.dataUrl;
+}
 export const MAX_AVATAR_URL_CHARS = 280_000;
 
 export function sanitizeAvatarUrl(raw: unknown): string {
@@ -283,11 +523,15 @@ export async function readLeaseAttachmentFile(file: File): Promise<{
     };
   }
 
-  const dataUrl = await compressImageFile(file, 165_000);
+  const result = await smartCompressImageFile(file, {
+    maxLongEdge: 1920,
+    quality: 0.84,
+    maxDataUrlChars: 200_000,
+  });
   return {
-    dataUrl,
-    mimeType: 'image/jpeg',
-    sizeLabel: formatFileSize(Math.round((dataUrl.length * 3) / 4)),
+    dataUrl: result.dataUrl,
+    mimeType: result.mimeType,
+    sizeLabel: formatFileSize(result.outputSize),
   };
 }
 
@@ -324,9 +568,9 @@ export async function readArchiveUploadFile(
       const compressed = await compressImageFile(file, 280_000);
       if (compressed.length <= 650_000) {
         return {
-          mimeType: 'image/jpeg',
+          mimeType: extractDataUrlMime(compressed, 'image/jpeg'),
           mediaKind: 'image',
-          fileSize: Math.round((compressed.length * 3) / 4),
+          fileSize: estimateDataUrlBytes(compressed),
           inlineDataUrl: compressed,
           syncedToCloudContent: true,
         };

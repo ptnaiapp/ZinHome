@@ -15,13 +15,11 @@ import {
   Link2,
   LogOut,
   Megaphone,
-  Phone,
   Plus,
   Receipt,
   Star,
   Trash2,
   Upload,
-  UserCheck,
   Users,
   Wrench,
   X,
@@ -30,6 +28,7 @@ import {
   Building,
   ROOM_PAYMENT_META,
   ROOM_STATUS_META,
+  ResidenceRecord,
   Room,
   RoomHistoryRecord,
   RoomHistoryType,
@@ -41,6 +40,7 @@ import {
   calculateRoomParkingFee,
   countRoomVehicles,
   createSafeId,
+  findMatchingResidenceForMember,
   formatBuildingWaterDefaultLabel,
   formatVND,
   getContractExpiryInfo,
@@ -62,6 +62,15 @@ import { useStore } from '../context/StoreContext';
 import { compressImageFile } from '../lib/documentStorage';
 import { estimateFirestoreDocBytes, MAX_FIRESTORE_DOC_BYTES } from '../lib/firebase';
 import { useConfirmDelete } from './ConfirmDeleteModal';
+import {
+  DocumentLightbox,
+  LightboxState,
+  MemberResidenceDraft,
+  createDraftFromResidence,
+  createEmptyMemberResidenceDraft,
+  hasMeaningfulResidenceDraft,
+} from './MemberResidenceFields';
+import { MemberUnifiedForm, createEmptyMemberDraft } from './MemberUnifiedForm';
 
 export type RoomModalTab = 'edit' | 'members' | 'history';
 
@@ -71,15 +80,6 @@ interface RoomActionModalProps {
   initialTab?: RoomModalTab;
   onClose: () => void;
 }
-
-const VEHICLE_TYPES = [
-  'Không có xe',
-  'Xe tay ga',
-  'Xe số',
-  'Xe máy',
-  'Xe điện',
-  'Ô tô',
-] as const;
 
 function addMonthsToDateStr(baseStr: string, months: number): string {
   const base = baseStr ? new Date(baseStr) : new Date();
@@ -98,9 +98,9 @@ export function RoomActionModal({
 }: RoomActionModalProps) {
   const {
     activePermissions,
+    residences,
     roomHistories,
     updateRoomPaymentStatus,
-    updateRoomResidenceExpiry,
     updateRoomBilling,
     saveRoom,
     deleteRoom,
@@ -115,13 +115,14 @@ export function RoomActionModal({
   const canUpdatePayment = activePermissions.rooms.updatePayment;
   const canEditMembers = activePermissions.rooms.editMembers;
   const canCalcBilling = activePermissions.rooms.calculateBilling;
-  const canEditResExpiry =
-    activePermissions.rooms.edit || activePermissions.residence.edit;
+  const canEditResidence =
+    activePermissions.residence.create || activePermissions.residence.edit;
+  const canViewResidence =
+    activePermissions.residence.view || canEditResidence || canEditMembers;
 
   const { requestDelete, requestConfirm } = useConfirmDelete();
   const [activeTab, setActiveTab] = useState<RoomModalTab>(initialTab);
   const [copiedBill, setCopiedBill] = useState(false);
-  const [copiedPhone, setCopiedPhone] = useState(false);
   const [showBillingPanel, setShowBillingPanel] = useState(false);
   const [showCheckoutPanel, setShowCheckoutPanel] = useState(false);
 
@@ -189,12 +190,96 @@ export function RoomActionModal({
   );
   const [checkoutNote, setCheckoutNote] = useState('');
 
-  // Members & vehicles state
-  const [members, setMembers] = useState<RoomMember[]>(() => room.members || []);
-  const [newMemberName, setNewMemberName] = useState('');
-  const [newMemberPhone, setNewMemberPhone] = useState('');
-  const [newMemberVehicleType, setNewMemberVehicleType] = useState<string>('Xe tay ga');
-  const [newMemberPlate, setNewMemberPlate] = useState('');
+  // Members, vehicles & inline residence drafts state
+  const [initialMembersBundle] = useState(() => {
+    const seededMembers: RoomMember[] =
+      room.members && room.members.length > 0
+        ? room.members
+        : room.tenantName && room.tenantName.trim()
+          ? [
+              {
+                id: `mem_${room.id}_1`,
+                fullName: room.tenantName.trim(),
+                phone: (room.tenantPhone || '').trim(),
+                vehicleType:
+                  (Number(room.parkingFee) || 0) > 0 || (Number(room.vehicleCount) || 0) > 0
+                    ? 'Xe máy'
+                    : 'Không có xe',
+                licensePlate: '',
+                isRepresentative: true,
+                residenceExpiryDate: room.residenceExpiry || undefined,
+              },
+            ]
+          : [];
+    const drafts: Record<string, MemberResidenceDraft> = {};
+    const matchedResIds = new Set<string>();
+    const hasAnyRoomResidence = residences.some((r) => r.roomId === room.id);
+    const anyMemberHasExpiry = seededMembers.some((m) =>
+      Boolean((m.residenceExpiryDate || '').trim())
+    );
+    seededMembers.forEach((m, idx) => {
+      const matched = findMatchingResidenceForMember(residences, {
+        buildingId: room.buildingId,
+        roomId: room.id,
+        memberId: m.id,
+        phone: m.phone,
+        cccdNumber: m.cccdNumber,
+        fullName: m.fullName,
+        excludeIds: matchedResIds,
+      });
+      if (matched) {
+        matchedResIds.add(matched.id);
+        drafts[m.id] = createDraftFromResidence(matched);
+      } else {
+        const isRep = Boolean(m.isRepresentative || idx === 0);
+        drafts[m.id] = createEmptyMemberResidenceDraft({
+          ...m,
+          fallbackExpiry:
+            isRep && !hasAnyRoomResidence && !anyMemberHasExpiry
+              ? room.residenceExpiry || ''
+              : '',
+        });
+      }
+    });
+    return {
+      seededMembers,
+      drafts,
+      matchedResIds: Array.from(matchedResIds),
+    };
+  });
+
+  const [members, setMembers] = useState<RoomMember[]>(
+    () => initialMembersBundle.seededMembers
+  );
+  const [memberResDrafts, setMemberResDrafts] = useState<
+    Record<string, MemberResidenceDraft>
+  >(() => initialMembersBundle.drafts);
+  const initialMatchedResIdsRef = React.useRef<Set<string>>(
+    new Set(initialMembersBundle.matchedResIds)
+  );
+  const touchedResMemberIdsRef = React.useRef<Set<string>>(new Set());
+  const [membersDirty, setMembersDirty] = useState(false);
+  const [resDraftsDirty, setResDraftsDirty] = useState(false);
+  const [newMemberDraft, setNewMemberDraft] = useState<RoomMember | null>(() =>
+    canEditMembers && initialMembersBundle.seededMembers.length === 0
+      ? createEmptyMemberDraft(true)
+      : null
+  );
+  const [newMemberResDraft, setNewMemberResDraft] = useState<MemberResidenceDraft>(() =>
+    createEmptyMemberResidenceDraft()
+  );
+  const newMemberResTouchedRef = React.useRef(false);
+  const [uploadingMemberIds, setUploadingMemberIds] = useState<Set<string>>(() => new Set());
+  const [savingModal, setSavingModal] = useState(false);
+  const [lightbox, setLightbox] = useState<LightboxState | null>(null);
+
+  React.useEffect(() => {
+    if (canEditMembers && members.length === 0 && !newMemberDraft) {
+      setNewMemberDraft(createEmptyMemberDraft(true));
+      setNewMemberResDraft(createEmptyMemberResidenceDraft());
+      newMemberResTouchedRef.current = false;
+    }
+  }, [canEditMembers, members.length, newMemberDraft]);
 
   // Billing states
   const [elecOld, setElecOld] = useState(String(room.elecOld));
@@ -202,7 +287,13 @@ export function RoomActionModal({
   const [waterOld, setWaterOld] = useState(String(room.waterOld));
   const [waterNew, setWaterNew] = useState(String(room.waterNew));
   const [occupants, setOccupants] = useState(
-    String(room.members && room.members.length > 0 ? room.members.length : room.occupants || 1)
+    String(
+      room.members && room.members.length > 0
+        ? room.members.length
+        : room.status === 'vacant' && !room.tenantName.trim()
+          ? Math.max(0, Number(room.occupants) || 0)
+          : room.occupants || 1
+    )
   );
   const [manualVehicles, setManualVehicles] = useState(
     String(
@@ -247,6 +338,7 @@ export function RoomActionModal({
     }
   ): { autoStatusChanged: 'occupied' | 'vacant' | null } => {
     setMembers(nextMembers);
+    setMembersDirty(true);
     const namedMembers = nextMembers.filter((m) => m.fullName.trim().length > 0);
     const nextOcc = nextMembers.length;
     const nextVeh = countRoomVehicles(nextMembers);
@@ -321,32 +413,104 @@ export function RoomActionModal({
     return { autoStatusChanged };
   };
 
-  const handleAddMember = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newMemberName.trim()) return;
-    const isFirst = members.length === 0;
-    const next: RoomMember[] = [
-      ...members,
-      {
-        id: createSafeId('mem'),
-        fullName: newMemberName.trim(),
-        phone: newMemberPhone.trim(),
-        vehicleType: newMemberVehicleType,
-        licensePlate: newMemberPlate.trim().toUpperCase(),
-        isRepresentative: isFirst,
-      },
-    ];
-    const { autoStatusChanged } = applyMembersUpdate(next);
-    setNewMemberName('');
-    setNewMemberPhone('');
-    setNewMemberVehicleType('Xe tay ga');
-    setNewMemberPlate('');
-    showToast(
-      autoStatusChanged === 'occupied'
-        ? 'Đã thêm thành viên & chuyển phòng sang Đang ở (nhấn Lưu để đồng bộ Cloud)'
-        : 'Đã thêm thành viên vào phòng (nhấn Lưu để cập nhật)'
-    );
+  const handleUpdateMemberResDraft = React.useCallback(
+    (memberId: string, updater: (prev: MemberResidenceDraft) => MemberResidenceDraft) => {
+      touchedResMemberIdsRef.current.add(memberId);
+      setResDraftsDirty(true);
+      setMemberResDrafts((prev) => {
+        const current = prev[memberId] || createEmptyMemberResidenceDraft();
+        return { ...prev, [memberId]: updater(current) };
+      });
+    },
+    []
+  );
+
+  const handleMemberUploadingChange = React.useCallback((memberId: string, busy: boolean) => {
+    setUploadingMemberIds((prev) => {
+      const has = prev.has(memberId);
+      if (busy === has) return prev;
+      const next = new Set(prev);
+      if (busy) next.add(memberId);
+      else next.delete(memberId);
+      return next;
+    });
+  }, []);
+
+  const handleOpenAddMember = () => {
+    setNewMemberDraft(createEmptyMemberDraft(members.length === 0));
+    setNewMemberResDraft(createEmptyMemberResidenceDraft());
+    newMemberResTouchedRef.current = false;
   };
+
+  const handleCancelAddMember = () => {
+    if (newMemberDraft) {
+      handleMemberUploadingChange(newMemberDraft.id, false);
+    }
+    setNewMemberDraft(null);
+    setNewMemberResDraft(createEmptyMemberResidenceDraft());
+    newMemberResTouchedRef.current = false;
+  };
+
+  const promoteNewMemberAndOpenNext = () => {
+    if (!newMemberDraft || !newMemberDraft.fullName.trim()) return;
+    if (uploadingMemberIds.has(newMemberDraft.id)) {
+      showToast('Vui lòng chờ nén ảnh xong rồi thêm thành viên tiếp theo');
+      return;
+    }
+    const promoted: RoomMember = {
+      ...newMemberDraft,
+      fullName: newMemberDraft.fullName.trim(),
+      phone: newMemberDraft.phone.trim(),
+      vehicleType: newMemberDraft.vehicleType || 'Không có xe',
+      licensePlate:
+        newMemberDraft.vehicleType === 'Không có xe'
+          ? ''
+          : newMemberDraft.licensePlate.trim().toUpperCase(),
+      isRepresentative: members.length === 0,
+    };
+    const draftSnapshot = newMemberResDraft;
+    setMemberResDrafts((prev) => ({
+      ...prev,
+      [promoted.id]: draftSnapshot,
+    }));
+    if (newMemberResTouchedRef.current || hasMeaningfulResidenceDraft(draftSnapshot)) {
+      touchedResMemberIdsRef.current.add(promoted.id);
+      setResDraftsDirty(true);
+    }
+    applyMembersUpdate([...members, promoted]);
+    setNewMemberDraft(createEmptyMemberDraft(false));
+    setNewMemberResDraft(createEmptyMemberResidenceDraft());
+    newMemberResTouchedRef.current = false;
+    showToast(`Đã giữ ${promoted.fullName} vào danh sách · mời nhập thành viên tiếp theo`);
+  };
+
+  const handleAddMemberButtonClick = () => {
+    if (!newMemberDraft) {
+      handleOpenAddMember();
+      return;
+    }
+    if (newMemberDraft.fullName.trim()) {
+      promoteNewMemberAndOpenNext();
+      return;
+    }
+    if (members.length > 0) {
+      handleCancelAddMember();
+      return;
+    }
+    showToast('Vui lòng nhập họ và tên thành viên đầu tiên trước khi thêm người tiếp theo');
+  };
+
+  const handleUpdateNewMember = (patch: Partial<RoomMember>) => {
+    setNewMemberDraft((prev) => (prev ? { ...prev, ...patch } : prev));
+  };
+
+  const handleUpdateNewMemberResDraft = React.useCallback(
+    (updater: (prev: MemberResidenceDraft) => MemberResidenceDraft) => {
+      newMemberResTouchedRef.current = true;
+      setNewMemberResDraft((prev) => updater(prev));
+    },
+    []
+  );
 
   const handleUpdateMember = (memberId: string, patch: Partial<RoomMember>) => {
     const prevRep = members.find((m) => m.isRepresentative) || members[0];
@@ -370,12 +534,19 @@ export function RoomActionModal({
     const target = memberIndex >= 0 ? members[memberIndex] : undefined;
     const displayName =
       target?.fullName.trim() || `Thành viên #${memberIndex >= 0 ? memberIndex + 1 : 1}`;
+    const existingResId = target ? memberResDrafts[target.id]?.existingId : undefined;
+    const linkedRes = existingResId
+      ? residences.find((r) => r.id === existingResId)
+      : undefined;
     requestDelete({
       title: `Xóa thành viên phòng ${room.code}`,
       subtitle: building.name,
       description: (
         <>
           Thành viên <strong>{displayName}</strong> cùng thông tin liên hệ và phương tiện của người này sẽ bị xóa khỏi phòng <strong>{room.code}</strong>.
+          {linkedRes && (
+            <> Hồ sơ tạm trú tương ứng của người này cũng sẽ bị xóa khi bạn nhấn Lưu.</>
+          )}
         </>
       ),
       confirmText: displayName,
@@ -383,6 +554,17 @@ export function RoomActionModal({
         const filtered = members.filter((m) => m.id !== memberId);
         if (filtered.length > 0 && !filtered.some((m) => m.isRepresentative)) {
           filtered[0] = { ...filtered[0], isRepresentative: true };
+        }
+        setMemberResDrafts((prev) => {
+          if (!(memberId in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[memberId];
+          return copy;
+        });
+        touchedResMemberIdsRef.current.delete(memberId);
+        handleMemberUploadingChange(memberId, false);
+        if (existingResId) {
+          setResDraftsDirty(true);
         }
         const { autoStatusChanged } = applyMembersUpdate(filtered, {
           prevRepName: target?.isRepresentative ? target.fullName : undefined,
@@ -499,9 +681,37 @@ export function RoomActionModal({
     });
   }, [room, status, tenantName, paymentStatus, billingDay]);
 
-  const statusMeta = ROOM_STATUS_META[room.status];
+  const liveResidenceExpiry = useMemo(() => {
+    if (members.length > 0) {
+      const rep = members.find((m) => m.isRepresentative) || members[0];
+      const repExp = (
+        memberResDrafts[rep.id]?.expiryDate ??
+        rep.residenceExpiryDate ??
+        ''
+      ).trim();
+      if (repExp) return repExp;
+      for (const m of members) {
+        const exp = (
+          memberResDrafts[m.id]?.expiryDate ??
+          m.residenceExpiryDate ??
+          ''
+        ).trim();
+        if (exp) return exp;
+      }
+      if (!membersDirty && !resDraftsDirty && status !== 'vacant') {
+        return residenceExpiry.trim();
+      }
+      return '';
+    }
+    return status === 'vacant' ? '' : residenceExpiry.trim();
+  }, [members, memberResDrafts, membersDirty, resDraftsDirty, status, residenceExpiry]);
+
+  const statusMeta = ROOM_STATUS_META[status];
   const currentPaymentMeta = ROOM_PAYMENT_META[paymentStatus];
-  const resWarning = getResidenceWarning(room);
+  const resWarning = useMemo(
+    () => getResidenceWarning({ ...room, residenceExpiry: liveResidenceExpiry }),
+    [room, liveResidenceExpiry]
+  );
 
   // Histories for this room sorted newest-first
   const roomHistoryList = useMemo<RoomHistoryRecord[]>(() => {
@@ -535,18 +745,6 @@ export function RoomActionModal({
       return true;
     });
   }, [roomHistoryList, historyTypeFilter, historyYearFilter]);
-
-  const handleCopyPhone = async () => {
-    if (!tenantPhone.trim()) return;
-    try {
-      await navigator.clipboard.writeText(tenantPhone.trim());
-      setCopiedPhone(true);
-      showToast(`Đã sao chép SĐT: ${tenantPhone.trim()}`);
-      setTimeout(() => setCopiedPhone(false), 2000);
-    } catch {
-      showToast('Không thể sao chép vào bộ nhớ tạm');
-    }
-  };
 
   const handleCopyBill = async () => {
     const waterLine =
@@ -607,20 +805,75 @@ export function RoomActionModal({
     });
   };
 
-  const persistRoomAndMembers = async (closeAfter = true) => {
-    if (!code.trim()) return;
+  const persistRoomAndMembers = async (closeAfter = true, includeNewMember = true) => {
+    if (!code.trim() || savingModal || uploadingMemberIds.size > 0) return;
     const isPaid = paymentStatus === 'paid';
-    const nextOccupants = syncedCounts.occupants;
-    const nextVehicles = syncedCounts.vehicles;
-    const nextParkingFee = Math.max(0, Number(parkingFee) || 0);
+    const pendingMember: RoomMember | null =
+      includeNewMember && newMemberDraft && newMemberDraft.fullName.trim().length > 0
+        ? {
+            ...newMemberDraft,
+            fullName: newMemberDraft.fullName.trim(),
+            phone: newMemberDraft.phone.trim(),
+            vehicleType: newMemberDraft.vehicleType || 'Không có xe',
+            licensePlate:
+              newMemberDraft.vehicleType === 'Không có xe'
+                ? ''
+                : newMemberDraft.licensePlate.trim().toUpperCase(),
+            isRepresentative: members.length === 0,
+          }
+        : null;
+    const effectiveMembers = pendingMember ? [...members, pendingMember] : members;
+    const effectiveResDrafts: Record<string, MemberResidenceDraft> = pendingMember
+      ? { ...memberResDrafts, [pendingMember.id]: newMemberResDraft }
+      : memberResDrafts;
+
+    const nextOccupants = pendingMember ? effectiveMembers.length : syncedCounts.occupants;
+    const nextVehicles = pendingMember
+      ? countRoomVehicles(effectiveMembers)
+      : syncedCounts.vehicles;
     const parsedFloor =
       floor.trim() !== '' && !Number.isNaN(Number(floor))
         ? Math.max(0, Math.round(Number(floor)))
         : 1;
-    const namedMembers = members.filter((m) => m.fullName.trim().length > 0);
+
+    const syncedMembers: RoomMember[] = effectiveMembers.map((m) => {
+      const draft = effectiveResDrafts[m.id];
+      if (!draft) return m;
+      const isPendingNew = pendingMember !== null && m.id === pendingMember.id;
+      const shouldCarryMeta =
+        Boolean(draft.existingId) ||
+        touchedResMemberIdsRef.current.has(m.id) ||
+        (isPendingNew && hasMeaningfulResidenceDraft(draft)) ||
+        Boolean(
+          m.cccdNumber ||
+            m.residenceStatus ||
+            m.residenceRegisteredDate ||
+            m.residenceExpiryDate
+        );
+      if (!shouldCarryMeta) return m;
+      return {
+        ...m,
+        cccdNumber: draft.cccdNumber.trim() || undefined,
+        residenceStatus: draft.status,
+        residenceRegisteredDate: draft.registeredDate.trim() || undefined,
+        residenceExpiryDate: draft.expiryDate.trim() || undefined,
+      };
+    });
+
+    const namedMembers = syncedMembers.filter((m) => m.fullName.trim().length > 0);
     const firstRep = namedMembers.find((m) => m.isRepresentative) || namedMembers[0];
-    const resolvedTenantName = tenantName.trim() || firstRep?.fullName.trim() || '';
-    const resolvedTenantPhone = tenantPhone.trim() || firstRep?.phone.trim() || '';
+    const resolvedTenantName =
+      namedMembers.length > 0
+        ? firstRep?.fullName.trim() || ''
+        : membersDirty
+          ? ''
+          : tenantName.trim();
+    const resolvedTenantPhone =
+      namedMembers.length > 0
+        ? firstRep?.phone.trim() || ''
+        : membersDirty
+          ? ''
+          : tenantPhone.trim();
     const hasOccupantNow = Boolean(resolvedTenantName) || namedMembers.length > 0;
     const hadOccupantBefore =
       Boolean(room.tenantName.trim()) ||
@@ -638,13 +891,53 @@ export function RoomActionModal({
     const resolvedSeoEnabled =
       resolvedStatus === 'vacant' ? (status !== 'vacant' ? true : seoEnabled) : false;
 
+    const nextParkingFee = pendingMember
+      ? calculateRoomParkingFee(
+          {
+            ...room,
+            status: resolvedStatus,
+            tenantName: resolvedTenantName,
+            tenantPhone: resolvedTenantPhone,
+            members: syncedMembers,
+            vehicleCount: nextVehicles,
+          },
+          building
+        ).parkingFee
+      : Math.max(0, Number(parkingFee) || 0);
+
+    let resolvedResidenceExpiry =
+      resolvedStatus === 'vacant' && !hasOccupantNow ? '' : liveResidenceExpiry;
+    if (pendingMember && !(resolvedStatus === 'vacant' && !hasOccupantNow)) {
+      const repExpiry = firstRep
+        ? (
+            effectiveResDrafts[firstRep.id]?.expiryDate ??
+            firstRep.residenceExpiryDate ??
+            ''
+          ).trim()
+        : '';
+      if (repExpiry) {
+        resolvedResidenceExpiry = repExpiry;
+      } else {
+        const anyExpiry = syncedMembers
+          .map((m) => (effectiveResDrafts[m.id]?.expiryDate ?? m.residenceExpiryDate ?? '').trim())
+          .find(Boolean);
+        resolvedResidenceExpiry = anyExpiry || liveResidenceExpiry;
+      }
+    }
+
+    const finalOccupants =
+      !pendingMember && resolvedStatus === 'vacant' && !hasOccupantNow ? 0 : nextOccupants;
+    const finalVehicles =
+      !pendingMember && resolvedStatus === 'vacant' && !hasOccupantNow ? 0 : nextVehicles;
+
+    const cleanCode = code.trim();
     const provisionalRoom: Room = {
       ...room,
-      code: code.trim(),
+      code: cleanCode,
       floor: parsedFloor,
       area: Math.max(1, Number(area) || 1),
-      occupants: nextOccupants,
-      vehicleCount: nextVehicles,
+      occupants: finalOccupants,
+      vehicleCount: finalVehicles,
       rentPrice: Math.max(0, Number(rentPrice) || 0),
       billingDay: normalizeBillingDay(Number(billingDay)),
       depositAmount: Math.max(0, Number(depositAmount) || 0),
@@ -671,42 +964,177 @@ export function RoomActionModal({
       draftContractDaysLeft >= 1 &&
       draftContractDaysLeft <= 30;
 
-    await saveRoom(
-      {
-        ...provisionalRoom,
-        tenantName: resolvedTenantName,
-        tenantPhone: resolvedTenantPhone,
-        contractStart: contractStart.trim(),
-        contractEnd: contractEnd.trim(),
-        residenceExpiry: residenceExpiry.trim(),
-        paymentStatus,
-        isPaidThisMonth: isPaid,
-        paidAmount: nextPaidAmount,
-        members,
-        imageUrl: primaryImg,
-        seoImages: mergedImages.slice(0, 10),
-        seoEnabled: resolvedSeoEnabled,
-        seoCommission: seoCommission.trim(),
-        renewalConfirmed: inRenewalWindow30 ? renewalConfirmed : false,
-        newTenantDeposited: resolvedStatus === 'vacant' && !inRenewalWindow30 ? false : newTenantDeposited,
-        description: description.trim(),
-      },
-      false
-    );
-    if (closeAfter) {
-      onClose();
+    const nextRoomPayload: Room = {
+      ...provisionalRoom,
+      tenantName: resolvedTenantName,
+      tenantPhone: resolvedTenantPhone,
+      contractStart: contractStart.trim(),
+      contractEnd: contractEnd.trim(),
+      residenceExpiry: resolvedResidenceExpiry,
+      paymentStatus,
+      isPaidThisMonth: isPaid,
+      paidAmount: nextPaidAmount,
+      members: syncedMembers,
+      imageUrl: primaryImg,
+      seoImages: mergedImages.slice(0, 10),
+      seoEnabled: resolvedSeoEnabled,
+      seoCommission: seoCommission.trim(),
+      renewalConfirmed: inRenewalWindow30 ? renewalConfirmed : false,
+      newTenantDeposited:
+        resolvedStatus === 'vacant' && !inRenewalWindow30 ? false : newTenantDeposited,
+      description: description.trim(),
+    };
+
+    const shouldSyncExplicitResidences = membersDirty || resDraftsDirty || pendingMember !== null;
+    let saveOptions:
+      | {
+          residencesToUpsert: ResidenceRecord[];
+          residenceIdsToDelete: string[];
+          skipAutoResidenceSync: true;
+        }
+      | undefined;
+
+    if (shouldSyncExplicitResidences) {
+      const residencesToUpsert: ResidenceRecord[] = [];
+      const survivingResIds = new Set<string>();
+
+      for (const m of namedMembers) {
+        const draft = effectiveResDrafts[m.id];
+        if (!draft) continue;
+        const wasTouched =
+          touchedResMemberIdsRef.current.has(m.id) ||
+          (pendingMember !== null &&
+            m.id === pendingMember.id &&
+            (newMemberResTouchedRef.current || hasMeaningfulResidenceDraft(draft)));
+        const cleanContracts = draft.contractRefs.map((r) => r.trim()).filter(Boolean);
+        const cleanName = m.fullName.trim();
+        const cleanPhone = m.phone.trim();
+
+        if (draft.existingId) {
+          survivingResIds.add(draft.existingId);
+          const orig = residences.find((r) => r.id === draft.existingId);
+          const metaChanged =
+            !orig ||
+            orig.buildingId !== room.buildingId ||
+            orig.roomId !== room.id ||
+            orig.roomCode !== cleanCode ||
+            (orig.memberId || '') !== m.id ||
+            orig.tenantName !== cleanName ||
+            orig.phone !== cleanPhone;
+          if (!wasTouched && !metaChanged) continue;
+
+          residencesToUpsert.push({
+            id: draft.existingId,
+            ownerId: draft.ownerId || orig?.ownerId || room.ownerId || '',
+            buildingId: room.buildingId,
+            roomId: room.id,
+            roomCode: cleanCode,
+            memberId: m.id,
+            tenantName: cleanName,
+            cccdNumber: draft.cccdNumber.trim(),
+            phone: cleanPhone,
+            status: draft.status,
+            registeredDate: draft.registeredDate.trim(),
+            expiryDate: draft.expiryDate.trim(),
+            cccdFrontRef: draft.cccdFrontRef.trim(),
+            cccdBackRef: draft.cccdBackRef.trim(),
+            contractRef: cleanContracts[0] || '',
+            contractRefs: cleanContracts,
+            note: draft.note.trim(),
+            profileCompleted: draft.profileCompleted,
+            completedAt: draft.completedAt,
+          });
+        } else if (canEditResidence && wasTouched && hasMeaningfulResidenceDraft(draft)) {
+          residencesToUpsert.push({
+            id: createSafeId('res'),
+            ownerId: room.ownerId || '',
+            buildingId: room.buildingId,
+            roomId: room.id,
+            roomCode: cleanCode,
+            memberId: m.id,
+            tenantName: cleanName,
+            cccdNumber: draft.cccdNumber.trim(),
+            phone: cleanPhone,
+            status: draft.status,
+            registeredDate: draft.registeredDate.trim(),
+            expiryDate: draft.expiryDate.trim(),
+            cccdFrontRef: draft.cccdFrontRef.trim(),
+            cccdBackRef: draft.cccdBackRef.trim(),
+            contractRef: cleanContracts[0] || '',
+            contractRefs: cleanContracts,
+            note: draft.note.trim(),
+          });
+        }
+      }
+
+      const deleteIds = new Set<string>();
+      initialMatchedResIdsRef.current.forEach((resId) => {
+        if (!survivingResIds.has(resId)) {
+          deleteIds.add(resId);
+        }
+      });
+      if (resolvedStatus === 'vacant' && namedMembers.length === 0) {
+        residences.forEach((r) => {
+          if (r.roomId === room.id && !survivingResIds.has(r.id)) {
+            deleteIds.add(r.id);
+          }
+        });
+      }
+
+      saveOptions = {
+        residencesToUpsert,
+        residenceIdsToDelete: Array.from(deleteIds),
+        skipAutoResidenceSync: true,
+      };
     }
+
+    setSavingModal(true);
+    try {
+      const ok = await saveRoom(nextRoomPayload, false, saveOptions);
+      if (ok) {
+        if (closeAfter) {
+          onClose();
+        } else if (pendingMember) {
+          setMemberResDrafts(effectiveResDrafts);
+          applyMembersUpdate(syncedMembers);
+          setMembersDirty(false);
+          setResDraftsDirty(false);
+          touchedResMemberIdsRef.current.clear();
+          handleCancelAddMember();
+        }
+      }
+    } finally {
+      setSavingModal(false);
+    }
+  };
+
+  const handleSubmitNewMember = async () => {
+    const hasName = Boolean(newMemberDraft && newMemberDraft.fullName.trim());
+    if (!hasName) {
+      if (members.length === 0) {
+        const hasPartialDraft = Boolean(
+          newMemberDraft &&
+            (newMemberDraft.phone.trim() ||
+              newMemberDraft.licensePlate.trim() ||
+              hasMeaningfulResidenceDraft(newMemberResDraft))
+        );
+        if (hasPartialDraft) {
+          showToast('Vui lòng nhập họ và tên thành viên trước khi lưu');
+          return;
+        }
+        await persistRoomAndMembers(true, false);
+        return;
+      }
+      showToast('Vui lòng nhập họ và tên thành viên');
+      return;
+    }
+    await persistRoomAndMembers(true, true);
   };
 
   const handleSaveInfo = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEditRoom) return;
     await persistRoomAndMembers(true);
-  };
-
-  const handleExtendResMonths = (months: number) => {
-    const nextDate = addMonthsToDateStr(residenceExpiry, months);
-    setResidenceExpiry(nextDate);
   };
 
   const handleExtendContractMonths = (months: number) => {
@@ -740,6 +1168,7 @@ export function RoomActionModal({
           depositAmount: Math.max(0, Number(checkoutDeposit) || 0),
           handoverNote: checkoutNote.trim(),
         });
+        handleCancelAddMember();
         setShowCheckoutPanel(false);
         setActiveTab('history');
       },
@@ -772,8 +1201,9 @@ export function RoomActionModal({
       room.status === 'expiring');
 
   return (
+    <>
     <div className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full sm:max-w-3xl rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl max-h-[92vh] flex flex-col">
+      <div className="bg-white w-full max-w-full sm:max-w-3xl rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl max-h-[92vh] overflow-x-hidden flex flex-col">
         {/* Header */}
         <div className="px-4 sm:px-5 py-4 border-b border-[#D9EFF1] flex items-start justify-between gap-3">
           <div className="min-w-0 space-y-1">
@@ -849,13 +1279,13 @@ export function RoomActionModal({
           </button>
         </div>
 
-        {/* 3 Equal-Width Large Touch-Friendly Tabs */}
-        <div className="px-4 sm:px-5 py-3 border-b border-[#D9EFF1] bg-[#F4FAFB]">
-          <div className="grid grid-cols-3 gap-2">
+        {/* 3 Touch-Friendly Tabs */}
+        <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-[#D9EFF1] bg-[#F4FAFB]">
+          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.28fr)_minmax(0,0.72fr)] sm:grid-cols-3 gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setActiveTab('edit')}
-              className={`min-h-[46px] px-2 sm:px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
+              className={`min-h-[44px] sm:min-h-[46px] min-w-0 px-1.5 sm:px-3 py-2 sm:py-2.5 rounded-xl border text-[11px] sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
                 activeTab === 'edit'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
                   : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
@@ -868,20 +1298,20 @@ export function RoomActionModal({
             <button
               type="button"
               onClick={() => setActiveTab('members')}
-              className={`min-h-[46px] px-2 sm:px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
+              className={`min-h-[44px] sm:min-h-[46px] min-w-0 px-1.5 sm:px-3 py-2 sm:py-2.5 rounded-xl border text-[11px] sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
                 activeTab === 'members'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
                   : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
               }`}
             >
               <Users className="w-4 h-4 shrink-0 hidden sm:inline" />
-              <span className="truncate">Thành viên & Xe ({members.length})</span>
+              <span className="truncate">Thành viên, Xe & Tạm trú ({members.length})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('history')}
-              className={`min-h-[46px] px-2 sm:px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
+              className={`min-h-[44px] sm:min-h-[46px] min-w-0 px-1.5 sm:px-3 py-2 sm:py-2.5 rounded-xl border text-[11px] sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
                 activeTab === 'history'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
                   : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
@@ -1341,8 +1771,15 @@ export function RoomActionModal({
                           setSeoEnabled(nextStatus === 'vacant');
                           if (nextStatus === 'vacant') {
                             setMembers([]);
+                            setMemberResDrafts({});
+                            touchedResMemberIdsRef.current.clear();
+                            setUploadingMemberIds(new Set());
+                            setMembersDirty(true);
+                            setResDraftsDirty(true);
+                            handleCancelAddMember();
                             setTenantName('');
                             setTenantPhone('');
+                            setResidenceExpiry('');
                             setOccupants('0');
                             setManualVehicles('0');
                             setParkingFee('0');
@@ -1516,73 +1953,6 @@ export function RoomActionModal({
                     </p>
                   </div>
                 )}
-
-                {/* 5. Người thuê đại diện — SĐT người đại diện */}
-                <div className="min-w-0">
-                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
-                    Người thuê đại diện
-                  </label>
-                  <input
-                    type="text"
-                    disabled={!canEditRoom}
-                    value={tenantName}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
-                      setTenantName(nextVal);
-                      const hasText = Boolean(nextVal.trim());
-                      const hasNamedMembers = members.some((m) => m.fullName.trim().length > 0);
-                      if (hasText && status === 'vacant') {
-                        setStatus('occupied');
-                        setSeoEnabled(false);
-                      } else if (!hasText && !hasNamedMembers && status === 'occupied') {
-                        setStatus('vacant');
-                        setSeoEnabled(room.status === 'vacant' ? room.seoEnabled !== false : true);
-                      }
-                    }}
-                    placeholder="Chưa có khách"
-                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-                <div className="min-w-0">
-                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
-                    SĐT người đại diện
-                  </label>
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 min-w-0">
-                    <input
-                      type="tel"
-                      disabled={!canEditRoom}
-                      value={tenantPhone}
-                      onChange={(e) => setTenantPhone(e.target.value)}
-                      placeholder="09xx xxx xxx"
-                      className="w-full sm:flex-1 min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                    />
-                    {tenantPhone.trim() && (
-                      <div className="flex items-center gap-1.5 sm:contents">
-                        <a
-                          href={`tel:${tenantPhone.replace(/\s+/g, '')}`}
-                          aria-label="Gọi khách thuê"
-                          className="flex-1 sm:flex-none min-h-[32px] sm:min-h-[42px] sm:min-w-[42px] px-2 sm:px-0 rounded-lg sm:rounded-xl border border-[#D9EFF1] hover:border-[#0FA9B3] text-[#0FA9B3] text-[11px] font-semibold flex items-center justify-center gap-1 shrink-0"
-                        >
-                          <Phone className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                          <span className="sm:hidden">Gọi</span>
-                        </a>
-                        <button
-                          type="button"
-                          onClick={handleCopyPhone}
-                          aria-label="Sao chép SĐT"
-                          className="flex-1 sm:flex-none min-h-[32px] sm:min-h-[42px] sm:min-w-[42px] px-2 sm:px-0 rounded-lg sm:rounded-xl border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-600 text-[11px] font-semibold flex items-center justify-center gap-1 shrink-0"
-                        >
-                          {copiedPhone ? (
-                            <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#0FA9B3] shrink-0" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                          )}
-                          <span className="sm:hidden">{copiedPhone ? 'Đã chép' : 'Chép'}</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                </div>
 
                 {/* 6. Ngày bắt đầu hợp đồng — Ngày kết thúc hợp đồng */}
                 <div className="min-w-0">
@@ -1794,85 +2164,6 @@ export function RoomActionModal({
                     </div>
                   )}
 
-                {/* 7. Hết hạn tạm trú — Người ở & Xe hiện tại */}
-                <div className="min-w-0">
-                  <div className="flex items-center justify-between gap-1.5 mb-1 min-w-0">
-                    <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight">
-                      Hết hạn tạm trú
-                    </label>
-                    {resWarning && (
-                      <span
-                        className={`hidden sm:inline text-[11px] font-semibold shrink-0 ${
-                          resWarning.isExpired ? 'text-rose-700' : 'text-amber-700'
-                        }`}
-                      >
-                        {resWarning.shortLabel}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 min-w-0">
-                    <input
-                      type="date"
-                      lang="vi"
-                      disabled={!canEditResExpiry}
-                      value={residenceExpiry}
-                      onChange={(e) => setResidenceExpiry(e.target.value)}
-                      className="w-full sm:flex-1 min-w-0 max-w-full min-h-[42px] px-2 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                    />
-                    {(canEditResExpiry || resWarning) && (
-                      <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap sm:contents">
-                        {canEditResExpiry && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleExtendResMonths(6)}
-                              className="flex-1 sm:flex-none min-h-[32px] sm:min-h-[42px] px-2 sm:px-2.5 py-1 sm:py-2 rounded-lg sm:rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-[11px] sm:text-xs font-semibold text-slate-700 shrink-0"
-                            >
-                              +6T
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => updateRoomResidenceExpiry(room.id, residenceExpiry)}
-                              className="flex-1 sm:flex-none min-h-[32px] sm:min-h-[42px] px-2 sm:px-2.5 py-1 sm:py-2 rounded-lg sm:rounded-xl bg-[#E6F7F8] border border-[#B2E5E8] hover:bg-[#D1F2F4] text-[#0B8A93] text-[11px] sm:text-xs font-semibold whitespace-nowrap shrink-0"
-                            >
-                              Lưu TT
-                            </button>
-                          </>
-                        )}
-                        {resWarning && (
-                          <span
-                            className={`sm:hidden w-full text-[10px] font-semibold leading-tight ${
-                              resWarning.isExpired ? 'text-rose-700' : 'text-amber-700'
-                            }`}
-                          >
-                            {resWarning.shortLabel}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <div className="min-w-0">
-                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
-                    Người ở & Xe hiện tại
-                  </label>
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5 sm:gap-2 min-w-0">
-                    <div className="w-full sm:flex-1 min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-slate-50 text-xs sm:text-sm text-slate-800 flex items-center tabular-nums">
-                      <span className="truncate">
-                        {syncedCounts.occupants} người · {syncedCounts.vehicles} xe
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('members')}
-                      className="w-full sm:w-auto min-h-[32px] sm:min-h-[42px] px-2.5 sm:px-3.5 py-1 sm:py-2 rounded-lg sm:rounded-xl border border-[#B2E5E8] bg-[#E6F7F8] hover:bg-[#D1F2F4] text-[#0B8A93] text-[11px] sm:text-xs font-semibold whitespace-nowrap shrink-0 flex items-center justify-center"
-                    >
-                      {canEditMembers ? 'Sửa thành viên' : 'Xem thành viên'}
-                    </button>
-                  </div>
-                </div>
-
                 {/* 8. Nguồn hình ảnh duy nhất: Hình ảnh phòng · Tự động dùng cho SEO */}
                 {(() => {
                   const presetUrls = new Set(ROOM_PRESET_IMAGES.map((img) => img.url));
@@ -1946,8 +2237,10 @@ export function RoomActionModal({
                                       setImageUrl(working[0]);
                                     }
                                   }
-                                } catch {
-                                  showToast('Không thể đọc ảnh vừa chọn');
+                                } catch (err) {
+                                  showToast(
+                                    err instanceof Error ? err.message : 'Không thể đọc ảnh vừa chọn'
+                                  );
                                 } finally {
                                   setUploadingSeoImages(false);
                                 }
@@ -2366,9 +2659,10 @@ export function RoomActionModal({
                   {canEditRoom && (
                     <button
                       type="submit"
-                      className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
+                      disabled={savingModal || uploadingMemberIds.size > 0 || uploadingSeoImages}
+                      className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-60 text-white text-sm font-semibold"
                     >
-                      Lưu thay đổi
+                      {savingModal ? 'Đang lưu...' : 'Lưu thay đổi'}
                     </button>
                   )}
                 </div>
@@ -2376,264 +2670,180 @@ export function RoomActionModal({
             </form>
           )}
 
-          {/* TAB 2: QUẢN LÝ THÀNH VIÊN & BIỂN SỐ XE */}
+          {/* TAB 2: THÀNH VIÊN, XE & TẠM TRÚ (GỘP 1 TAB DUY NHẤT) */}
           {activeTab === 'members' && (
-            <div className="space-y-5">
-              {/* Auto-calculated summary banner */}
-              <div className="p-3.5 rounded-xl bg-[#E6F7F8]/80 border border-[#B2E5E8] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Users className="w-4 h-4 text-[#0FA9B3]" />
-                    Tổng số người:{' '}
-                    <span className="text-[#0FA9B3]">{syncedCounts.occupants} người</span>
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <Bike className="w-4 h-4 text-[#0FA9B3]" />
-                    Tổng số xe:{' '}
-                    <span className="text-[#0FA9B3]">{syncedCounts.vehicles} xe</span>
-                  </span>
-                </div>
-                <div className="text-xs text-slate-600 tabular-nums">
-                  Gửi xe đồng bộ:{' '}
-                  <span className="font-bold text-[#0F292E]">
-                    {formatVND(policyParkingCalc.parkingFee)}
-                  </span>
-                  {policyParkingCalc.freeVehicles > 0 && (
-                    <span className="text-[#0B8A93]">
-                      {' '}
-                      (miễn {policyParkingCalc.freeVehicles} xe)
-                    </span>
-                  )}
-                  {resolvedWaterConfig.mode === 'per_person' && (
-                    <>
-                      {' · '}Nước ({billingCalc.occupants} người):{' '}
-                      <span className="font-bold text-[#0F292E]">
-                        {formatVND(billingCalc.waterCost)}
+            <div className="space-y-4 min-w-0 max-w-full">
+              {/* Summary banner + Add Member (+) trigger */}
+              <div className="p-3 sm:p-3.5 rounded-xl bg-[#E6F7F8]/80 border border-[#B2E5E8] flex items-center justify-between gap-2.5 min-w-0">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-x-3.5 gap-y-0.5 text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Users className="w-4 h-4 text-[#0FA9B3] shrink-0" />
+                      <span>
+                        <span className="text-[#0FA9B3]">{syncedCounts.occupants}</span> người
                       </span>
-                    </>
-                  )}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Bike className="w-4 h-4 text-[#0FA9B3] shrink-0" />
+                      <span>
+                        <span className="text-[#0FA9B3]">{syncedCounts.vehicles}</span> xe
+                      </span>
+                    </span>
+                  </div>
+                  <p className="text-[11px] sm:text-xs text-slate-600 tabular-nums truncate">
+                    Gửi xe:{' '}
+                    <span className="font-bold text-[#0F292E]">
+                      {formatVND(policyParkingCalc.parkingFee)}
+                    </span>
+                    {policyParkingCalc.freeVehicles > 0 && (
+                      <span className="text-[#0B8A93]">
+                        {' '}
+                        (miễn {policyParkingCalc.freeVehicles} xe)
+                      </span>
+                    )}
+                    {resolvedWaterConfig.mode === 'per_person' && (
+                      <>
+                        {' · '}Nước:{' '}
+                        <span className="font-bold text-[#0F292E]">
+                          {formatVND(billingCalc.waterCost)}
+                        </span>
+                      </>
+                    )}
+                  </p>
                 </div>
+
+                {canEditMembers && (() => {
+                  const canCloseExtraForm =
+                    members.length > 0 &&
+                    Boolean(newMemberDraft) &&
+                    !newMemberDraft?.fullName.trim();
+                  return (
+                    <button
+                      type="button"
+                      onClick={handleAddMemberButtonClick}
+                      aria-expanded={Boolean(newMemberDraft)}
+                      aria-label={
+                        canCloseExtraForm ? 'Đóng form thêm thành viên' : 'Thêm thành viên mới'
+                      }
+                      title="Thêm thành viên mới"
+                      className={`min-h-[40px] min-w-[40px] px-2.5 sm:px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors ${
+                        canCloseExtraForm
+                          ? 'bg-white border-[#0FA9B3] text-[#0B8A93]'
+                          : 'bg-[#0FA9B3] hover:bg-[#0B8A93] border-[#0FA9B3] text-white shadow-xs'
+                      }`}
+                    >
+                      {canCloseExtraForm ? (
+                        <X className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <Plus className="w-4 h-4 shrink-0" />
+                      )}
+                      <span className="hidden sm:inline">
+                        {canCloseExtraForm ? 'Đóng' : 'Thêm thành viên'}
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
 
-              {/* Member List */}
+              {/* Unified Full Member Form — Create Mode (auto-opened for vacant rooms, toggled via + for occupied rooms) */}
+              {canEditMembers && newMemberDraft && (
+                <MemberUnifiedForm
+                  key={newMemberDraft.id}
+                  mode="create"
+                  member={newMemberDraft}
+                  residenceDraft={newMemberResDraft}
+                  buildingId={room.buildingId}
+                  roomId={room.id}
+                  roomCode={code.trim() || room.code}
+                  canEditMember={canEditMembers}
+                  canViewResidence={canViewResidence}
+                  canEditResidence={canEditResidence}
+                  hasExistingResidence={false}
+                  isFirstMember={members.length === 0}
+                  allowEmptySubmit={members.length === 0}
+                  autoFocusName={members.length > 0}
+                  cancelLabel={members.length === 0 ? 'Đóng' : 'Hủy'}
+                  onChangeMember={handleUpdateNewMember}
+                  onChangeResidence={handleUpdateNewMemberResDraft}
+                  onOpenLightbox={setLightbox}
+                  onUploadingChange={(busy) =>
+                    handleMemberUploadingChange(newMemberDraft.id, busy)
+                  }
+                  onCancelCreate={members.length === 0 ? onClose : handleCancelAddMember}
+                  onSubmitCreate={() => void handleSubmitNewMember()}
+                  saving={savingModal}
+                  uploading={uploadingMemberIds.size > 0}
+                />
+              )}
+
+              {/* Unified Full Member Form — Edit Mode */}
               {members.length === 0 ? (
-                <div className="p-6 rounded-xl border border-dashed border-slate-300 text-center space-y-1">
-                  <p className="text-sm font-semibold text-slate-700">
-                    Chưa có thành viên nào trong phòng {room.code}
+                !canEditMembers && (
+                  <p className="py-6 text-xs text-slate-500 text-center">
+                    Phòng hiện chưa có thông tin người thuê.
                   </p>
-                  <p className="text-xs text-slate-500">
-                    Thêm từng người ở bên dưới để tự động đếm số người, biển số xe và đồng bộ tiền gửi xe / tiền nước.
-                  </p>
-                </div>
+                )
               ) : (
                 <div className="space-y-3">
-                  {members.map((member, index) => (
-                    <div
-                      key={member.id}
-                      className="p-3.5 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/70 space-y-3"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-slate-500 tabular-nums">
-                            Thành viên #{index + 1}
-                          </span>
-                          {member.isRepresentative ? (
-                            <span className="text-xs font-bold text-[#0FA9B3] inline-flex items-center gap-1">
-                              <UserCheck className="w-3.5 h-3.5" />
-                              Đại diện phòng
-                            </span>
-                          ) : canEditMembers ? (
-                            <button
-                              type="button"
-                              onClick={() => handleSetRepresentative(member.id)}
-                              className="text-xs font-medium text-slate-500 hover:text-[#0FA9B3] underline"
-                            >
-                              Đặt làm đại diện
-                            </button>
-                          ) : null}
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          {member.phone.trim() && (
-                            <a
-                              href={`tel:${member.phone.replace(/\s+/g, '')}`}
-                              className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-[#D9EFF1] hover:border-[#0FA9B3] text-[#0FA9B3] text-xs font-semibold inline-flex items-center gap-1"
-                            >
-                              <Phone className="w-3 h-3" />
-                              <span>Gọi</span>
-                            </a>
-                          )}
-                          {canEditMembers && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveMember(member.id)}
-                              className="min-h-[32px] px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:border-rose-300 hover:text-rose-600 text-slate-500 text-xs font-semibold inline-flex items-center gap-1"
-                            >
-                              <Trash2 className="w-3 h-3" />
-                              <span>Xóa</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Họ và tên
-                          </label>
-                          <input
-                            type="text"
-                            disabled={!canEditMembers}
-                            value={member.fullName}
-                            onChange={(e) =>
-                              handleUpdateMember(member.id, { fullName: e.target.value })
-                            }
-                            placeholder="Nguyễn Văn A"
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-100 text-sm focus:outline-none focus:border-[#0FA9B3]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Số điện thoại
-                          </label>
-                          <input
-                            type="tel"
-                            disabled={!canEditMembers}
-                            value={member.phone}
-                            onChange={(e) =>
-                              handleUpdateMember(member.id, { phone: e.target.value })
-                            }
-                            placeholder="09xx xxx xxx"
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-100 text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Loại xe
-                          </label>
-                          <select
-                            disabled={!canEditMembers}
-                            value={member.vehicleType || 'Không có xe'}
-                            onChange={(e) =>
-                              handleUpdateMember(member.id, {
-                                vehicleType: e.target.value,
-                                licensePlate:
-                                  e.target.value === 'Không có xe' ? '' : member.licensePlate,
-                              })
-                            }
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-100 text-sm focus:outline-none focus:border-[#0FA9B3]"
-                          >
-                            {VEHICLE_TYPES.map((vt) => (
-                              <option key={vt} value={vt}>
-                                {vt}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Biển số xe
-                          </label>
-                          <input
-                            type="text"
-                            value={member.licensePlate}
-                            disabled={!canEditMembers || member.vehicleType === 'Không có xe'}
-                            onChange={(e) =>
-                              handleUpdateMember(member.id, {
-                                licensePlate: e.target.value.toUpperCase(),
-                              })
-                            }
-                            placeholder={
-                              member.vehicleType === 'Không có xe'
-                                ? 'Không có xe'
-                                : '59B1-123.45'
-                            }
-                            className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-sm font-mono uppercase disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:border-[#0FA9B3]"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  ))}
+                  {members.map((member, index) => {
+                    const draft =
+                      memberResDrafts[member.id] || createEmptyMemberResidenceDraft(member);
+                    return (
+                      <MemberUnifiedForm
+                        key={member.id}
+                        mode="edit"
+                        index={index}
+                        member={member}
+                        residenceDraft={draft}
+                        buildingId={room.buildingId}
+                        roomId={room.id}
+                        roomCode={code.trim() || room.code}
+                        canEditMember={canEditMembers}
+                        canViewResidence={canViewResidence}
+                        canEditResidence={canEditResidence}
+                        hasExistingResidence={Boolean(draft.existingId)}
+                        onChangeMember={(patch) => handleUpdateMember(member.id, patch)}
+                        onChangeResidence={(updater) =>
+                          handleUpdateMemberResDraft(member.id, updater)
+                        }
+                        onSetRepresentative={() => handleSetRepresentative(member.id)}
+                        onRemove={() => handleRemoveMember(member.id)}
+                        onOpenLightbox={setLightbox}
+                        onUploadingChange={(busy) =>
+                          handleMemberUploadingChange(member.id, busy)
+                        }
+                      />
+                    );
+                  })}
                 </div>
               )}
 
-              {/* Add Member Form */}
-              {canEditMembers && (
-                <form
-                  onSubmit={handleAddMember}
-                  className="p-4 rounded-xl border border-[#D9EFF1] bg-white space-y-3"
-                >
-                  <p className="text-xs font-bold text-[#0F292E] flex items-center gap-1.5">
-                    <Plus className="w-4 h-4 text-[#0FA9B3]" />
-                    <span>Thêm người ở mới vào phòng {room.code}</span>
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                    <input
-                      type="text"
-                      required
-                      value={newMemberName}
-                      onChange={(e) => setNewMemberName(e.target.value)}
-                      placeholder="Họ và tên *"
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
-                    />
-                    <input
-                      type="tel"
-                      value={newMemberPhone}
-                      onChange={(e) => setNewMemberPhone(e.target.value)}
-                      placeholder="Số điện thoại"
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                    />
-                    <select
-                      value={newMemberVehicleType}
-                      onChange={(e) => setNewMemberVehicleType(e.target.value)}
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:border-[#0FA9B3]"
-                    >
-                      {VEHICLE_TYPES.map((vt) => (
-                        <option key={vt} value={vt}>
-                          {vt}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="text"
-                      value={newMemberPlate}
-                      disabled={newMemberVehicleType === 'Không có xe'}
-                      onChange={(e) => setNewMemberPlate(e.target.value.toUpperCase())}
-                      placeholder="Biển số xe (VD: 59B1-482.19)"
-                      className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono uppercase disabled:bg-slate-100 focus:outline-none focus:border-[#0FA9B3]"
-                    />
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-[#E6F7F8] hover:bg-[#D1F2F4] border border-[#B2E5E8] text-[#0B8A93] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Thêm thành viên</span>
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {/* Save Members Footer */}
-              <div className="pt-2 flex justify-end gap-2.5">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
-                >
-                  Đóng
-                </button>
-                {canEditMembers && (
+              {/* Save Footer (hidden when empty room has create form open to avoid duplicate Save buttons) */}
+              {(members.length > 0 || !newMemberDraft) && (
+                <div className="pt-2 flex justify-end gap-2.5">
                   <button
                     type="button"
-                    onClick={() => persistRoomAndMembers(true)}
-                    className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
+                    onClick={onClose}
+                    className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
                   >
-                    Lưu thành viên & Đồng bộ phí
+                    Đóng
                   </button>
-                )}
-              </div>
+                  {(canEditMembers || canEditResidence) && (
+                    <button
+                      type="button"
+                      disabled={savingModal || uploadingMemberIds.size > 0}
+                      onClick={() => void persistRoomAndMembers(true)}
+                      className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-60 text-white text-sm font-semibold"
+                    >
+                      {savingModal
+                        ? 'Đang lưu...'
+                        : uploadingMemberIds.size > 0
+                          ? 'Đang nén ảnh...'
+                          : 'Lưu thành viên & Tạm trú'}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -3039,5 +3249,7 @@ export function RoomActionModal({
         </div>
       </div>
     </div>
+    <DocumentLightbox lightbox={lightbox} onChange={setLightbox} />
+    </>
   );
 }

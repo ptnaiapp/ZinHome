@@ -30,11 +30,13 @@ import {
   ArchiveDocumentMediaKind,
   createSafeId,
   getEffectiveBuildingDistrict,
+  getResidenceContractRefs,
   isAdminOrSuperAdmin,
 } from '../types';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { ConfirmDeleteModal, useConfirmDelete } from '../components/ConfirmDeleteModal';
 import {
+  extractDataUrlMime,
   formatFileSize,
   getLocalDocImage,
   readArchiveUploadFile,
@@ -292,7 +294,11 @@ export function DocumentArchivePage() {
       const dist = bld ? getEffectiveBuildingDistrict(bld) : '';
       const baseCreated = res.registeredDate || res.completedAt || '';
 
+      const resolveRefMime = (ref: string) =>
+        ref.startsWith('sample:') ? 'image/svg+xml' : extractDataUrlMime(ref, 'image/jpeg');
+
       if (res.cccdFrontRef) {
+        const mimeType = resolveRefMime(res.cccdFrontRef);
         items.push({
           id: `res_cccd_front_${res.id}`,
           sourceType: 'residence',
@@ -306,9 +312,9 @@ export function DocumentArchivePage() {
           category: 'cccd',
           fileName: ensureSafeDownloadFileName(
             `CCCD_MatTruoc_${res.roomCode}_${res.tenantName}`,
-            res.cccdFrontRef.startsWith('sample:') ? 'image/svg+xml' : 'image/jpeg'
+            mimeType
           ),
-          mimeType: res.cccdFrontRef.startsWith('sample:') ? 'image/svg+xml' : 'image/jpeg',
+          mimeType,
           mediaKind: 'image',
           sizeLabel: res.cccdFrontRef.startsWith('sample:') ? 'Bản mẫu' : 'Ảnh CCCD',
           legacyRef: res.cccdFrontRef,
@@ -319,6 +325,7 @@ export function DocumentArchivePage() {
         });
       }
       if (res.cccdBackRef) {
+        const mimeType = resolveRefMime(res.cccdBackRef);
         items.push({
           id: `res_cccd_back_${res.id}`,
           sourceType: 'residence',
@@ -332,9 +339,9 @@ export function DocumentArchivePage() {
           category: 'cccd',
           fileName: ensureSafeDownloadFileName(
             `CCCD_MatSau_${res.roomCode}_${res.tenantName}`,
-            res.cccdBackRef.startsWith('sample:') ? 'image/svg+xml' : 'image/jpeg'
+            mimeType
           ),
-          mimeType: res.cccdBackRef.startsWith('sample:') ? 'image/svg+xml' : 'image/jpeg',
+          mimeType,
           mediaKind: 'image',
           sizeLabel: res.cccdBackRef.startsWith('sample:') ? 'Bản mẫu' : 'Ảnh CCCD',
           legacyRef: res.cccdBackRef,
@@ -344,9 +351,12 @@ export function DocumentArchivePage() {
           canDelete: false,
         });
       }
-      if (res.contractRef) {
+      const contractList = getResidenceContractRefs(res);
+      contractList.forEach((contractRef, idx) => {
+        const mimeType = resolveRefMime(contractRef);
+        const pageSuffix = contractList.length > 1 ? `_Trang${idx + 1}` : '';
         items.push({
-          id: `res_contract_${res.id}`,
+          id: idx === 0 ? `res_contract_${res.id}` : `res_contract_${res.id}_${idx}`,
           sourceType: 'residence',
           sourceLabel: 'Tạm trú & CCCD',
           buildingId: res.buildingId,
@@ -357,19 +367,26 @@ export function DocumentArchivePage() {
           tenantName: res.tenantName,
           category: 'contract',
           fileName: ensureSafeDownloadFileName(
-            `HopDong_${res.roomCode}_${res.tenantName}`,
-            res.contractRef.startsWith('sample:') ? 'image/svg+xml' : 'image/jpeg'
+            `HopDong_${res.roomCode}_${res.tenantName}${pageSuffix}`,
+            mimeType
           ),
-          mimeType: res.contractRef.startsWith('sample:') ? 'image/svg+xml' : 'image/jpeg',
+          mimeType,
           mediaKind: 'image',
-          sizeLabel: res.contractRef.startsWith('sample:') ? 'Bản mẫu' : 'Ảnh hợp đồng',
-          legacyRef: res.contractRef,
-          note: 'Hợp đồng thuê phòng khách lưu trú',
+          sizeLabel: contractRef.startsWith('sample:')
+            ? 'Bản mẫu'
+            : contractList.length > 1
+              ? `Trang ${idx + 1}/${contractList.length}`
+              : 'Ảnh hợp đồng',
+          legacyRef: contractRef,
+          note:
+            contractList.length > 1
+              ? `Hợp đồng thuê phòng (trang ${idx + 1}/${contractList.length})`
+              : 'Hợp đồng thuê phòng khách lưu trú',
           uploadedBy: 'Tạm trú',
           createdAt: baseCreated,
           canDelete: false,
         });
-      }
+      });
     });
 
     return items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));

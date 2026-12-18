@@ -939,6 +939,7 @@ export function OverviewPage({
         buildingId: targetRoom.buildingId,
         roomId: targetRoom.id,
         roomCode: targetRoom.code,
+        memberId: existingRes?.memberId,
         tenantName: cTenantName.trim(),
         cccdNumber: cCccd.trim(),
         phone: cTenantPhone.trim(),
@@ -948,6 +949,7 @@ export function OverviewPage({
         cccdFrontRef: existingRes?.cccdFrontRef || '',
         cccdBackRef: existingRes?.cccdBackRef || '',
         contractRef: existingRes?.contractRef || '',
+        contractRefs: existingRes?.contractRefs,
         note: 'Khách mới ký hợp đồng, cần hoàn tất khai báo tạm trú.',
       },
       !existingRes
