@@ -6,11 +6,9 @@ import {
   Copy,
   FileCheck2,
   IdCard,
-  LayoutGrid,
   Phone,
   Plus,
   Search,
-  Table2,
   UserCheck,
   Users,
   X,
@@ -33,6 +31,7 @@ import {
 import { RoomModalTab } from '../components/RoomActionModal';
 import { AddTenantModal, AddedTenantInfo } from '../components/AddTenantModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import { ViewModeIconToggle } from '../components/ViewModeIconToggle';
 import { TenantsVehicleFilter, updatePersistedNavState } from '../lib/navStatePersistence';
 
 interface TenantsPageProps {
@@ -632,51 +631,32 @@ export function TenantsPage({
           </div>
         )}
 
-        {/* Row 3: Dedicated right-aligned view mode buttons (Dạng ô / Dạng lưới) */}
-        <div className="flex items-center justify-end gap-2 min-w-0">
-          {vehicleFilter === 'with_vehicle' && (
-            <button
-              type="button"
-              onClick={handleResetAllFilters}
-              className="mr-auto min-h-[32px] px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-            >
-              <Bike className="w-3.5 h-3.5 shrink-0" />
-              <span>Chỉ có xe ({stats.withVehicle})</span>
-              <X className="w-3 h-3 shrink-0" />
-            </button>
-          )}
-          <div
-            role="group"
-            aria-label="Chế độ hiển thị danh sách người thuê"
-            className="flex items-center justify-end gap-2 shrink-0"
-          >
-            <button
-              type="button"
-              aria-pressed={viewMode === 'cards'}
-              onClick={() => handleChangeViewMode('cards')}
-              className={`min-h-[34px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                viewMode === 'cards'
-                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
-                  : 'bg-[#F4FAFB] border-[#D9EFF1] text-slate-600 hover:text-[#0F292E] hover:border-[#0FA9B3]/50'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
-              <span>Dạng ô</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={viewMode === 'table'}
-              onClick={() => handleChangeViewMode('table')}
-              className={`min-h-[34px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                viewMode === 'table'
-                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
-                  : 'bg-[#F4FAFB] border-[#D9EFF1] text-slate-600 hover:text-[#0F292E] hover:border-[#0FA9B3]/50'
-              }`}
-            >
-              <Table2 className="w-3.5 h-3.5 shrink-0" />
-              <span>Dạng lưới</span>
-            </button>
+        {/* Row 3: Count/filter summary + icon-only view mode toggle at right */}
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {vehicleFilter === 'with_vehicle' ? (
+              <button
+                type="button"
+                onClick={handleResetAllFilters}
+                className="min-h-[32px] px-2.5 py-1 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <Bike className="w-3.5 h-3.5 shrink-0" />
+                <span>Chỉ có xe ({stats.withVehicle})</span>
+                <X className="w-3 h-3 shrink-0" />
+              </button>
+            ) : (
+              <span className="text-xs text-slate-500 font-medium truncate">
+                Hiển thị <strong className="text-[#0F292E] tabular-nums">{filteredTenants.length}</strong> người thuê
+              </span>
+            )}
           </div>
+          <ViewModeIconToggle
+            value={viewMode}
+            onChange={(next) => handleChangeViewMode(next)}
+            cardsLabel="Dạng thẻ"
+            tableLabel="Dạng bảng"
+            ariaLabel="Chế độ hiển thị danh sách người thuê"
+          />
         </div>
       </div>
 

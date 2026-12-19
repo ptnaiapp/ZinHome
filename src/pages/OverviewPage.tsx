@@ -60,6 +60,7 @@ import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { ZinHomeBrandMark } from '../components/ZinHomeBrandMark';
 import { UserAvatar } from '../components/UserAvatar';
 import { useConfirmDelete } from '../components/ConfirmDeleteModal';
+import { OverviewMaintenanceAlerts } from '../components/OverviewMaintenanceAlerts';
 
 interface OverviewPageProps {
   onNavigate: (tab: NavTab) => void;
@@ -1952,8 +1953,9 @@ export function OverviewPage({
             )}
           </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* Cột trái - Phòng chưa đóng tiền / Trễ hẹn */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+          {/* Cột trái - Phòng chưa đóng tiền + Cảnh báo sự cố */}
+          <div className="flex flex-col gap-5 min-w-0">
           <div className="zin-card p-5 flex flex-col gap-4">
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -2055,8 +2057,16 @@ export function OverviewPage({
             )}
           </div>
 
+          {/* Cảnh báo sự cố real-time từ mục Bảo trì của khách thuê */}
+          <OverviewMaintenanceAlerts
+            scopedBuildingIds={scopedBuildingIds}
+            onOpenRoom={onOpenRoom}
+            onNavigate={onNavigate}
+          />
+          </div>
+
           {/* Cột phải - Cảnh báo vận hành (Hợp đồng & Tạm trú) */}
-          <div className="zin-card p-5 flex flex-col gap-4">
+          <div className="zin-card p-5 flex flex-col gap-4 min-w-0">
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-100">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
@@ -3335,11 +3345,21 @@ export function OverviewPage({
                           className="py-3 flex items-center justify-between gap-3"
                         >
                           <div className="min-w-0">
-                            <p className="text-sm font-medium text-[#0F292E] truncate">
-                              {exp.title}
-                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                              <p className="text-sm font-medium text-[#0F292E] truncate">
+                                {exp.title}
+                              </p>
+                              {exp.sourceReportId && (
+                                <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[10px] font-semibold whitespace-nowrap shrink-0">
+                                  Từ bảo trì
+                                </span>
+                              )}
+                            </div>
                             <p className="text-xs text-slate-500 mt-0.5">
-                              {bld?.name || 'Toàn hệ thống'} · {EXPENSE_CATEGORY_LABELS[exp.category]} · {exp.expenseDate}
+                              {bld?.name || 'Toàn hệ thống'} · {EXPENSE_CATEGORY_LABELS[exp.category]} ·{' '}
+                              {exp.monthKey && /^\d{4}-\d{2}$/.test(exp.monthKey)
+                                ? `Kỳ ${exp.monthKey.slice(5)}/${exp.monthKey.slice(0, 4)}`
+                                : exp.expenseDate}
                             </p>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">

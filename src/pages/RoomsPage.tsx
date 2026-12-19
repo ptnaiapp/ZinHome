@@ -15,7 +15,6 @@ import {
   MapPin,
   Megaphone,
   Plus,
-  Settings2,
   Trash2,
   X,
 } from 'lucide-react';
@@ -50,7 +49,6 @@ import { ROOM_PRESET_IMAGES } from '../data/sampleData';
 import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
 import { BuildingDetailModal, BuildingDetailTab } from '../components/BuildingDetailModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
-import { QuickSeoImportModal } from '../components/QuickSeoImportModal';
 import { ConfirmDeleteModal, useConfirmDelete } from '../components/ConfirmDeleteModal';
 import {
   loadPersistedNavState,
@@ -292,7 +290,6 @@ export function RoomsPage({
   } | null>(null);
   const [roomPendingDelete, setRoomPendingDelete] = useState<Room | null>(null);
   const [buildingConfigTab, setBuildingConfigTab] = useState<BuildingDetailTab | null>(null);
-  const [showQuickSeoImport, setShowQuickSeoImport] = useState(false);
 
   const buildingsInDistrict = useMemo(() => {
     if (selectedDistrict === 'all') return buildings;
@@ -1976,9 +1973,9 @@ export function RoomsPage({
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 min-w-0 w-full lg:w-auto lg:justify-end">
-              {canCreateRoom && (
-                <>
+            {(canCreateRoom || canManageFloors) && (
+              <div className="flex items-center gap-2 flex-wrap min-w-0 w-full lg:w-auto lg:justify-end">
+                {canCreateRoom && (
                   <button
                     type="button"
                     onClick={handleOpenAddModal}
@@ -1987,59 +1984,34 @@ export function RoomsPage({
                     <Plus className="w-4 h-4 shrink-0" />
                     <span>Thêm phòng</span>
                   </button>
+                )}
+
+                {canManageFloors && (
                   <button
                     type="button"
-                    onClick={() => setShowQuickSeoImport(true)}
-                    className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-[#FEF3C7]/85 hover:bg-[#FEF3C7] border border-[#F59E0B]/50 text-[#92400E] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-normal sm:whitespace-nowrap text-center"
+                    onClick={handleToggleSortMode}
+                    aria-pressed={isSortMode}
+                    className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                      isSortMode
+                        ? 'bg-[#F59E0B] border-[#F59E0B] text-white hover:bg-amber-600'
+                        : 'bg-[#F4FAFB] border-[#B2E5E8] text-[#0B8A93] hover:bg-[#E6F7F8]'
+                    }`}
                   >
-                    <Megaphone className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
-                    <span>+ Nhập nhanh nguồn hàng</span>
+                    {isSortMode ? (
+                      <>
+                        <Check className="w-4 h-4 shrink-0" />
+                        <span>Xong sắp xếp</span>
+                      </>
+                    ) : (
+                      <>
+                        <ArrowUpDown className="w-4 h-4 shrink-0" />
+                        <span>Sắp xếp sơ đồ</span>
+                      </>
+                    )}
                   </button>
-                </>
-              )}
-
-              {canManageFloors && (
-                <button
-                  type="button"
-                  onClick={handleToggleSortMode}
-                  aria-pressed={isSortMode}
-                  className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                    isSortMode
-                      ? 'bg-[#F59E0B] border-[#F59E0B] text-white hover:bg-amber-600'
-                      : 'bg-[#F4FAFB] border-[#B2E5E8] text-[#0B8A93] hover:bg-[#E6F7F8]'
-                  }`}
-                >
-                  {isSortMode ? (
-                    <>
-                      <Check className="w-4 h-4 shrink-0" />
-                      <span>Xong sắp xếp</span>
-                    </>
-                  ) : (
-                    <>
-                      <ArrowUpDown className="w-4 h-4 shrink-0" />
-                      <span>Sắp xếp sơ đồ</span>
-                    </>
-                  )}
-                </button>
-              )}
-
-              {canViewBuildings && (activeBuilding || onNavigate) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (activeBuilding) {
-                      setBuildingConfigTab('info');
-                    } else if (onNavigate) {
-                      onNavigate('buildings');
-                    }
-                  }}
-                  className="min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl bg-white border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <Settings2 className="w-4 h-4 text-[#0FA9B3] shrink-0" />
-                  <span>Giá & Hồ sơ tòa nhà</span>
-                </button>
-              )}
-            </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Sort Mode Controls Banner */}
@@ -3428,14 +3400,6 @@ export function RoomsPage({
           vacantCount={statusCounts.vacant}
           initialTab={buildingConfigTab}
           onClose={() => setBuildingConfigTab(null)}
-        />
-      )}
-
-      {/* Quick SEO Inventory Import Modal */}
-      {showQuickSeoImport && activeBuilding && (
-        <QuickSeoImportModal
-          initialBuildingId={activeBuilding.id}
-          onClose={() => setShowQuickSeoImport(false)}
         />
       )}
     </div>

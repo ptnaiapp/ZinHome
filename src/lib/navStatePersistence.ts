@@ -7,6 +7,8 @@ export type OverviewDirTab = 'vacant' | 'unpaid' | 'expiring' | 'all';
 export type RoomsViewType = 'cards' | 'rows';
 export type UtilityViewType = 'excel' | 'cards';
 export type TenantsVehicleFilter = 'all' | 'with_vehicle';
+export type AccountsViewType = 'cards' | 'grid';
+export type HistoryViewType = 'cards' | 'table';
 
 export interface PersistedNavState {
   tab: NavTab;
@@ -34,6 +36,9 @@ export interface PersistedNavState {
   histYear: string;
   histMonth: string;
   histType: string;
+  histView: HistoryViewType;
+  histFromDate: string;
+  histToDate: string;
   // Tenants
   tenDistrict: string;
   tenBuilding: string;
@@ -61,6 +66,7 @@ export interface PersistedNavState {
   // Accounts
   accRole: string;
   accStatus: string;
+  accView: AccountsViewType;
 }
 
 const VALID_TABS: readonly NavTab[] = [
@@ -86,6 +92,8 @@ const VALID_OV_DIRS: readonly OverviewDirTab[] = ['vacant', 'unpaid', 'expiring'
 const VALID_ROOMS_VIEWS: readonly RoomsViewType[] = ['cards', 'rows'];
 const VALID_UTILITY_VIEWS: readonly UtilityViewType[] = ['excel', 'cards'];
 const VALID_TEN_VEH: readonly TenantsVehicleFilter[] = ['all', 'with_vehicle'];
+const VALID_ACCOUNTS_VIEWS: readonly AccountsViewType[] = ['cards', 'grid'];
+const VALID_HISTORY_VIEWS: readonly HistoryViewType[] = ['cards', 'table'];
 
 export function getCurrentMonthIso(): string {
   const now = new Date();
@@ -126,6 +134,9 @@ export function getDefaultPersistedNavState(): PersistedNavState {
     histYear: 'all',
     histMonth: 'all',
     histType: 'all',
+    histView: 'table',
+    histFromDate: '',
+    histToDate: '',
     tenDistrict: 'all',
     tenBuilding: 'all',
     tenVeh: 'all',
@@ -146,6 +157,7 @@ export function getDefaultPersistedNavState(): PersistedNavState {
     shMonth: getCurrentMonthIso(),
     accRole: 'all',
     accStatus: 'all',
+    accView: 'cards',
   };
 }
 
@@ -233,6 +245,14 @@ function readStateFromUrl(): Partial<PersistedNavState> {
     if (hm !== null) patch.histMonth = hm || 'all';
     const ht = params.get('ht');
     if (ht !== null) patch.histType = ht || 'all';
+    const hv = params.get('hv');
+    if (hv && (VALID_HISTORY_VIEWS as readonly string[]).includes(hv)) {
+      patch.histView = hv as HistoryViewType;
+    }
+    const hfd = params.get('hfd');
+    if (hfd !== null) patch.histFromDate = hfd;
+    const htd = params.get('htd');
+    if (htd !== null) patch.histToDate = htd;
 
     // Tenants
     const td = params.get('td');
@@ -289,6 +309,10 @@ function readStateFromUrl(): Partial<PersistedNavState> {
     if (ar !== null) patch.accRole = ar || 'all';
     const ast = params.get('ast');
     if (ast !== null) patch.accStatus = ast || 'all';
+    const av = params.get('av');
+    if (av && (VALID_ACCOUNTS_VIEWS as readonly string[]).includes(av)) {
+      patch.accView = av as AccountsViewType;
+    }
 
     return patch;
   } catch {
@@ -347,6 +371,13 @@ export function loadPersistedNavState(): PersistedNavState {
     histYear: fromUrl.histYear ?? stored.histYear ?? defaults.histYear,
     histMonth: fromUrl.histMonth ?? stored.histMonth ?? defaults.histMonth,
     histType: fromUrl.histType ?? stored.histType ?? defaults.histType,
+    histView:
+      fromUrl.histView ??
+      (stored.histView && (VALID_HISTORY_VIEWS as readonly string[]).includes(stored.histView)
+        ? stored.histView
+        : defaults.histView),
+    histFromDate: fromUrl.histFromDate ?? stored.histFromDate ?? defaults.histFromDate,
+    histToDate: fromUrl.histToDate ?? stored.histToDate ?? defaults.histToDate,
 
     tenDistrict: fromUrl.tenDistrict ?? stored.tenDistrict ?? defaults.tenDistrict,
     tenBuilding: fromUrl.tenBuilding ?? stored.tenBuilding ?? defaults.tenBuilding,
@@ -378,6 +409,11 @@ export function loadPersistedNavState(): PersistedNavState {
 
     accRole: fromUrl.accRole ?? stored.accRole ?? defaults.accRole,
     accStatus: fromUrl.accStatus ?? stored.accStatus ?? defaults.accStatus,
+    accView:
+      fromUrl.accView ??
+      (stored.accView && (VALID_ACCOUNTS_VIEWS as readonly string[]).includes(stored.accView)
+        ? stored.accView
+        : defaults.accView),
   };
 
   cachedNavState = merged;
@@ -419,6 +455,9 @@ function buildUrlSearchForState(state: PersistedNavState): string {
       if (state.histYear && state.histYear !== 'all') params.set('hy', state.histYear);
       if (state.histMonth && state.histMonth !== 'all') params.set('hm', state.histMonth);
       if (state.histType && state.histType !== 'all') params.set('ht', state.histType);
+      if (state.histView && state.histView !== 'table') params.set('hv', state.histView);
+      if (state.histFromDate) params.set('hfd', state.histFromDate);
+      if (state.histToDate) params.set('htd', state.histToDate);
       break;
     case 'tenants':
       if (state.tenDistrict && state.tenDistrict !== 'all') params.set('td', state.tenDistrict);
@@ -453,6 +492,7 @@ function buildUrlSearchForState(state: PersistedNavState): string {
     case 'accounts':
       if (state.accRole && state.accRole !== 'all') params.set('ar', state.accRole);
       if (state.accStatus && state.accStatus !== 'all') params.set('ast', state.accStatus);
+      if (state.accView && state.accView !== 'cards') params.set('av', state.accView);
       break;
   }
 

@@ -40,6 +40,7 @@ import {
   calculateRoomParkingFee,
   countRoomVehicles,
   createSafeId,
+  dedupeInvoiceRoomHistories,
   findMatchingResidenceForMember,
   formatBuildingWaterDefaultLabel,
   formatVND,
@@ -54,6 +55,7 @@ import {
   getRoomPaymentStatus,
   getRoomSeoAvailability,
   getRoomSeoImages,
+  isAdminOrSuperAdmin,
   normalizeBillingDay,
   normalizeRoomWaterBillingMode,
   resolveRoomWaterConfig,
@@ -99,6 +101,7 @@ export function RoomActionModal({
 }: RoomActionModalProps) {
   const {
     accounts,
+    activeAccount,
     activePermissions,
     residences,
     roomHistories,
@@ -112,6 +115,7 @@ export function RoomActionModal({
     showToast,
   } = useStore();
 
+  const canDeleteHistory = isAdminOrSuperAdmin(activeAccount);
   const canEditRoom = activePermissions.rooms.edit;
   const canDeleteRoom = activePermissions.rooms.delete;
   const canUpdatePayment = activePermissions.rooms.updatePayment;
@@ -721,15 +725,15 @@ export function RoomActionModal({
     [room, liveResidenceExpiry]
   );
 
-  // Histories for this room sorted newest-first
+  // Histories for this room sorted newest-first (dedupe invoice rows per month)
   const roomHistoryList = useMemo<RoomHistoryRecord[]>(() => {
-    return roomHistories
-      .filter((h) => h.roomId === room.id)
-      .sort((a, b) => {
-        const dCmp = (b.occurredAt || '').localeCompare(a.occurredAt || '');
-        if (dCmp !== 0) return dCmp;
-        return (b.createdAt || '').localeCompare(a.createdAt || '');
-      });
+    return dedupeInvoiceRoomHistories(
+      roomHistories.filter((h) => h.roomId === room.id)
+    ).sort((a, b) => {
+      const dCmp = (b.occurredAt || '').localeCompare(a.occurredAt || '');
+      if (dCmp !== 0) return dCmp;
+      return (b.createdAt || '').localeCompare(a.createdAt || '');
+    });
   }, [roomHistories, room.id]);
 
   const availableHistoryYears = useMemo(() => {
@@ -3153,7 +3157,7 @@ export function RoomActionModal({
                               <span className="px-2.5 py-0.5 rounded-full bg-white border border-[#B2E5E8] text-[#0B8A93] text-[11px] font-bold">
                                 Đã hoàn thành
                               </span>
-                              {canEditRoom && (
+                              {canDeleteHistory && (
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3218,7 +3222,7 @@ export function RoomActionModal({
                             <span className="text-sm font-bold text-amber-700 tabular-nums">
                               {formatVND(entry.cost || 0)}
                             </span>
-                            {canEditRoom && (
+                            {canDeleteHistory && (
                               <button
                                 type="button"
                                 onClick={() => {

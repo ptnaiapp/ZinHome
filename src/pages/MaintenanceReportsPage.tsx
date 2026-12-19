@@ -6,6 +6,7 @@ import {
   Clock,
   ImagePlus,
   Loader2,
+  Pencil,
   Phone,
   Send,
   Trash2,
@@ -19,6 +20,7 @@ import {
   MaintenancePriority,
   MaintenanceReport,
   MaintenanceStatus,
+  formatVND,
   isAdminOrSuperAdmin,
   isTenantAccount,
 } from '../types';
@@ -29,6 +31,10 @@ import {
 } from '../lib/documentStorage';
 import { DocumentLightbox, LightboxState } from '../components/MemberResidenceFields';
 import { useConfirmDelete } from '../components/ConfirmDeleteModal';
+import {
+  MaintenanceCompletionModal,
+  MaintenanceCompletionPayload,
+} from '../components/MaintenanceCompletionModal';
 
 const PRIORITY_OPTIONS: MaintenancePriority[] = ['low', 'medium', 'high', 'urgent'];
 const STATUS_OPTIONS: MaintenanceStatus[] = ['pending', 'in_progress', 'completed'];
@@ -99,9 +105,9 @@ export function MaintenanceReportsPage() {
   // Admin Filter State
   const [buildingFilter, setBuildingFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | MaintenanceStatus>('all');
-  const [draftStatuses, setDraftStatuses] = useState<Record<string, MaintenanceStatus>>({});
   const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [completingReport, setCompletingReport] = useState<MaintenanceReport | null>(null);
 
   // Lightbox
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
@@ -217,33 +223,54 @@ export function MaintenanceReportsPage() {
     }
   };
 
-  const handleAdminUpdate = async (report: MaintenanceReport) => {
+  const handleAdminSaveNote = async (report: MaintenanceReport) => {
     if (!canManage || updatingId) return;
-    const nextStatus = draftStatuses[report.id] ?? report.status;
     const nextNote = draftNotes[report.id] ?? report.adminNote ?? '';
     setUpdatingId(report.id);
     try {
       const res = await updateMaintenanceReportStatus({
         reportId: report.id,
-        status: nextStatus,
+        status: report.status,
         adminNote: nextNote,
       });
       if (!res.ok) {
-        showToast(res.error || 'Không thể cập nhật trạng thái báo cáo');
+        showToast(res.error || 'Không thể cập nhật ghi chú báo cáo');
       }
     } finally {
       setUpdatingId(null);
     }
   };
 
+  const handleConfirmCompletion = async (payload: MaintenanceCompletionPayload) => {
+    return updateMaintenanceReportStatus({
+      reportId: payload.reportId,
+      status: 'completed',
+      repairNote: payload.repairNote,
+      adminNote: payload.repairNote,
+      materialCost: payload.materialCost,
+      laborCost: payload.laborCost,
+      totalCost: payload.totalCost,
+      expenseMonthKey: payload.expenseMonthKey,
+    });
+  };
+
   const handleRequestDeleteReport = (report: MaintenanceReport) => {
+    const hasExpense = (report.totalCost ?? 0) > 0;
     requestDelete({
       title: 'Xóa báo cáo sự cố',
       subtitle: `${report.buildingName}${report.roomCode ? ` · Phòng ${report.roomCode}` : ''}`,
       confirmText: report.title,
       description: (
         <>
-          Báo cáo <strong>{report.title}</strong> sẽ bị xóa khỏi hệ thống và Cloud Firestore.
+          Báo cáo <strong>{report.title}</strong>
+          {hasExpense ? (
+            <>
+              {' '}
+              và khoản chi phí bảo trì liên kết (
+              <strong className="tabular-nums">{formatVND(report.totalCost || 0)}</strong>)
+            </>
+          ) : null}{' '}
+          sẽ bị xóa khỏi hệ thống và Cloud Firestore.
         </>
       ),
       onConfirm: async () => {
@@ -571,10 +598,8 @@ export function MaintenanceReportsPage() {
             {visibleReports.map((report) => {
               const priorityMeta = MAINTENANCE_PRIORITY_META[report.priority] || MAINTENANCE_PRIORITY_META.medium;
               const statusMeta = MAINTENANCE_STATUS_META[report.status] || MAINTENANCE_STATUS_META.pending;
-              const currentDraftStatus = draftStatuses[report.id] ?? report.status;
               const currentDraftNote = draftNotes[report.id] ?? report.adminNote ?? '';
-              const hasAdminChange =
-                currentDraftStatus !== report.status ||
+              const hasAdminNoteChange =
                 currentDraftNote.trim() !== (report.adminNote || '').trim();
               const canDeleteThis = isTenant
                 ? report.reporterAccountId === activeAccount.id && report.status === 'pending'
@@ -662,77 +687,125 @@ export function MaintenanceReportsPage() {
                     </div>
                   )}
 
-                  {/* Admin Response Note (Tenant view) */}
-                  {isTenant && report.adminNote && report.adminNote.trim() && (
+                  {/* Admin Response Note (Tenant view — real-time from Cloud Firestore) */}
+                  {isTenant && (report.repairNote || report.adminNote || '').trim() && (
                     <div className="rounded-xl bg-[#F4FAFB] border border-[#B2E5E8] px-3.5 py-2.5 text-xs space-y-1">
                       <p className="font-bold text-[#0B8A93]">Phản hồi từ Ban quản lý:</p>
                       <p className="text-[#0F292E] whitespace-pre-line leading-relaxed break-words">
-                        {report.adminNote}
+                        {(report.repairNote || report.adminNote || '').trim()}
                       </p>
                     </div>
                   )}
 
-                  {/* Admin Inline Controls */}
+                  {/* Manager Completed Remediation & Accounting Summary */}
+                  {!isTenant && report.status === 'completed' && (
+                    <div className="rounded-xl bg-[#F0FDFA] border border-[#B2E5E8] px-3.5 py-2.5 text-xs space-y-1.5 min-w-0">
+                      {(report.repairNote || report.adminNote || '').trim() && (
+                        <p className="text-[#0F292E] break-words">
+                          <span className="font-bold text-[#0B8A93]">Ghi chú hỏng gì: </span>
+                          <span>{(report.repairNote || report.adminNote || '').trim()}</span>
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums text-slate-600">
+                        <span>
+                          Vật tư:{' '}
+                          <strong className="text-[#0F292E]">
+                            {formatVND(Math.max(0, Number(report.materialCost ?? 0) || 0))}
+                          </strong>
+                        </span>
+                        <span>
+                          Công:{' '}
+                          <strong className="text-[#0F292E]">
+                            {formatVND(Math.max(0, Number(report.laborCost ?? 0) || 0))}
+                          </strong>
+                        </span>
+                        <span>
+                          Tổng chi phí:{' '}
+                          <strong className="text-[#0B8A93]">
+                            {formatVND(
+                              Math.max(
+                                0,
+                                Number(
+                                  report.totalCost ??
+                                    (Number(report.materialCost ?? 0) || 0) +
+                                      (Number(report.laborCost ?? 0) || 0)
+                                ) || 0
+                              )
+                            )}
+                          </strong>
+                        </span>
+                        {report.expenseMonthKey && /^\d{4}-\d{2}$/.test(report.expenseMonthKey) && (
+                          <span className="px-2 py-0.5 rounded-md bg-white border border-[#B2E5E8] text-[11px] font-semibold text-[#0B8A93]">
+                            Kỳ {report.expenseMonthKey.slice(5)}/{report.expenseMonthKey.slice(0, 4)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Admin Controls (no yellow Đang xử lý button; Hoàn thành opens accounting modal) */}
                   {canManage && (
                     <div className="pt-3 border-t border-[#D9EFF1] space-y-2.5 min-w-0">
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end min-w-0">
-                        <div className="sm:col-span-3 min-w-0">
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Trạng thái
-                          </label>
-                          <select
-                            value={currentDraftStatus}
-                            onChange={(e) =>
-                              setDraftStatuses((prev) => ({
-                                ...prev,
-                                [report.id]: e.target.value as MaintenanceStatus,
-                              }))
-                            }
-                            className="w-full min-w-0 min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
-                          >
-                            {STATUS_OPTIONS.map((s) => (
-                              <option key={s} value={s}>
-                                {MAINTENANCE_STATUS_META[s].label}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                      {report.status !== 'completed' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end min-w-0">
+                          <div className="sm:col-span-9 min-w-0">
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              Ghi chú phản hồi cho khách
+                            </label>
+                            <input
+                              type="text"
+                              value={currentDraftNote}
+                              onChange={(e) =>
+                                setDraftNotes((prev) => ({
+                                  ...prev,
+                                  [report.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="VD: Kỹ thuật sẽ ghé kiểm tra lúc 14h hôm nay..."
+                              className="w-full min-w-0 min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D9EFF1] text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
+                            />
+                          </div>
 
-                        <div className="sm:col-span-6 min-w-0">
-                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Ghi chú phản hồi cho khách
-                          </label>
-                          <input
-                            type="text"
-                            value={currentDraftNote}
-                            onChange={(e) =>
-                              setDraftNotes((prev) => ({
-                                ...prev,
-                                [report.id]: e.target.value,
-                              }))
-                            }
-                            placeholder="VD: Kỹ thuật sẽ ghé kiểm tra lúc 14h hôm nay..."
-                            className="w-full min-w-0 min-h-[38px] px-3 py-1.5 rounded-lg border border-[#D9EFF1] text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
-                          />
+                          <div className="sm:col-span-3 min-w-0">
+                            <button
+                              type="button"
+                              disabled={!hasAdminNoteChange || updatingId === report.id}
+                              onClick={() => void handleAdminSaveNote(report)}
+                              className="w-full min-h-[38px] px-3 py-1.5 rounded-lg border border-[#0FA9B3]/50 bg-white hover:bg-[#E6F7F8] disabled:opacity-45 text-[#0B8A93] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                            >
+                              {updatingId === report.id ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  <span>Đang lưu...</span>
+                                </>
+                              ) : (
+                                <span>Lưu ghi chú</span>
+                              )}
+                            </button>
+                          </div>
                         </div>
+                      )}
 
-                        <div className="sm:col-span-3 min-w-0">
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {report.status !== 'completed' ? (
                           <button
                             type="button"
-                            disabled={!hasAdminChange || updatingId === report.id}
-                            onClick={() => void handleAdminUpdate(report)}
-                            className="w-full min-h-[38px] px-3 py-1.5 rounded-lg bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                            onClick={() => setCompletingReport(report)}
+                            className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                           >
-                            {updatingId === report.id ? (
-                              <>
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                <span>Đang lưu...</span>
-                              </>
-                            ) : (
-                              <span>Cập nhật</span>
-                            )}
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <span>Hoàn thành</span>
                           </button>
-                        </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setCompletingReport(report)}
+                            className="min-h-[36px] px-3.5 py-1.5 rounded-xl border border-[#0FA9B3]/50 bg-white hover:bg-[#E6F7F8] text-[#0B8A93] text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                          >
+                            <Pencil className="w-3.5 h-3.5 shrink-0" />
+                            <span>Sửa nghiệm thu & chi phí</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   )}
@@ -742,6 +815,12 @@ export function MaintenanceReportsPage() {
           </div>
         )}
       </div>
+
+      <MaintenanceCompletionModal
+        report={completingReport}
+        onClose={() => setCompletingReport(null)}
+        onConfirm={handleConfirmCompletion}
+      />
 
       <DocumentLightbox lightbox={lightbox} onChange={setLightbox} />
     </div>

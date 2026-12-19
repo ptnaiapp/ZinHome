@@ -45,12 +45,14 @@ import {
   RoomPaymentStatus,
   RoomWaterBillingMode,
   SHAREHOLDER_EXPENSE_CATEGORIES,
+  ShareholderCashflowEntry,
   ShareholderExpenseBreakdown,
   ShareholderMonthlyReport,
   ShareholderPayoutRecord,
   ShareholderPayoutStatus,
   StaffAccount,
   TENANT_DEFAULT_PASSWORD,
+  buildMaintenanceExpenseId,
   buildShareholderReportId,
   calculateRoomMonthlyTotal,
   calculateRoomParkingFee,
@@ -60,7 +62,11 @@ import {
   createSafeId,
   findMatchingMemberForResidence,
   findMatchingResidenceForMember,
+  findMatchingTenantAccount,
+  formatVND,
   generateUniqueTenantUsername,
+  getShareholderReportEntries,
+  sumShareholderCashflowEntries,
   getDaysUntil,
   getDefaultPermissionsForRole,
   getResidenceContractRefs,
@@ -260,6 +266,7 @@ interface StoreContextValue extends WorkspaceData {
   canAccessShareholders: boolean;
   shareholderInvoices: RoomInvoice[];
   shareholderRooms: Room[];
+  shareholderExpenses: Expense[];
   shareholderCloudError: string | null;
   accountResolved: boolean;
   authLoading: boolean;
@@ -396,8 +403,23 @@ interface StoreContextValue extends WorkspaceData {
     }
   ) => Promise<void>;
   deleteRoomHistory: (historyId: string) => Promise<void>;
+  updateRoomHistory: (
+    historyId: string,
+    patch: Partial<RoomHistoryRecord>,
+    options?: {
+      materialCost?: number;
+      laborCost?: number;
+      linkedExpenseId?: string;
+      syncContractEnd?: string;
+      syncResidenceNote?: string;
+    }
+  ) => Promise<{ ok: boolean; error?: string }>;
 
   addExpense: (expense: Expense) => Promise<void>;
+  updateExpense: (
+    expenseId: string,
+    patch: Partial<Expense>
+  ) => Promise<{ ok: boolean; error?: string }>;
   deleteExpense: (expenseId: string) => Promise<void>;
 
   saveResidence: (record: ResidenceRecord, isNew: boolean) => Promise<boolean>;
@@ -437,12 +459,26 @@ interface StoreContextValue extends WorkspaceData {
     reportId: string;
     status: MaintenanceStatus;
     adminNote?: string;
+    repairNote?: string;
+    materialCost?: number;
+    laborCost?: number;
+    totalCost?: number;
+    expenseMonthKey?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   deleteMaintenanceReport: (reportId: string) => Promise<{ ok: boolean; error?: string }>;
   syncExistingTenantAccounts: (options?: { silent?: boolean }) => Promise<{
     ok: boolean;
     created: number;
     updated: number;
+    error?: string;
+  }>;
+  mergeDuplicateTenantAccounts: (
+    primaryAccountId: string,
+    duplicateAccountIds: string[]
+  ) => Promise<{
+    ok: boolean;
+    mergedCount: number;
+    transferredRefs: number;
     error?: string;
   }>;
 
@@ -455,7 +491,8 @@ interface StoreContextValue extends WorkspaceData {
     buildingId: string,
     monthKey: string,
     expenses: ShareholderExpenseBreakdown,
-    otherExpenseNote: string
+    otherExpenseNote: string,
+    entries?: ShareholderCashflowEntry[]
   ) => Promise<boolean>;
   toggleShareholderPayout: (
     buildingId: string,
@@ -568,6 +605,10 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
     landlordPhone: b.landlordPhone ?? fallback?.landlordPhone ?? '',
     leaseStart: b.leaseStart ?? fallback?.leaseStart ?? '',
     leaseEnd: b.leaseEnd ?? fallback?.leaseEnd ?? '',
+    masterDeposit: Math.max(
+      0,
+      Math.round(Number(b.masterDeposit ?? fallback?.masterDeposit ?? 0) || 0)
+    ),
     leaseFiles: Array.isArray(b.leaseFiles) ? b.leaseFiles : fallback?.leaseFiles || [],
     pcccItems: Array.isArray(b.pcccItems) ? b.pcccItems : fallback?.pcccItems || [],
     houseRules: b.houseRules ?? fallback?.houseRules ?? DEFAULT_HOUSE_RULES,
@@ -650,7 +691,10 @@ function normalizeShareholderReportRecord(
       });
     }
   }
-  return {
+  const normalizedEntries = Array.isArray(raw.entries)
+    ? getShareholderReportEntries({ entries: raw.entries })
+    : undefined;
+  return stripUndefined({
     id:
       typeof raw.id === 'string' && raw.id.trim()
         ? raw.id.trim()
@@ -659,6 +703,7 @@ function normalizeShareholderReportRecord(
     buildingId,
     monthKey,
     expenses: baseExpenses,
+    entries: normalizedEntries,
     otherExpenseNote: typeof raw.otherExpenseNote === 'string' ? raw.otherExpenseNote : '',
     payouts,
     updatedAt:
@@ -667,7 +712,7 @@ function normalizeShareholderReportRecord(
         : new Date().toISOString(),
     updatedBy:
       typeof raw.updatedBy === 'string' && raw.updatedBy.trim() ? raw.updatedBy.trim() : undefined,
-  };
+  });
 }
 
 function sanitizeRoomMember(
@@ -2071,6 +2116,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         reports: data.shareholderReports,
         invoices: data.invoices,
         rooms: data.rooms,
+        expenses: data.expenses,
       };
     }
     const allowedBuildings = data.buildings.filter((b) =>
@@ -2084,6 +2130,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         reports: [] as ShareholderMonthlyReport[],
         invoices: [] as RoomInvoice[],
         rooms: [] as Room[],
+        expenses: [] as Expense[],
       };
     }
     return {
@@ -2092,6 +2139,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       reports: data.shareholderReports.filter((r) => allowedSet.has(r.buildingId)),
       invoices: data.invoices.filter((inv) => allowedSet.has(inv.buildingId)),
       rooms: data.rooms.filter((r) => allowedSet.has(r.buildingId)),
+      expenses: data.expenses.filter((e) => allowedSet.has(e.buildingId)),
     };
   }, [
     isSuperAdmin,
@@ -2099,6 +2147,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     data.shareholderReports,
     data.invoices,
     data.rooms,
+    data.expenses,
     activeAccount.id,
   ]);
 
@@ -3138,6 +3187,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         landlordPhone: clampStr((building.landlordPhone || '').trim(), LIMITS.PHONE_MAX),
         leaseStart: clampStr((building.leaseStart || '').trim(), LIMITS.DATE_MAX),
         leaseEnd: clampStr((building.leaseEnd || '').trim(), LIMITS.DATE_MAX),
+        masterDeposit: Math.max(
+          0,
+          Math.min(1_000_000_000_000, Math.round(Number(building.masterDeposit) || 0))
+        ),
         leaseFiles: cleanLeaseFiles,
         pcccItems: cleanPccc,
         houseRules: clampStr((building.houseRules || '').trim(), LIMITS.HOUSE_RULES_MAX),
@@ -3731,32 +3784,62 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const todayIso = new Date().toISOString().slice(0, 10);
 
+      const tenantAccountsPool = existingAccounts.filter(
+        (a) =>
+          !isSuperAdminAccount(a) &&
+          a.username.toLowerCase() !== 'admin' &&
+          (a.role === 'tenant' || hasTenantAccountMarkers(a))
+      );
+      const claimedTenantAccIds = new Set<string>();
+      const validMembersCount = clean.members.filter(
+        (m) => Boolean((m.id || '').trim() && (m.fullName || '').trim())
+      ).length;
+
       for (const m of clean.members) {
         const memberId = (m.id || '').trim();
         const memberName = (m.fullName || '').trim();
         if (!memberId || !memberName) continue;
 
-        const linkedAcc = existingAccounts.find(
-          (a) => a.role === 'tenant' && a.linkedMemberId === memberId
+        const nextPhone = clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX);
+        const linkedAcc = findMatchingTenantAccount(
+          tenantAccountsPool,
+          {
+            memberId,
+            fullName: memberName,
+            phone: nextPhone,
+            roomId: clean.id,
+            roomCode: clean.code,
+            buildingId: clean.buildingId,
+            isSoleRoomCandidate: validMembersCount === 1,
+          },
+          claimedTenantAccIds
         );
 
         if (linkedAcc) {
-          const nextPhone = clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX);
-          if (
+          claimedTenantAccIds.add(linkedAcc.id);
+          const needsUpdate =
+            linkedAcc.role !== 'tenant' ||
             linkedAcc.linkedBuildingId !== clean.buildingId ||
             linkedAcc.linkedRoomId !== clean.id ||
+            linkedAcc.linkedMemberId !== memberId ||
             linkedAcc.fullName !== memberName ||
-            linkedAcc.phone !== nextPhone
-          ) {
+            (nextPhone && linkedAcc.phone !== nextPhone);
+          if (needsUpdate) {
             updatedTenantAccounts.push(
               stripUndefined({
                 ...linkedAcc,
+                role: 'tenant',
+                roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
+                isSuperAdmin: false,
+                seoTeamId: undefined,
                 fullName: memberName,
-                phone: nextPhone,
+                phone: nextPhone || linkedAcc.phone,
                 buildingScope: 'specific',
                 allowedBuildingIds: clean.buildingId ? [clean.buildingId] : [],
                 linkedBuildingId: clean.buildingId,
                 linkedRoomId: clean.id,
+                linkedMemberId: memberId,
+                permissions: getDefaultPermissionsForRole('tenant'),
               })
             );
           }
@@ -3766,7 +3849,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         // Only auto-create when member is newly added to this room (or on brand-new room)
         if (!isNew && prevMemberIds.has(memberId)) continue;
 
-        const username = generateUniqueTenantUsername(memberName, clean.code, usedUsernames);
+        const username = generateUniqueTenantUsername(
+          memberName,
+          clean.code,
+          usedUsernames,
+          nextPhone
+        );
         usedUsernames.add(username);
 
         const newTenantAcc: StaffAccount = stripUndefined({
@@ -3775,7 +3863,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           fullName: memberName,
           username,
           email: '',
-          phone: clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX),
+          phone: nextPhone,
           avatarUrl: '',
           password: TENANT_DEFAULT_PASSWORD,
           accessCode: TENANT_DEFAULT_PASSWORD,
@@ -3794,6 +3882,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           createdAt: todayIso,
           createdBy: activeAccountId || undefined,
         });
+        tenantAccountsPool.push(newTenantAcc);
+        claimedTenantAccIds.add(newTenantAcc.id);
         createdTenantAccounts.push(newTenantAcc);
       }
 
@@ -4881,21 +4971,361 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const deleteRoomHistory = useCallback(
     async (historyId: string) => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        showToast('Chỉ Admin hoặc Super Admin mới có quyền xóa lịch sử.');
+        return;
+      }
+      const target = dataRef.current.roomHistories.find((h) => h.id === historyId);
+      const linkedExpId = `exp_rh_${historyId}`;
+      const linkedExp = dataRef.current.expenses.find((e) => e.id === linkedExpId);
       setData((prev) => ({
         ...prev,
         roomHistories: prev.roomHistories.filter((h) => h.id !== historyId),
+        expenses: linkedExp ? prev.expenses.filter((e) => e.id !== linkedExpId) : prev.expenses,
       }));
 
       beginWrite();
       try {
-        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.room_histories, historyId));
+        const batch = writeBatch(db);
+        batch.delete(doc(db, FIRESTORE_COLLECTIONS.room_histories, historyId));
+        if (linkedExp) {
+          batch.delete(doc(db, FIRESTORE_COLLECTIONS.expenses, linkedExpId));
+        }
+        await batch.commit();
         endWrite();
         showToast('Đã xóa mục lịch sử');
       } catch (err) {
+        if (target) {
+          setData((prev) => ({
+            ...prev,
+            roomHistories: [target, ...prev.roomHistories],
+            expenses: linkedExp ? [linkedExp, ...prev.expenses] : prev.expenses,
+          }));
+        }
         endWrite(err);
       }
     },
-    [beginWrite, endWrite, showToast]
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const updateRoomHistory = useCallback(
+    async (
+      historyId: string,
+      patch: Partial<RoomHistoryRecord>,
+      options?: {
+        materialCost?: number;
+        laborCost?: number;
+        linkedExpenseId?: string;
+        syncContractEnd?: string;
+        syncResidenceNote?: string;
+      }
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return { ok: false, error: 'Chỉ Admin hoặc Super Admin mới có quyền chỉnh sửa lịch sử.' };
+      }
+
+      const prevState = dataRef.current;
+      const target = prevState.roomHistories.find((h) => h.id === historyId);
+      if (!target) {
+        return { ok: false, error: 'Không tìm thấy bản ghi lịch sử cần sửa.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const currentMonthKey = buildCurrentMonthKey();
+
+      const updatedHistory: RoomHistoryRecord = stripUndefined({
+        ...target,
+        ...patch,
+        id: target.id,
+        ownerId: target.ownerId,
+        buildingId: target.buildingId,
+        roomId: target.roomId,
+        roomCode: patch.roomCode ?? target.roomCode,
+      });
+
+      const targetRoom = prevState.rooms.find((r) => r.id === target.roomId);
+      const targetBuilding = prevState.buildings.find((b) => b.id === target.buildingId);
+
+      let updatedRoom: Room | null = null;
+      let upsertedInvoice: RoomInvoice | null = null;
+      let upsertedExpense: Expense | null = null;
+      let expenseIdToDelete: string | null = null;
+      let updatedResidence: ResidenceRecord | null = null;
+
+      if (target.type === 'invoice') {
+        const nextMonthKey =
+          updatedHistory.monthKey && /^\d{4}-\d{2}$/.test(updatedHistory.monthKey)
+            ? updatedHistory.monthKey
+            : (updatedHistory.occurredAt || todayIso).slice(0, 7);
+        const elecOld = Math.max(0, Number(updatedHistory.elecOld ?? 0) || 0);
+        const elecNew = Math.max(0, Number(updatedHistory.elecNew ?? elecOld) || 0);
+        const elecUsed = Math.max(0, elecNew - elecOld);
+        const waterOld = Math.max(0, Number(updatedHistory.waterOld ?? 0) || 0);
+        const waterNew = Math.max(0, Number(updatedHistory.waterNew ?? waterOld) || 0);
+        const waterUsed = Math.max(0, waterNew - waterOld);
+        const rentPrice = Math.max(0, Number(updatedHistory.rentPrice ?? 0) || 0);
+        const elecCost = Math.max(0, Number(updatedHistory.elecCost ?? 0) || 0);
+        const waterCost = Math.max(0, Number(updatedHistory.waterCost ?? 0) || 0);
+        const serviceFee = Math.max(0, Number(updatedHistory.serviceFee ?? 0) || 0);
+        const parkingFee = Math.max(0, Number(updatedHistory.parkingFee ?? 0) || 0);
+        const totalAmount =
+          patch.totalAmount !== undefined
+            ? Math.max(0, Number(patch.totalAmount) || 0)
+            : rentPrice + elecCost + waterCost + serviceFee + parkingFee;
+        const paymentStatus: RoomPaymentStatus = updatedHistory.paymentStatus || 'upcoming';
+        const isPaid = paymentStatus === 'paid';
+        const paidAt = isPaid ? updatedHistory.paidAt || todayIso : '';
+
+        updatedHistory.monthKey = nextMonthKey;
+        updatedHistory.elecOld = elecOld;
+        updatedHistory.elecNew = elecNew;
+        updatedHistory.elecUsed = elecUsed;
+        updatedHistory.elecCost = elecCost;
+        updatedHistory.waterOld = waterOld;
+        updatedHistory.waterNew = waterNew;
+        updatedHistory.waterUsed = waterUsed;
+        updatedHistory.waterCost = waterCost;
+        updatedHistory.rentPrice = rentPrice;
+        updatedHistory.serviceFee = serviceFee;
+        updatedHistory.parkingFee = parkingFee;
+        updatedHistory.totalAmount = totalAmount;
+        updatedHistory.paymentStatus = paymentStatus;
+        updatedHistory.paidAt = paidAt;
+
+        const existingInv = prevState.invoices.find(
+          (inv) =>
+            inv.roomId === target.roomId &&
+            inv.buildingId === target.buildingId &&
+            inv.monthKey === (target.monthKey || nextMonthKey)
+        );
+        const invId =
+          existingInv?.id || `inv_${target.roomId}_${nextMonthKey.replace('-', '')}`;
+        upsertedInvoice = stripUndefined({
+          id: invId,
+          ownerId: existingInv?.ownerId || target.ownerId || DEFAULT_OWNER_ID,
+          buildingId: target.buildingId,
+          roomId: target.roomId,
+          roomCode: updatedHistory.roomCode || targetRoom?.code || '',
+          monthKey: nextMonthKey,
+          tenantName: updatedHistory.tenantName || existingInv?.tenantName || targetRoom?.tenantName || '',
+          rentPrice,
+          elecOld,
+          elecNew,
+          elecUsed,
+          elecCost,
+          waterMode: updatedHistory.waterMode || existingInv?.waterMode || targetBuilding?.waterMode || 'meter',
+          waterBillingMode: updatedHistory.waterBillingMode ?? existingInv?.waterBillingMode,
+          waterBillingType: updatedHistory.waterBillingType ?? existingInv?.waterBillingType,
+          customWaterPrice: updatedHistory.customWaterPrice ?? existingInv?.customWaterPrice,
+          waterOld,
+          waterNew,
+          waterUsed,
+          waterQuota: updatedHistory.waterQuota ?? existingInv?.waterQuota,
+          waterUnitPriceOverride: updatedHistory.waterUnitPriceOverride ?? existingInv?.waterUnitPriceOverride,
+          occupants: updatedHistory.occupants ?? existingInv?.occupants ?? targetRoom?.occupants ?? 0,
+          waterCost,
+          serviceFee,
+          parkingFee,
+          totalAmount,
+          paymentStatus,
+          isPaid,
+          paidAmount: isPaid ? totalAmount : 0,
+          paidAt,
+          updatedAt: nowIso,
+          note: updatedHistory.note,
+        });
+
+        // Sync back to room if this is the current or latest billed month for this room
+        if (targetRoom) {
+          const roomMonths = prevState.invoices
+            .filter((i) => i.roomId === targetRoom.id)
+            .map((i) => i.monthKey)
+            .sort();
+          const latestMonth = roomMonths[roomMonths.length - 1] || currentMonthKey;
+          if (nextMonthKey >= latestMonth || nextMonthKey === currentMonthKey) {
+            updatedRoom = stripUndefined({
+              ...targetRoom,
+              elecOld,
+              elecNew,
+              waterOld,
+              waterNew,
+              rentPrice,
+              serviceFee,
+              parkingFee,
+              paymentStatus,
+              isPaidThisMonth: isPaid,
+              paidAmount: isPaid ? totalAmount : 0,
+            });
+          }
+        }
+      } else if (target.type === 'maintenance') {
+        const cleanMat = Math.max(0, Math.round(Number(options?.materialCost ?? 0) || 0));
+        const cleanLab = Math.max(0, Math.round(Number(options?.laborCost ?? 0) || 0));
+        const computedTotal =
+          options?.materialCost !== undefined || options?.laborCost !== undefined
+            ? cleanMat + cleanLab
+            : Math.max(0, Math.round(Number(updatedHistory.cost ?? 0) || 0));
+        const resolvedMonthKey =
+          updatedHistory.monthKey && /^\d{4}-\d{2}$/.test(updatedHistory.monthKey)
+            ? updatedHistory.monthKey
+            : (updatedHistory.occurredAt || todayIso).slice(0, 7);
+        const repairText = clampStr((updatedHistory.content || '').trim(), 1000);
+        const expenseId = options?.linkedExpenseId || `exp_rh_${target.id}`;
+        const existingExp = prevState.expenses.find((e) => e.id === expenseId);
+
+        updatedHistory.cost = computedTotal;
+        updatedHistory.monthKey = resolvedMonthKey;
+        updatedHistory.content = repairText;
+        updatedHistory.occurredAt =
+          resolvedMonthKey === currentMonthKey ? todayIso : `${resolvedMonthKey}-01`;
+
+        if (computedTotal > 0) {
+          const roomLabel = updatedHistory.roomCode ? ` P.${updatedHistory.roomCode}` : '';
+          upsertedExpense = stripUndefined({
+            id: expenseId,
+            ownerId: existingExp?.ownerId || target.ownerId || DEFAULT_OWNER_ID,
+            buildingId: target.buildingId,
+            title: clampStr(
+              `[Bảo trì${roomLabel}] ${repairText || 'Sửa chữa bảo trì'} (VT ${formatVND(cleanMat)} + Công ${formatVND(cleanLab)})`,
+              200
+            ),
+            category: 'maintenance',
+            amount: computedTotal,
+            expenseDate:
+              resolvedMonthKey === currentMonthKey ? todayIso : `${resolvedMonthKey}-01`,
+            monthKey: resolvedMonthKey,
+            materialCost: cleanMat,
+            laborCost: cleanLab,
+            roomCode: updatedHistory.roomCode || undefined,
+          });
+        } else if (existingExp) {
+          expenseIdToDelete = existingExp.id;
+        }
+      } else if (target.type === 'contract_residence') {
+        if (options?.syncContractEnd !== undefined && targetRoom) {
+          updatedRoom = stripUndefined({
+            ...targetRoom,
+            contractEnd: options.syncContractEnd,
+          });
+        }
+        if (options?.syncResidenceNote !== undefined) {
+          const roomRes = prevState.residences.find((r) => r.roomId === target.roomId);
+          if (roomRes) {
+            updatedResidence = stripUndefined({
+              ...roomRes,
+              note: clampStr(options.syncResidenceNote, 1000),
+            });
+          }
+        }
+      } else if (target.type === 'tenant' && targetRoom) {
+        const oldName = (target.tenantName || '').trim().toLowerCase();
+        const currentName = (targetRoom.tenantName || '').trim().toLowerCase();
+        if (targetRoom.status !== 'vacant' && (!oldName || oldName === currentName)) {
+          updatedRoom = stripUndefined({
+            ...targetRoom,
+            tenantName: updatedHistory.tenantName ?? targetRoom.tenantName,
+            tenantPhone: updatedHistory.tenantPhone ?? targetRoom.tenantPhone,
+            depositAmount: updatedHistory.depositAmount ?? targetRoom.depositAmount,
+          });
+        }
+      }
+
+      // Optimistic state update
+      setData((prev) => {
+        let nextInvoices = prev.invoices;
+        if (upsertedInvoice) {
+          const exists = prev.invoices.some((i) => i.id === upsertedInvoice!.id);
+          nextInvoices = exists
+            ? prev.invoices.map((i) => (i.id === upsertedInvoice!.id ? upsertedInvoice! : i))
+            : [upsertedInvoice!, ...prev.invoices];
+        }
+
+        let nextExpenses = prev.expenses;
+        if (upsertedExpense) {
+          const exists = prev.expenses.some((e) => e.id === upsertedExpense!.id);
+          nextExpenses = exists
+            ? prev.expenses.map((e) => (e.id === upsertedExpense!.id ? upsertedExpense! : e))
+            : [upsertedExpense!, ...prev.expenses];
+        } else if (expenseIdToDelete) {
+          nextExpenses = prev.expenses.filter((e) => e.id !== expenseIdToDelete);
+        }
+
+        return {
+          ...prev,
+          roomHistories: prev.roomHistories.map((h) =>
+            h.id === updatedHistory.id ? updatedHistory : h
+          ),
+          rooms: updatedRoom
+            ? prev.rooms.map((r) => (r.id === updatedRoom!.id ? updatedRoom! : r))
+            : prev.rooms,
+          invoices: nextInvoices,
+          expenses: nextExpenses,
+          residences: updatedResidence
+            ? prev.residences.map((res) =>
+                res.id === updatedResidence!.id ? updatedResidence! : res
+              )
+            : prev.residences,
+        };
+      });
+
+      beginWrite();
+      try {
+        const batch = writeBatch(db);
+        batch.set(
+          doc(db, FIRESTORE_COLLECTIONS.room_histories, updatedHistory.id),
+          { ...stripUndefined(updatedHistory), _updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        if (upsertedInvoice) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.invoices, upsertedInvoice.id),
+            { ...stripUndefined(upsertedInvoice), _updatedAt: serverTimestamp() },
+            { merge: true }
+          );
+        }
+        if (updatedRoom) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.rooms, updatedRoom.id),
+            { ...stripUndefined(updatedRoom), _updatedAt: serverTimestamp() },
+            { merge: true }
+          );
+        }
+        if (upsertedExpense) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.expenses, upsertedExpense.id),
+            { ...stripUndefined(upsertedExpense), _updatedAt: serverTimestamp() },
+            { merge: true }
+          );
+        } else if (expenseIdToDelete) {
+          batch.delete(doc(db, FIRESTORE_COLLECTIONS.expenses, expenseIdToDelete));
+        }
+        if (updatedResidence) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.residents, updatedResidence.id),
+            { ...stripUndefined(updatedResidence), _updatedAt: serverTimestamp() },
+            { merge: true }
+          );
+        }
+        await batch.commit();
+        endWrite();
+        showToast('Đã cập nhật bản ghi lịch sử và đồng bộ Cloud');
+        return { ok: true };
+      } catch (err) {
+        // Rollback snapshot
+        setData((prev) => ({
+          ...prev,
+          roomHistories: prevState.roomHistories,
+          rooms: prevState.rooms,
+          invoices: prevState.invoices,
+          expenses: prevState.expenses,
+          residences: prevState.residences,
+        }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
   );
 
   const batchUpdateRoomBilling = useCallback(
@@ -5191,6 +5621,79 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [isSuperAdmin, activePermissions.overview.viewProfitAndExpenses, beginWrite, endWrite, showToast]
+  );
+
+  const updateExpense = useCallback(
+    async (
+      expenseId: string,
+      patch: Partial<Expense>
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return { ok: false, error: 'Chỉ Admin hoặc Super Admin mới có quyền sửa khoản chi.' };
+      }
+      const target = dataRef.current.expenses.find((e) => e.id === expenseId);
+      if (!target) {
+        return { ok: false, error: 'Không tìm thấy khoản chi phí.' };
+      }
+
+      const nextAmount = Math.max(
+        0,
+        Math.round(Number(patch.amount ?? target.amount) || 0)
+      );
+      if (nextAmount === 0) {
+        setData((prev) => ({
+          ...prev,
+          expenses: prev.expenses.filter((e) => e.id !== expenseId),
+        }));
+        beginWrite();
+        try {
+          await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.expenses, expenseId));
+          endWrite();
+          showToast('Tổng chi phí bằng 0 — đã gỡ khoản chi khỏi lợi nhuận');
+          return { ok: true };
+        } catch (err) {
+          setData((prev) => ({ ...prev, expenses: [target, ...prev.expenses] }));
+          endWrite(err);
+          return { ok: false, error: formatFirestoreErrorMessage(err) };
+        }
+      }
+
+      const updated: Expense = stripUndefined({
+        ...target,
+        ...patch,
+        id: target.id,
+        ownerId: target.ownerId,
+        buildingId: target.buildingId,
+        title: clampStr((patch.title ?? target.title).trim(), LIMITS.TITLE_MAX),
+        amount: nextAmount,
+        expenseDate: clampStr(patch.expenseDate ?? target.expenseDate, LIMITS.DATE_MAX),
+      });
+
+      setData((prev) => ({
+        ...prev,
+        expenses: prev.expenses.map((e) => (e.id === expenseId ? updated : e)),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.expenses, expenseId),
+          { ...updated, _updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        endWrite();
+        showToast('Đã cập nhật khoản chi phí và đồng bộ lợi nhuận');
+        return { ok: true };
+      } catch (err) {
+        setData((prev) => ({
+          ...prev,
+          expenses: prev.expenses.map((e) => (e.id === expenseId ? target : e)),
+        }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
   );
 
   const deleteExpense = useCallback(
@@ -6055,10 +6558,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       buildingId: string,
       monthKey: string,
       expenses: ShareholderExpenseBreakdown,
-      otherExpenseNote: string
+      otherExpenseNote: string,
+      entries?: ShareholderCashflowEntry[]
     ): Promise<boolean> => {
       if (!isSuperAdminAccount(activeAccount)) {
-        showToast('Chỉ Super Admin mới có quyền cập nhật chi phí vận hành cổ đông.');
+        showToast('Chỉ Super Admin mới có quyền cập nhật thu/chi vận hành cổ đông.');
         return false;
       }
       if (!buildingId || !/^\d{4}-\d{2}$/.test(monthKey)) {
@@ -6068,9 +6572,48 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const existing = dataRef.current.shareholderReports.find(
         (r) => r.id === reportId || (r.buildingId === buildingId && r.monthKey === monthKey)
       );
-      const cleanExpenses = createEmptyShareholderExpenses();
-      for (const cat of SHAREHOLDER_EXPENSE_CATEGORIES) {
-        cleanExpenses[cat.key] = Math.max(0, Math.round(Number(expenses[cat.key]) || 0));
+
+      let cleanEntries: ShareholderCashflowEntry[] | undefined;
+      let cleanExpenses = createEmptyShareholderExpenses();
+      let resolvedOtherNote = clampStr((otherExpenseNote || '').trim(), 1000);
+
+      if (Array.isArray(entries)) {
+        const validKeys = new Set<string>(SHAREHOLDER_EXPENSE_CATEGORIES.map((c) => c.key));
+        cleanEntries = entries
+          .map((raw, idx) => {
+            const catKey = validKeys.has(String(raw.category))
+              ? raw.category
+              : 'other';
+            const cleanNote = clampStr((raw.note || '').trim(), 1000);
+            const amt = Math.max(0, Math.round(Number(raw.amount) || 0));
+            return stripUndefined({
+              id:
+                typeof raw.id === 'string' && raw.id.trim()
+                  ? clampStr(raw.id.trim(), 80)
+                  : `cf_${idx}_${catKey}`,
+              type: raw.type === 'income' ? ('income' as const) : ('expense' as const),
+              category: catKey,
+              amount: amt,
+              note: cleanNote || undefined,
+            });
+          })
+          .filter((e) => e.amount > 0 || Boolean(e.note));
+
+        const summed = sumShareholderCashflowEntries(cleanEntries);
+        cleanExpenses = summed.expenseByCategory;
+        if (!resolvedOtherNote) {
+          resolvedOtherNote = clampStr(
+            cleanEntries
+              .filter((e) => e.category === 'other' && e.note)
+              .map((e) => e.note as string)
+              .join(' · '),
+            1000
+          );
+        }
+      } else {
+        for (const cat of SHAREHOLDER_EXPENSE_CATEGORIES) {
+          cleanExpenses[cat.key] = Math.max(0, Math.round(Number(expenses[cat.key]) || 0));
+        }
       }
 
       const cleanReport: ShareholderMonthlyReport = stripUndefined({
@@ -6079,7 +6622,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         buildingId,
         monthKey,
         expenses: cleanExpenses,
-        otherExpenseNote: clampStr((otherExpenseNote || '').trim(), 1000),
+        entries: cleanEntries,
+        otherExpenseNote: resolvedOtherNote,
         payouts: existing?.payouts || {},
         updatedAt: new Date().toISOString(),
         updatedBy: activeAccount.fullName || activeAccount.username,
@@ -6106,7 +6650,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         );
         setShareholderCloudError(null);
         endWrite();
-        showToast(`Đã lưu chi phí vận hành tháng ${monthKey.slice(5)}/${monthKey.slice(0, 4)} lên Cloud`);
+        showToast(
+          `Đã lưu thu/chi vận hành tháng ${monthKey.slice(5)}/${monthKey.slice(0, 4)} lên Cloud`
+        );
         return true;
       } catch (err) {
         setShareholderCloudError(formatFirestoreErrorMessage(err));
@@ -6291,6 +6837,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       reportId: string;
       status: MaintenanceStatus;
       adminNote?: string;
+      repairNote?: string;
+      materialCost?: number;
+      laborCost?: number;
+      totalCost?: number;
+      expenseMonthKey?: string;
     }): Promise<{ ok: boolean; error?: string }> => {
       if (
         isTenantAccount(activeAccount) ||
@@ -6312,37 +6863,191 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       const nowIso = new Date().toISOString();
-      const cleanNote = clampStr((input.adminNote ?? target.adminNote ?? '').trim(), 1000);
+      const prevExpenses = dataRef.current.expenses;
+      const isCompleting = input.status === 'completed';
+
+      const fixedExpenseId = target.expenseId || buildMaintenanceExpenseId(target.id);
+      const linkedExistingExpenses = prevExpenses.filter(
+        (e) => e.id === fixedExpenseId || e.sourceReportId === target.id
+      );
+
+      let cleanRepairNote = target.repairNote;
+      let materialCost = target.materialCost;
+      let laborCost = target.laborCost;
+      let totalCost = target.totalCost;
+      let expenseMonthKey = target.expenseMonthKey;
+      let nextExpenseId = target.expenseId;
+      let expenseToUpsert: Expense | null = null;
+      let shouldDeleteLinkedExpenses = false;
+
+      if (isCompleting) {
+        const currentMonthKey = buildCurrentMonthKey();
+        const rawMonthKey = input.expenseMonthKey ?? target.expenseMonthKey ?? currentMonthKey;
+        const resolvedMonthKey = /^\d{4}-\d{2}$/.test(rawMonthKey)
+          ? rawMonthKey
+          : currentMonthKey;
+        const cleanMat = Math.max(0, Math.round(Number(input.materialCost ?? target.materialCost ?? 0) || 0));
+        const cleanLab = Math.max(0, Math.round(Number(input.laborCost ?? target.laborCost ?? 0) || 0));
+        const computedTotal = cleanMat + cleanLab;
+        const repairText = clampStr(
+          (input.repairNote ?? target.repairNote ?? input.adminNote ?? target.adminNote ?? '').trim(),
+          1000
+        );
+        const todayIso = nowIso.slice(0, 10);
+        const expenseDate =
+          resolvedMonthKey === currentMonthKey ? todayIso : `${resolvedMonthKey}-01`;
+
+        cleanRepairNote = repairText;
+        materialCost = cleanMat;
+        laborCost = cleanLab;
+        totalCost = computedTotal;
+        expenseMonthKey = resolvedMonthKey;
+
+        if (computedTotal > 0) {
+          nextExpenseId = fixedExpenseId;
+          const roomLabel = target.roomCode ? ` P.${target.roomCode}` : '';
+          const summaryLabel = repairText || target.title;
+          expenseToUpsert = stripUndefined({
+            id: fixedExpenseId,
+            ownerId: target.ownerId || DEFAULT_OWNER_ID,
+            buildingId: target.buildingId,
+            title: clampStr(
+              `[Bảo trì${roomLabel}] ${summaryLabel} (VT ${formatVND(cleanMat)} + Công ${formatVND(cleanLab)})`,
+              200
+            ),
+            category: 'maintenance',
+            amount: computedTotal,
+            expenseDate,
+            sourceReportId: target.id,
+            monthKey: resolvedMonthKey,
+            materialCost: cleanMat,
+            laborCost: cleanLab,
+            roomCode: target.roomCode || undefined,
+          });
+        } else {
+          nextExpenseId = undefined;
+          shouldDeleteLinkedExpenses = linkedExistingExpenses.length > 0;
+        }
+      }
+
+      const cleanNote = clampStr(
+        (input.adminNote !== undefined
+          ? input.adminNote
+          : isCompleting
+            ? cleanRepairNote || target.adminNote || ''
+            : target.adminNote || ''
+        ).trim(),
+        1000
+      );
+
       const updated: MaintenanceReport = stripUndefined({
         ...target,
         status: input.status,
         adminNote: cleanNote,
+        repairNote: cleanRepairNote,
+        materialCost,
+        laborCost,
+        totalCost,
+        expenseMonthKey,
+        expenseId: nextExpenseId,
         updatedAt: nowIso,
-        resolvedAt: input.status === 'completed' ? target.resolvedAt || nowIso : undefined,
+        resolvedAt: isCompleting ? target.resolvedAt || nowIso : undefined,
       });
 
-      setData((prev) => ({
-        ...prev,
-        maintenanceReports: prev.maintenanceReports.map((r) =>
-          r.id === updated.id ? updated : r
-        ),
-      }));
+      setData((prev) => {
+        let nextExpenses = prev.expenses;
+        if (expenseToUpsert) {
+          const exists = prev.expenses.some(
+            (e) => e.id === expenseToUpsert!.id || e.sourceReportId === target.id
+          );
+          if (exists) {
+            const replacedIds = new Set<string>();
+            nextExpenses = prev.expenses
+              .map((e) => {
+                if (e.id === expenseToUpsert!.id || e.sourceReportId === target.id) {
+                  if (replacedIds.has(expenseToUpsert!.id)) return null;
+                  replacedIds.add(expenseToUpsert!.id);
+                  return expenseToUpsert!;
+                }
+                return e;
+              })
+              .filter((e): e is Expense => e !== null);
+          } else {
+            nextExpenses = [expenseToUpsert!, ...prev.expenses];
+          }
+        } else if (shouldDeleteLinkedExpenses) {
+          nextExpenses = prev.expenses.filter(
+            (e) => e.id !== fixedExpenseId && e.sourceReportId !== target.id
+          );
+        }
+
+        return {
+          ...prev,
+          maintenanceReports: prev.maintenanceReports.map((r) =>
+            r.id === updated.id ? updated : r
+          ),
+          expenses: nextExpenses,
+        };
+      });
 
       beginWrite();
       try {
-        await setDoc(
+        const batch = writeBatch(db);
+        const reportPayload: Record<string, unknown> = {
+          status: updated.status,
+          adminNote: updated.adminNote ?? '',
+          updatedAt: updated.updatedAt,
+          resolvedAt: updated.resolvedAt ?? null,
+          _updatedAt: serverTimestamp(),
+        };
+        if (isCompleting) {
+          reportPayload.repairNote = updated.repairNote ?? '';
+          reportPayload.materialCost = updated.materialCost ?? 0;
+          reportPayload.laborCost = updated.laborCost ?? 0;
+          reportPayload.totalCost = updated.totalCost ?? 0;
+          reportPayload.expenseMonthKey = updated.expenseMonthKey ?? null;
+          reportPayload.expenseId = updated.expenseId ?? null;
+        }
+        batch.set(
           doc(db, FIRESTORE_COLLECTIONS.maintenance_reports, updated.id),
-          stripUndefined({
-            status: updated.status,
-            adminNote: updated.adminNote,
-            updatedAt: updated.updatedAt,
-            resolvedAt: updated.resolvedAt ?? null,
-            _updatedAt: serverTimestamp(),
-          }),
+          reportPayload,
           { merge: true }
         );
+
+        if (expenseToUpsert) {
+          batch.set(
+            doc(db, FIRESTORE_COLLECTIONS.expenses, expenseToUpsert.id),
+            {
+              ...expenseToUpsert,
+              _updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+          // Clean up any legacy duplicate expenses pointing to this report with a different ID
+          linkedExistingExpenses.forEach((dup) => {
+            if (dup.id !== expenseToUpsert!.id) {
+              batch.delete(doc(db, FIRESTORE_COLLECTIONS.expenses, dup.id));
+            }
+          });
+        } else if (shouldDeleteLinkedExpenses) {
+          linkedExistingExpenses.forEach((oldExp) => {
+            batch.delete(doc(db, FIRESTORE_COLLECTIONS.expenses, oldExp.id));
+          });
+        }
+
+        await batch.commit();
         endWrite();
-        showToast('Đã cập nhật trạng thái xử lý sự cố');
+        if (isCompleting && expenseToUpsert) {
+          const [yy, mm] = (expenseToUpsert.monthKey || '').split('-');
+          const periodLabel = mm && yy ? `${mm}/${yy}` : '';
+          showToast(
+            `Đã nghiệm thu & hạch toán ${formatVND(expenseToUpsert.amount)}${periodLabel ? ` vào kỳ ${periodLabel}` : ''}`
+          );
+        } else if (isCompleting) {
+          showToast('Đã nghiệm thu hoàn thành sự cố (chi phí 0 đ)');
+        } else {
+          showToast('Đã cập nhật báo cáo sự cố');
+        }
         return { ok: true };
       } catch (err) {
         setData((prev) => ({
@@ -6350,6 +7055,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           maintenanceReports: prev.maintenanceReports.map((r) =>
             r.id === target.id ? target : r
           ),
+          expenses: prevExpenses,
         }));
         endWrite(err);
         return { ok: false, error: formatFirestoreErrorMessage(err) };
@@ -6380,21 +7086,45 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         };
       }
 
+      const fixedExpenseId = target.expenseId || buildMaintenanceExpenseId(target.id);
+      const prevExpenses = dataRef.current.expenses;
+      const linkedExpenses = isTenant
+        ? []
+        : prevExpenses.filter(
+            (e) => e.id === fixedExpenseId || e.sourceReportId === target.id
+          );
+
       setData((prev) => ({
         ...prev,
         maintenanceReports: prev.maintenanceReports.filter((r) => r.id !== reportId),
+        expenses:
+          linkedExpenses.length > 0
+            ? prev.expenses.filter(
+                (e) => e.id !== fixedExpenseId && e.sourceReportId !== target.id
+              )
+            : prev.expenses,
       }));
 
       beginWrite();
       try {
-        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.maintenance_reports, reportId));
+        const batch = writeBatch(db);
+        batch.delete(doc(db, FIRESTORE_COLLECTIONS.maintenance_reports, reportId));
+        linkedExpenses.forEach((exp) => {
+          batch.delete(doc(db, FIRESTORE_COLLECTIONS.expenses, exp.id));
+        });
+        await batch.commit();
         endWrite();
-        showToast('Đã xóa báo cáo sự cố');
+        showToast(
+          linkedExpenses.length > 0
+            ? 'Đã xóa báo cáo sự cố & khoản chi phí liên kết'
+            : 'Đã xóa báo cáo sự cố'
+        );
         return { ok: true };
       } catch (err) {
         setData((prev) => ({
           ...prev,
           maintenanceReports: [target, ...prev.maintenanceReports],
+          expenses: prevExpenses,
         }));
         endWrite(err);
         return { ok: false, error: formatFirestoreErrorMessage(err) };
@@ -6558,6 +7288,301 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     syncExistingTenantAccounts,
   ]);
 
+  const mergeDuplicateTenantAccounts = useCallback(
+    async (
+      primaryAccountId: string,
+      duplicateAccountIds: string[]
+    ): Promise<{
+      ok: boolean;
+      mergedCount: number;
+      transferredRefs: number;
+      error?: string;
+    }> => {
+      if (!isAuthenticated || !isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          mergedCount: 0,
+          transferredRefs: 0,
+          error: 'Chỉ Admin hoặc Super Admin mới có quyền gộp tài khoản trùng.',
+        };
+      }
+
+      const snap = dataRef.current;
+      const primary = snap.accounts.find((a) => a.id === primaryAccountId);
+      if (!primary || isSuperAdminAccount(primary) || primary.username.toLowerCase() === 'admin') {
+        return {
+          ok: false,
+          mergedCount: 0,
+          transferredRefs: 0,
+          error: 'Tài khoản chính không hợp lệ.',
+        };
+      }
+
+      const uniqueDupIds = Array.from(
+        new Set(duplicateAccountIds.filter((id) => id && id !== primaryAccountId))
+      );
+      const duplicates = uniqueDupIds
+        .map((id) => snap.accounts.find((a) => a.id === id))
+        .filter(
+          (a): a is StaffAccount =>
+            Boolean(a) &&
+            !isSuperAdminAccount(a!) &&
+            a!.username.toLowerCase() !== 'admin' &&
+            (a!.role === 'tenant' || hasTenantAccountMarkers(a!))
+        );
+
+      if (duplicates.length === 0) {
+        return {
+          ok: false,
+          mergedCount: 0,
+          transferredRefs: 0,
+          error: 'Không có tài khoản phụ hợp lệ để gộp.',
+        };
+      }
+
+      const dupIdSet = new Set(duplicates.map((d) => d.id));
+      const dupMemberIds = new Set(
+        duplicates.map((d) => (d.linkedMemberId || '').trim()).filter(Boolean)
+      );
+      const dupNamesLower = new Set(
+        duplicates.map((d) => (d.fullName || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const dupRoomIds = new Set(
+        duplicates.map((d) => (d.linkedRoomId || '').trim()).filter(Boolean)
+      );
+
+      // Merge profile fields into primary without losing any useful data
+      const mergedPhone =
+        (primary.phone || '').trim() ||
+        duplicates.map((d) => (d.phone || '').trim()).find(Boolean) ||
+        '';
+      const mergedEmail =
+        (primary.email || '').trim() ||
+        duplicates.map((d) => (d.email || '').trim()).find(Boolean) ||
+        '';
+      const mergedAvatar =
+        (primary.avatarUrl || '').trim() ||
+        duplicates.map((d) => (d.avatarUrl || '').trim()).find(Boolean) ||
+        '';
+      const mergedLinkedBuildingId =
+        primary.linkedBuildingId ||
+        duplicates.map((d) => d.linkedBuildingId).find(Boolean);
+      const mergedLinkedRoomId =
+        primary.linkedRoomId ||
+        duplicates.map((d) => d.linkedRoomId).find(Boolean);
+      const mergedLinkedMemberId =
+        primary.linkedMemberId ||
+        duplicates.map((d) => d.linkedMemberId).find(Boolean);
+      const mergedAllowedBuildings = mergedLinkedBuildingId
+        ? [mergedLinkedBuildingId]
+        : Array.from(
+            new Set([
+              ...(primary.allowedBuildingIds || []),
+              ...duplicates.flatMap((d) => d.allowedBuildingIds || []),
+            ])
+          ).slice(0, 1);
+      const mergedStatus: AccountStatus =
+        primary.status === 'active' || duplicates.some((d) => d.status === 'active')
+          ? 'active'
+          : 'locked';
+      const mergedNote =
+        (primary.note || '').trim() ||
+        duplicates.map((d) => (d.note || '').trim()).find(Boolean) ||
+        '';
+
+      const mergedPrimary: StaffAccount = stripUndefined({
+        ...primary,
+        role: 'tenant',
+        roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
+        isSuperAdmin: false,
+        seoTeamId: undefined,
+        phone: mergedPhone,
+        email: mergedEmail,
+        avatarUrl: mergedAvatar,
+        status: mergedStatus,
+        active: mergedStatus === 'active',
+        buildingScope: 'specific',
+        allowedBuildingIds: mergedAllowedBuildings,
+        linkedBuildingId: mergedLinkedBuildingId,
+        linkedRoomId: mergedLinkedRoomId,
+        linkedMemberId: mergedLinkedMemberId,
+        permissions: getDefaultPermissionsForRole('tenant'),
+        note: mergedNote,
+      });
+
+      // Collect linked updates across collections
+      const updatedReports: MaintenanceReport[] = [];
+      for (const mr of snap.maintenanceReports) {
+        const hitReporter = dupIdSet.has(mr.reporterAccountId);
+        const hitMember = Boolean(mr.memberId && dupMemberIds.has(mr.memberId));
+        if (!hitReporter && !hitMember) continue;
+        updatedReports.push(
+          stripUndefined({
+            ...mr,
+            reporterAccountId: mergedPrimary.id,
+            reporterName: mergedPrimary.fullName || mr.reporterName,
+            reporterPhone: mergedPrimary.phone || mr.reporterPhone,
+            memberId: mergedPrimary.linkedMemberId || mr.memberId,
+          })
+        );
+      }
+
+      const updatedResidences: ResidenceRecord[] = [];
+      for (const res of snap.residences) {
+        if (res.memberId && dupMemberIds.has(res.memberId)) {
+          updatedResidences.push(
+            stripUndefined({
+              ...res,
+              memberId: mergedPrimary.linkedMemberId || res.memberId,
+              phone: mergedPrimary.phone || res.phone,
+            })
+          );
+        }
+      }
+
+      const updatedInvoices: RoomInvoice[] = [];
+      for (const inv of snap.invoices) {
+        const invNameLower = (inv.tenantName || '').trim().toLowerCase();
+        if (
+          dupRoomIds.has(inv.roomId) &&
+          invNameLower &&
+          dupNamesLower.has(invNameLower) &&
+          mergedPrimary.fullName &&
+          inv.tenantName !== mergedPrimary.fullName
+        ) {
+          updatedInvoices.push({ ...inv, tenantName: mergedPrimary.fullName });
+        }
+      }
+
+      const updatedHistories: RoomHistoryRecord[] = [];
+      for (const hist of snap.roomHistories) {
+        const histNameLower = (hist.tenantName || '').trim().toLowerCase();
+        if (
+          dupRoomIds.has(hist.roomId) &&
+          histNameLower &&
+          dupNamesLower.has(histNameLower) &&
+          mergedPrimary.fullName &&
+          hist.tenantName !== mergedPrimary.fullName
+        ) {
+          updatedHistories.push({ ...hist, tenantName: mergedPrimary.fullName });
+        }
+      }
+
+      const transferredRefs =
+        updatedReports.length +
+        updatedResidences.length +
+        updatedInvoices.length +
+        updatedHistories.length;
+
+      // Optimistic local state update
+      const repMap = new Map(updatedReports.map((r) => [r.id, r]));
+      const resMap = new Map(updatedResidences.map((r) => [r.id, r]));
+      const invMap = new Map(updatedInvoices.map((i) => [i.id, i]));
+      const histMap = new Map(updatedHistories.map((h) => [h.id, h]));
+
+      setData((prev) => ({
+        ...prev,
+        accounts: prev.accounts
+          .filter((a) => !dupIdSet.has(a.id))
+          .map((a) => (a.id === mergedPrimary.id ? mergedPrimary : a)),
+        maintenanceReports:
+          repMap.size > 0
+            ? prev.maintenanceReports.map((r) => repMap.get(r.id) || r)
+            : prev.maintenanceReports,
+        residences:
+          resMap.size > 0
+            ? prev.residences.map((r) => resMap.get(r.id) || r)
+            : prev.residences,
+        invoices:
+          invMap.size > 0
+            ? prev.invoices.map((i) => invMap.get(i.id) || i)
+            : prev.invoices,
+        roomHistories:
+          histMap.size > 0
+            ? prev.roomHistories.map((h) => histMap.get(h.id) || h)
+            : prev.roomHistories,
+      }));
+
+      // Commit to Cloud Firestore in safe batches
+      beginWrite();
+      try {
+        const ops: Array<
+          | { kind: 'set'; col: string; id: string; payload: Record<string, unknown> }
+          | { kind: 'delete'; col: string; id: string }
+        > = [
+          {
+            kind: 'set',
+            col: FIRESTORE_COLLECTIONS.users,
+            id: mergedPrimary.id,
+            payload: stripUndefined({ ...mergedPrimary }),
+          },
+          ...updatedReports.map((r) => ({
+            kind: 'set' as const,
+            col: FIRESTORE_COLLECTIONS.maintenance_reports,
+            id: r.id,
+            payload: stripUndefined({ ...r }),
+          })),
+          ...updatedResidences.map((r) => ({
+            kind: 'set' as const,
+            col: FIRESTORE_COLLECTIONS.residents,
+            id: r.id,
+            payload: stripUndefined({ ...r }),
+          })),
+          ...updatedInvoices.map((i) => ({
+            kind: 'set' as const,
+            col: FIRESTORE_COLLECTIONS.invoices,
+            id: i.id,
+            payload: stripUndefined({ ...i }),
+          })),
+          ...updatedHistories.map((h) => ({
+            kind: 'set' as const,
+            col: FIRESTORE_COLLECTIONS.room_histories,
+            id: h.id,
+            payload: stripUndefined({ ...h }),
+          })),
+          ...duplicates.map((d) => ({
+            kind: 'delete' as const,
+            col: FIRESTORE_COLLECTIONS.users,
+            id: d.id,
+          })),
+        ];
+
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+            if (op.kind === 'set') {
+              batch.set(
+                doc(db, op.col, op.id),
+                { ...op.payload, _updatedAt: serverTimestamp() },
+                { merge: true }
+              );
+            } else {
+              batch.delete(doc(db, op.col, op.id));
+            }
+          }
+          await batch.commit();
+        }
+        endWrite();
+        showToast(
+          `Đã gộp ${duplicates.length} tài khoản phụ vào @${mergedPrimary.username}${
+            transferredRefs > 0 ? ` và chuyển ${transferredRefs} liên kết` : ''
+          }`
+        );
+        return { ok: true, mergedCount: duplicates.length, transferredRefs };
+      } catch (err) {
+        endWrite(err);
+        return {
+          ok: false,
+          mergedCount: 0,
+          transferredRefs: 0,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [isAuthenticated, activeAccount, beginWrite, endWrite, showToast]
+  );
+
   return (
     <StoreContext.Provider
       value={{
@@ -6581,6 +7606,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         canAccessShareholders,
         shareholderInvoices: shareholderScope.invoices,
         shareholderRooms: shareholderScope.rooms,
+        shareholderExpenses: shareholderScope.expenses,
         shareholderCloudError,
         accountResolved,
         authLoading,
@@ -6625,7 +7651,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         checkoutRoom,
         addRoomHistory,
         deleteRoomHistory,
+        updateRoomHistory,
         addExpense,
+        updateExpense,
         deleteExpense,
         saveResidence,
         completeResidenceAlert,
@@ -6644,6 +7672,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateMaintenanceReportStatus,
         deleteMaintenanceReport,
         syncExistingTenantAccounts,
+        mergeDuplicateTenantAccounts,
       }}
     >
       {children}

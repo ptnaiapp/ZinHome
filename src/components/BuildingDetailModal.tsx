@@ -1837,6 +1837,40 @@ export function BuildingDetailModal({
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
+                <div className="sm:col-span-2 min-w-0">
+                  <label
+                    htmlFor="building-master-deposit"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Tiền cọc thuê nguyên căn (VNĐ)
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="building-master-deposit"
+                      type="text"
+                      inputMode="numeric"
+                      value={
+                        Math.max(0, Math.round(Number(draft.masterDeposit) || 0)) > 0
+                          ? Math.max(0, Math.round(Number(draft.masterDeposit) || 0)).toLocaleString(
+                              'vi-VN'
+                            )
+                          : ''
+                      }
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/[^\d]/g, '');
+                        const parsed = digits
+                          ? Math.min(1_000_000_000_000, Math.max(0, Number(digits) || 0))
+                          : 0;
+                        setDraft({ ...draft, masterDeposit: parsed });
+                      }}
+                      placeholder="0"
+                      className="w-full min-h-[42px] pl-3 pr-12 py-2 rounded-xl border border-[#D9EFF1] text-sm font-semibold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    />
+                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">
+                      VNĐ
+                    </span>
+                  </div>
+                </div>
               </div>
 
               {/* Master Lease Files (Images & PDF) */}

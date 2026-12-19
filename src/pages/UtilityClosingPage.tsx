@@ -1,10 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
-  LayoutGrid,
   MapPin,
   Settings2,
-  TableProperties,
   Zap,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
@@ -133,40 +131,6 @@ export function UtilityClosingPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {/* View Mode Switcher: Bảng Excel (Mặc định) vs Dạng thẻ */}
-          <div
-            role="group"
-            aria-label="Chế độ hiển thị chốt điện nước"
-            className="inline-flex items-center p-1 rounded-xl bg-white border border-[#D9EFF1]"
-          >
-            <button
-              type="button"
-              onClick={() => setViewMode('excel')}
-              aria-pressed={viewMode === 'excel'}
-              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                viewMode === 'excel'
-                  ? 'bg-[#0FA9B3] text-white'
-                  : 'text-slate-600 hover:text-[#0F292E]'
-              }`}
-            >
-              <TableProperties className="w-3.5 h-3.5" />
-              <span>Bảng Excel</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('cards')}
-              aria-pressed={viewMode === 'cards'}
-              className={`min-h-[36px] px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                viewMode === 'cards'
-                  ? 'bg-[#0FA9B3] text-white'
-                  : 'text-slate-600 hover:text-[#0F292E]'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              <span>Dạng thẻ</span>
-            </button>
-          </div>
-
           {canViewBuildings && (activeBuilding || onNavigate) && (
             <button
               type="button"
@@ -330,6 +294,7 @@ export function UtilityClosingPage({
               billingMonth={billingMonth}
               onChangeBillingMonth={setBillingMonth}
               displayMode={viewMode}
+              onChangeDisplayMode={setViewMode}
               onOpenRoomDetail={(roomId) => setActiveRoomId(roomId)}
             />
           )}

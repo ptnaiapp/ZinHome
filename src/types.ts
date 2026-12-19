@@ -193,6 +193,7 @@ export interface Building {
   landlordPhone: string;
   leaseStart: string;
   leaseEnd: string;
+  masterDeposit?: number;
   leaseFiles: BuildingLeaseFile[];
   pcccItems: PcccItem[];
   houseRules: string;
@@ -297,6 +298,8 @@ export interface RoomHistoryRecord {
   content?: string;
   cost?: number;
   handler?: string;
+  // Shared optional note for invoices/edits
+  note?: string;
 }
 
 export interface Expense {
@@ -307,6 +310,11 @@ export interface Expense {
   category: ExpenseCategory;
   amount: number;
   expenseDate: string;
+  sourceReportId?: string;
+  monthKey?: string;
+  materialCost?: number;
+  laborCost?: number;
+  roomCode?: string;
 }
 
 export interface RoomInvoice {
@@ -343,6 +351,7 @@ export interface RoomInvoice {
   paidAmount: number;
   paidAt: string;
   updatedAt: string;
+  note?: string;
 }
 
 export interface ResidenceRecord {
@@ -490,12 +499,23 @@ export interface ShareholderPayoutRecord {
   updatedBy?: string;
 }
 
+export type ShareholderCashflowType = 'expense' | 'income';
+
+export interface ShareholderCashflowEntry {
+  id: string;
+  type: ShareholderCashflowType;
+  category: ShareholderExpenseKey;
+  amount: number;
+  note?: string;
+}
+
 export interface ShareholderMonthlyReport {
   id: string;
   ownerId: string;
   buildingId: string;
   monthKey: string;
   expenses: ShareholderExpenseBreakdown;
+  entries?: ShareholderCashflowEntry[];
   otherExpenseNote: string;
   payouts: Record<string, ShareholderPayoutRecord>;
   updatedAt: string;
@@ -1869,9 +1889,94 @@ export interface MaintenanceReport {
   status: MaintenanceStatus;
   images: string[];
   adminNote?: string;
+  repairNote?: string;
+  materialCost?: number;
+  laborCost?: number;
+  totalCost?: number;
+  expenseMonthKey?: string;
+  expenseId?: string;
   createdAt: string;
   updatedAt: string;
   resolvedAt?: string;
+}
+
+export function buildMaintenanceExpenseId(reportId: string): string {
+  const safeId = reportId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `exp_mr_${safeId}`;
+}
+
+function parseHistorySortTimestamp(value?: string): number {
+  if (!value) return 0;
+  const trimmed = value.trim();
+  if (!trimmed) return 0;
+  const parsed = Date.parse(trimmed);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+function getInvoiceStatusRank(status?: RoomPaymentStatus): number {
+  if (status === 'paid') return 3;
+  if (status === 'debt') return 2;
+  return 1;
+}
+
+export function dedupeInvoiceRoomHistories(
+  records: RoomHistoryRecord[]
+): RoomHistoryRecord[] {
+  const bestByKey = new Map<string, RoomHistoryRecord>();
+  const nonInvoices: RoomHistoryRecord[] = [];
+
+  for (const rec of records) {
+    if (rec.type !== 'invoice') {
+      nonInvoices.push(rec);
+      continue;
+    }
+
+    const rawMonth =
+      rec.monthKey && /^\d{4}-\d{2}$/.test(rec.monthKey)
+        ? rec.monthKey
+        : /^\d{4}-\d{2}/.test(rec.occurredAt || '')
+          ? (rec.occurredAt || '').slice(0, 7)
+          : '';
+    const dedupeKey =
+      rec.buildingId && rec.roomId && rawMonth
+        ? `inv|${rec.buildingId}|${rec.roomId}|${rawMonth}`
+        : `inv_id|${rec.id}`;
+
+    const existing = bestByKey.get(dedupeKey);
+    if (!existing) {
+      bestByKey.set(dedupeKey, rec);
+      continue;
+    }
+
+    const nextTs = Math.max(
+      parseHistorySortTimestamp(rec.paidAt),
+      parseHistorySortTimestamp(rec.createdAt),
+      parseHistorySortTimestamp(rec.occurredAt)
+    );
+    const prevTs = Math.max(
+      parseHistorySortTimestamp(existing.paidAt),
+      parseHistorySortTimestamp(existing.createdAt),
+      parseHistorySortTimestamp(existing.occurredAt)
+    );
+
+    if (nextTs > prevTs) {
+      bestByKey.set(dedupeKey, rec);
+    } else if (nextTs === prevTs) {
+      const nextRank = getInvoiceStatusRank(rec.paymentStatus);
+      const prevRank = getInvoiceStatusRank(existing.paymentStatus);
+      if (nextRank > prevRank) {
+        bestByKey.set(dedupeKey, rec);
+      } else if (nextRank === prevRank) {
+        const nextLex = rec.createdAt || rec.paidAt || rec.occurredAt || rec.id;
+        const prevLex = existing.createdAt || existing.paidAt || existing.occurredAt || existing.id;
+        if (nextLex.localeCompare(prevLex) > 0) {
+          bestByKey.set(dedupeKey, rec);
+        }
+      }
+    }
+  }
+
+  return [...Array.from(bestByKey.values()), ...nonInvoices];
 }
 
 export const MAINTENANCE_PRIORITY_META: Record<
@@ -1926,10 +2031,25 @@ export function buildTenantUsernameBase(fullName: string, roomCode: string): str
   return `${firstName}.${initials}${code}`;
 }
 
+export function stripTenantUsernameSuffix(raw?: string | null): string {
+  return (raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/_\d+$/, '');
+}
+
+export function normalizeTenantPhoneKey(raw?: string | null): string {
+  const digits = (raw || '').replace(/\D+/g, '');
+  if (digits.length < 8) return '';
+  // Normalize +84 / 84 / 0 prefixes to last 9 digits for reliable matching
+  return digits.length >= 9 ? digits.slice(-9) : digits;
+}
+
 export function generateUniqueTenantUsername(
   fullName: string,
   roomCode: string,
-  existingUsernames: Iterable<string>
+  existingUsernames: Iterable<string>,
+  phone?: string
 ): string {
   const used = new Set<string>();
   for (const name of existingUsernames) {
@@ -1938,6 +2058,11 @@ export function generateUniqueTenantUsername(
   }
   const base = buildTenantUsernameBase(fullName, roomCode);
   if (!used.has(base)) return base;
+  const phoneDigits = (phone || '').replace(/\D+/g, '');
+  if (phoneDigits.length >= 4) {
+    const phoneCandidate = `${base}.${phoneDigits.slice(-4)}`;
+    if (!used.has(phoneCandidate)) return phoneCandidate;
+  }
   let suffix = 2;
   while (used.has(`${base}_${suffix}`)) {
     suffix += 1;
@@ -1958,7 +2083,265 @@ function normalizeMatchName(raw?: string | null): string {
 }
 
 function normalizeMatchPhone(raw?: string | null): string {
-  return (raw || '').replace(/\D+/g, '');
+  return normalizeTenantPhoneKey(raw);
+}
+
+export function findMatchingTenantAccount(
+  tenantAccounts: ReadonlyArray<StaffAccount>,
+  candidate: {
+    memberId?: string;
+    fullName: string;
+    phone?: string;
+    roomId: string;
+    roomCode: string;
+    buildingId?: string;
+    isSoleRoomCandidate?: boolean;
+  },
+  claimedIds?: ReadonlySet<string>
+): StaffAccount | undefined {
+  const normName = normalizeMatchName(candidate.fullName);
+  const normPhone = normalizeMatchPhone(candidate.phone);
+  const baseUsername = buildTenantUsernameBase(candidate.fullName, candidate.roomCode);
+
+  const isAvailable = (acc: StaffAccount) =>
+    !claimedIds?.has(acc.id) &&
+    !isSuperAdminAccount(acc) &&
+    acc.username.toLowerCase() !== 'admin';
+
+  // 1. Direct linkedMemberId match
+  if (candidate.memberId) {
+    const byMember = tenantAccounts.find(
+      (acc) => isAvailable(acc) && acc.linkedMemberId === candidate.memberId
+    );
+    if (byMember) return byMember;
+  }
+
+  // 2. Normalized phone match (same room/building or unassigned building)
+  if (normPhone.length >= 8) {
+    const byPhoneSameRoom = tenantAccounts.find(
+      (acc) =>
+        isAvailable(acc) &&
+        acc.linkedRoomId === candidate.roomId &&
+        normalizeMatchPhone(acc.phone) === normPhone
+    );
+    if (byPhoneSameRoom) return byPhoneSameRoom;
+
+    const byPhone = tenantAccounts.find((acc) => {
+      if (!isAvailable(acc)) return false;
+      if (acc.linkedRoomId && acc.linkedRoomId !== candidate.roomId) return false;
+      if (
+        !acc.linkedRoomId &&
+        acc.allowedBuildingIds?.length > 0 &&
+        candidate.buildingId &&
+        !acc.allowedBuildingIds.includes(candidate.buildingId)
+      ) {
+        return false;
+      }
+      return normalizeMatchPhone(acc.phone) === normPhone;
+    });
+    if (byPhone) return byPhone;
+  }
+
+  // 3. Same roomId (+ buildingId if set) with matching normalized name
+  if (normName) {
+    const byRoomName = tenantAccounts.find((acc) => {
+      if (!isAvailable(acc)) return false;
+      if (acc.linkedRoomId !== candidate.roomId) return false;
+      if (
+        candidate.buildingId &&
+        acc.linkedBuildingId &&
+        acc.linkedBuildingId !== candidate.buildingId
+      ) {
+        return false;
+      }
+      return normalizeMatchName(acc.fullName) === normName;
+    });
+    if (byRoomName) return byRoomName;
+  }
+
+  // 4. Matching base username (ignoring _2, _3 suffix) in same room or same building without conflicting room
+  if (baseUsername) {
+    const byBaseSameRoom = tenantAccounts.find((acc) => {
+      if (!isAvailable(acc)) return false;
+      if (acc.linkedRoomId !== candidate.roomId) return false;
+      return stripTenantUsernameSuffix(acc.username) === baseUsername;
+    });
+    if (byBaseSameRoom) return byBaseSameRoom;
+
+    const byBaseNoConflict = tenantAccounts.find((acc) => {
+      if (!isAvailable(acc)) return false;
+      if (acc.linkedRoomId && acc.linkedRoomId !== candidate.roomId) return false;
+      if (
+        candidate.buildingId &&
+        acc.linkedBuildingId &&
+        acc.linkedBuildingId !== candidate.buildingId
+      ) {
+        return false;
+      }
+      return stripTenantUsernameSuffix(acc.username) === baseUsername;
+    });
+    if (byBaseNoConflict) return byBaseNoConflict;
+  }
+
+  // 5. Sole-occupant room slot match (same roomId + buildingId, when phone doesn't conflict)
+  if (candidate.isSoleRoomCandidate && candidate.buildingId) {
+    const byRoomSlot = tenantAccounts.find((acc) => {
+      if (!isAvailable(acc)) return false;
+      if (acc.linkedRoomId !== candidate.roomId) return false;
+      if (acc.linkedBuildingId && acc.linkedBuildingId !== candidate.buildingId) return false;
+      const accPhone = normalizeMatchPhone(acc.phone);
+      if (normPhone && accPhone && normPhone !== accPhone) return false;
+      return normalizeMatchName(acc.fullName) === normName;
+    });
+    if (byRoomSlot) return byRoomSlot;
+  }
+
+  return undefined;
+}
+
+export type DuplicateTenantReason = 'phone' | 'room' | 'username_suffix' | 'same_name';
+
+export interface DuplicateTenantGroup {
+  id: string;
+  reasons: DuplicateTenantReason[];
+  accounts: StaffAccount[];
+  suggestedPrimaryId: string;
+}
+
+export function detectDuplicateTenantGroups(
+  accounts: ReadonlyArray<StaffAccount>
+): DuplicateTenantGroup[] {
+  // Strictly exclude superadmin and only inspect Người thuê accounts
+  const tenantAccounts = accounts.filter(
+    (acc) =>
+      !isSuperAdminAccount(acc) &&
+      acc.username.toLowerCase() !== 'admin' &&
+      (acc.role === 'tenant' || hasTenantAccountMarkers(acc))
+  );
+  if (tenantAccounts.length < 2) return [];
+
+  const n = tenantAccounts.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    while (parent[x] !== r) {
+      const next = parent[x];
+      parent[x] = r;
+      x = next;
+    }
+    return r;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+
+  const pairReasons = new Map<string, Set<DuplicateTenantReason>>();
+  const addPairReason = (i: number, j: number, reason: DuplicateTenantReason) => {
+    const key = i < j ? `${i}:${j}` : `${j}:${i}`;
+    let set = pairReasons.get(key);
+    if (!set) {
+      set = new Set();
+      pairReasons.set(key, set);
+    }
+    set.add(reason);
+    union(i, j);
+  };
+
+  for (let i = 0; i < n; i++) {
+    const a = tenantAccounts[i];
+    const phoneA = normalizeTenantPhoneKey(a.phone);
+    const nameA = normalizeMatchName(a.fullName);
+    const baseA = stripTenantUsernameSuffix(a.username);
+    const hasSuffixA = /_\d+$/.test((a.username || '').trim().toLowerCase());
+
+    for (let j = i + 1; j < n; j++) {
+      const b = tenantAccounts[j];
+      const phoneB = normalizeTenantPhoneKey(b.phone);
+      const nameB = normalizeMatchName(b.fullName);
+      const baseB = stripTenantUsernameSuffix(b.username);
+      const hasSuffixB = /_\d+$/.test((b.username || '').trim().toLowerCase());
+
+      if (phoneA && phoneB && phoneA === phoneB) {
+        addPairReason(i, j, 'phone');
+      }
+
+      const sameRoom = Boolean(a.linkedRoomId && b.linkedRoomId && a.linkedRoomId === b.linkedRoomId);
+      if (
+        sameRoom &&
+        ((phoneA && phoneB && phoneA === phoneB) ||
+          (nameA && nameB && nameA === nameB) ||
+          (baseA && baseB && baseA === baseB))
+      ) {
+        addPairReason(i, j, 'room');
+      }
+
+      if (baseA && baseB && baseA === baseB && (hasSuffixA || hasSuffixB || a.username !== b.username)) {
+        addPairReason(i, j, 'username_suffix');
+      }
+
+      // Soft warning: identical full name (allow admin to keep if 2 different people)
+      if (nameA && nameB && nameA === nameB && (sameRoom || !phoneA || !phoneB || phoneA === phoneB)) {
+        addPairReason(i, j, 'same_name');
+      }
+    }
+  }
+
+  const buckets = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const root = find(i);
+    const list = buckets.get(root) || [];
+    list.push(i);
+    buckets.set(root, list);
+  }
+
+  const groups: DuplicateTenantGroup[] = [];
+  buckets.forEach((indices) => {
+    if (indices.length < 2) return;
+    const reasonSet = new Set<DuplicateTenantReason>();
+    for (let x = 0; x < indices.length; x++) {
+      for (let y = x + 1; y < indices.length; y++) {
+        const i = indices[x];
+        const j = indices[y];
+        const key = i < j ? `${i}:${j}` : `${j}:${i}`;
+        pairReasons.get(key)?.forEach((r) => reasonSet.add(r));
+      }
+    }
+    const members = indices
+      .map((idx) => tenantAccounts[idx])
+      .sort((a, b) => {
+        // Prefer account WITHOUT _2/_3 suffix
+        const aHasSuffix = /_\d+$/.test((a.username || '').trim().toLowerCase());
+        const bHasSuffix = /_\d+$/.test((b.username || '').trim().toLowerCase());
+        if (aHasSuffix !== bHasSuffix) return aHasSuffix ? 1 : -1;
+        // Prefer active account
+        if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
+        // Prefer account with phone & room link
+        const scoreA = (a.phone ? 2 : 0) + (a.linkedRoomId ? 1 : 0) + (a.linkedMemberId ? 1 : 0);
+        const scoreB = (b.phone ? 2 : 0) + (b.linkedRoomId ? 1 : 0) + (b.linkedMemberId ? 1 : 0);
+        if (scoreA !== scoreB) return scoreB - scoreA;
+        // Prefer older createdAt
+        return (a.createdAt || '').localeCompare(b.createdAt || '');
+      });
+
+    const reasonOrder: DuplicateTenantReason[] = ['phone', 'room', 'username_suffix', 'same_name'];
+    groups.push({
+      id: `dup_${members.map((m) => m.id).sort().join('_')}`,
+      reasons: reasonOrder.filter((r) => reasonSet.has(r)),
+      accounts: members,
+      suggestedPrimaryId: members[0].id,
+    });
+  });
+
+  // Sort high-confidence duplicates (phone/room/suffix) before soft same_name matches
+  const weight = (g: DuplicateTenantGroup) =>
+    (g.reasons.includes('phone') ? 8 : 0) +
+    (g.reasons.includes('room') ? 4 : 0) +
+    (g.reasons.includes('username_suffix') ? 2 : 0) +
+    (g.reasons.includes('same_name') ? 1 : 0);
+  return groups.sort((a, b) => weight(b) - weight(a));
 }
 
 function sanitizeAccountIdSegment(raw: string): string {
@@ -1980,7 +2363,11 @@ export function planTenantAccountsSync(
     existingAccountIds.add(acc.id);
     const uname = (acc.username || '').trim().toLowerCase();
     if (uname) usedUsernames.add(uname);
-    if (acc.role === 'tenant' || hasTenantAccountMarkers(acc)) {
+    if (
+      !isSuperAdminAccount(acc) &&
+      acc.username.toLowerCase() !== 'admin' &&
+      (acc.role === 'tenant' || hasTenantAccountMarkers(acc))
+    ) {
       tenantAccounts.push(acc);
     }
   }
@@ -2032,38 +2419,19 @@ export function planTenantAccountsSync(
     if (candidates.length === 0) continue;
 
     for (const candidate of candidates) {
-      const normName = normalizeMatchName(candidate.fullName);
-      const normPhone = normalizeMatchPhone(candidate.phone);
-
-      let matched: StaffAccount | undefined = tenantAccounts.find(
-        (acc) =>
-          !claimedTenantAccIds.has(acc.id) &&
-          acc.linkedMemberId === candidate.memberId
+      const matched = findMatchingTenantAccount(
+        tenantAccounts,
+        {
+          memberId: candidate.memberId,
+          fullName: candidate.fullName,
+          phone: candidate.phone,
+          roomId: room.id,
+          roomCode: room.code,
+          buildingId: room.buildingId,
+          isSoleRoomCandidate: candidates.length === 1,
+        },
+        claimedTenantAccIds
       );
-
-      if (!matched && normPhone.length >= 8) {
-        matched = tenantAccounts.find((acc) => {
-          if (claimedTenantAccIds.has(acc.id)) return false;
-          if (acc.linkedRoomId && acc.linkedRoomId !== room.id) return false;
-          if (
-            !acc.linkedRoomId &&
-            acc.allowedBuildingIds?.length > 0 &&
-            room.buildingId &&
-            !acc.allowedBuildingIds.includes(room.buildingId)
-          ) {
-            return false;
-          }
-          return normalizeMatchPhone(acc.phone) === normPhone;
-        });
-      }
-
-      if (!matched && normName) {
-        matched = tenantAccounts.find((acc) => {
-          if (claimedTenantAccIds.has(acc.id)) return false;
-          if (acc.linkedRoomId !== room.id) return false;
-          return normalizeMatchName(acc.fullName) === normName;
-        });
-      }
 
       if (matched) {
         claimedTenantAccIds.add(matched.id);
@@ -2117,7 +2485,8 @@ export function planTenantAccountsSync(
       const username = generateUniqueTenantUsername(
         candidate.fullName,
         room.code,
-        usedUsernames
+        usedUsernames,
+        candidate.phone
       );
       usedUsernames.add(username);
 
@@ -2820,6 +3189,73 @@ export function sumShareholderExpenses(
     (sum, cat) => sum + Math.max(0, Number(expenses[cat.key]) || 0),
     0
   );
+}
+
+export function getShareholderReportEntries(
+  report?: Partial<ShareholderMonthlyReport> | null
+): ShareholderCashflowEntry[] {
+  if (report?.entries && Array.isArray(report.entries)) {
+    const validKeys = new Set<string>(SHAREHOLDER_EXPENSE_CATEGORIES.map((c) => c.key));
+    return report.entries.map((raw, idx) => {
+      const catKey = validKeys.has(String(raw?.category))
+        ? (raw.category as ShareholderExpenseKey)
+        : 'other';
+      const note = typeof raw?.note === 'string' && raw.note.trim() ? raw.note : undefined;
+      return {
+        id:
+          typeof raw?.id === 'string' && raw.id.trim()
+            ? raw.id.trim()
+            : `cf_${idx}_${catKey}`,
+        type: raw?.type === 'income' ? 'income' : 'expense',
+        category: catKey,
+        amount: Math.max(0, Math.round(Number(raw?.amount) || 0)),
+        ...(note ? { note } : {}),
+      };
+    });
+  }
+  const legacy: ShareholderCashflowEntry[] = [];
+  const exp = report?.expenses;
+  if (exp) {
+    for (const cat of SHAREHOLDER_EXPENSE_CATEGORIES) {
+      const amt = Math.max(0, Math.round(Number(exp[cat.key]) || 0));
+      const note =
+        cat.key === 'other' && report?.otherExpenseNote?.trim()
+          ? report.otherExpenseNote.trim()
+          : undefined;
+      if (amt > 0 || note) {
+        legacy.push({
+          id: `legacy_${cat.key}`,
+          type: 'expense',
+          category: cat.key,
+          amount: amt,
+          ...(note ? { note } : {}),
+        });
+      }
+    }
+  }
+  return legacy;
+}
+
+export function sumShareholderCashflowEntries(
+  entries: ReadonlyArray<ShareholderCashflowEntry>
+): {
+  totalExpense: number;
+  totalIncome: number;
+  expenseByCategory: ShareholderExpenseBreakdown;
+} {
+  const expenseByCategory = createEmptyShareholderExpenses();
+  let totalExpense = 0;
+  let totalIncome = 0;
+  for (const entry of entries) {
+    const amt = Math.max(0, Math.round(Number(entry.amount) || 0));
+    if (entry.type === 'income') {
+      totalIncome += amt;
+    } else {
+      totalExpense += amt;
+      expenseByCategory[entry.category] = (expenseByCategory[entry.category] || 0) + amt;
+    }
+  }
+  return { totalExpense, totalIncome, expenseByCategory };
 }
 
 export function isUserBuildingShareholder(

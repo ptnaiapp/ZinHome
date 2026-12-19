@@ -31,6 +31,7 @@ import {
 } from '../types';
 import { BatchRoomBillingUpdate, useStore } from '../context/StoreContext';
 import { useConfirmAction } from './ConfirmDeleteModal';
+import { ViewModeIconToggle } from './ViewModeIconToggle';
 
 export type ClosingDisplayMode = 'excel' | 'cards';
 
@@ -41,6 +42,7 @@ interface RoomsExcelTableProps {
   onChangeBillingMonth?: (month: string) => void;
   onOpenRoomDetail: (roomId: string) => void;
   displayMode?: ClosingDisplayMode;
+  onChangeDisplayMode?: (mode: ClosingDisplayMode) => void;
 }
 
 type CellField = 'elecNew' | 'elecOld' | 'waterNew' | 'waterOld' | 'waterQuota';
@@ -311,6 +313,7 @@ export function RoomsExcelTable({
   onChangeBillingMonth,
   onOpenRoomDetail,
   displayMode = 'excel',
+  onChangeDisplayMode,
 }: RoomsExcelTableProps) {
   const {
     activePermissions,
@@ -1013,25 +1016,42 @@ export function RoomsExcelTable({
         </div>
       </div>
 
-      {/* Keyboard & Column Order Hint */}
-      {displayMode === 'excel' && (
-        <p className="text-[11px] text-slate-500 px-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span>
-            Thứ tự cột: <strong className="text-[#0F292E]">Số mới → Số cũ</strong>.
+      {/* Row above Table / Cards: Hint/Count on left + icon-only ViewModeIconToggle on right */}
+      <div className="flex items-center justify-between gap-2 px-1 min-w-0">
+        {displayMode === 'excel' ? (
+          <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+            <span>
+              Thứ tự cột: <strong className="text-[#0F292E]">Số mới → Số cũ</strong>.
+            </span>
+            <span className="hidden sm:inline">
+              Nhấn{' '}
+              <kbd className="px-1.5 py-0.5 rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0F292E] font-mono text-[10px]">
+                Enter
+              </kbd>{' '}
+              /{' '}
+              <kbd className="px-1.5 py-0.5 rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0F292E] font-mono text-[10px]">
+                Tab
+              </kbd>{' '}
+              để nhảy xuống phòng tiếp theo, mũi tên ↑/↓ để di chuyển giữa các dòng.
+            </span>
+          </p>
+        ) : (
+          <span className="text-xs text-slate-500 font-medium truncate">
+            Hiển thị <strong className="text-[#0F292E] tabular-nums">{rooms.length}</strong> phòng
           </span>
-          <span className="hidden sm:inline">
-            Nhấn{' '}
-            <kbd className="px-1.5 py-0.5 rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0F292E] font-mono text-[10px]">
-              Enter
-            </kbd>{' '}
-            /{' '}
-            <kbd className="px-1.5 py-0.5 rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0F292E] font-mono text-[10px]">
-              Tab
-            </kbd>{' '}
-            để nhảy xuống phòng tiếp theo, mũi tên ↑/↓ để di chuyển giữa các dòng.
-          </span>
-        </p>
-      )}
+        )}
+        {onChangeDisplayMode && (
+          <ViewModeIconToggle
+            value={displayMode === 'excel' ? 'table' : 'cards'}
+            onChange={(next) =>
+              onChangeDisplayMode(next === 'table' ? 'excel' : 'cards')
+            }
+            cardsLabel="Dạng thẻ"
+            tableLabel="Dạng bảng"
+            ariaLabel="Chế độ hiển thị chốt điện nước"
+          />
+        )}
+      </div>
 
       {displayMode === 'excel' ? (
         /* EXCEL-STYLE SPREADSHEET TABLE (12 EXACT COLUMNS: SỐ MỚI TRƯỚC - SỐ CŨ SAU) */

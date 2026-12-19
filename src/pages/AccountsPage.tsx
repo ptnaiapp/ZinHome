@@ -1,15 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Building2,
+  AlertTriangle,
   Check,
   Copy,
   Eye,
   EyeOff,
-  KeyRound,
+  GitMerge,
   Lock,
-  Mail,
   Pencil,
-  Phone,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -30,23 +28,29 @@ import {
   AccountRole,
   AccountStatus,
   BuildingScopeMode,
+  DuplicateTenantGroup,
+  DuplicateTenantReason,
   StaffAccount,
   TENANT_DEFAULT_PASSWORD,
   createSafeId,
+  detectDuplicateTenantGroups,
   getDefaultPermissionsForRole,
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
   isSuperAdminAccount,
   isTenantAccount,
   normalizeAccountPermissions,
+  normalizeTenantPhoneKey,
 } from '../types';
 import {
+  AccountsViewType,
   loadPersistedNavState,
   updatePersistedNavState,
 } from '../lib/navStatePersistence';
 import { useConfirmDelete } from '../components/ConfirmDeleteModal';
 import { UserAvatar } from '../components/UserAvatar';
 import { AvatarUploadField } from '../components/AvatarUploadField';
+import { ViewModeIconToggle } from '../components/ViewModeIconToggle';
 
 const ADMIN_ROLE_OPTIONS: AccountRole[] = [
   'admin',
@@ -74,10 +78,15 @@ export function AccountsPage() {
     toggleAccountStatus,
     deleteAccount,
     syncExistingTenantAccounts,
+    mergeDuplicateTenantAccounts,
     showToast,
   } = useStore();
   const [syncingTenants, setSyncingTenants] = useState(false);
   const [copiedAccId, setCopiedAccId] = useState<string | null>(null);
+  const [showDuplicateModal, setShowDuplicateModal] = useState(false);
+  const [dismissedDupGroupIds, setDismissedDupGroupIds] = useState<string[]>([]);
+  const [mergingGroupId, setMergingGroupId] = useState<string | null>(null);
+  const [primaryByGroupId, setPrimaryByGroupId] = useState<Record<string, string>>({});
 
   const [searchText, setSearchText] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | AccountRole>(
@@ -86,14 +95,18 @@ export function AccountsPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | AccountStatus>(
     () => (loadPersistedNavState().accStatus as 'all' | AccountStatus) || 'all'
   );
+  const [viewMode, setViewMode] = useState<AccountsViewType>(
+    () => loadPersistedNavState().accView || 'cards'
+  );
   const { requestDelete, requestConfirm } = useConfirmDelete();
 
   useEffect(() => {
     updatePersistedNavState({
       accRole: roleFilter,
       accStatus: statusFilter,
+      accView: viewMode,
     });
-  }, [roleFilter, statusFilter]);
+  }, [roleFilter, statusFilter, viewMode]);
 
   const [editingAccount, setEditingAccount] = useState<StaffAccount | null>(null);
   const [isNewAccount, setIsNewAccount] = useState(false);
@@ -101,10 +114,20 @@ export function AccountsPage() {
   const isCurrentUserSuperAdmin = isSuperAdminAccount(activeAccount);
   const isAdminAccess = isAdminOrSuperAdmin(activeAccount) && activePermissions.accounts.manage;
 
-  // Hide all Super Admin accounts completely from any non-Super-Admin account
+  // Hide all Super Admin accounts completely from the displayed list
   const visibleAccounts = useMemo(
-    () => (isCurrentUserSuperAdmin ? accounts : accounts.filter((a) => !isSuperAdminAccount(a))),
-    [accounts, isCurrentUserSuperAdmin]
+    () => accounts.filter((a) => !isSuperAdminAccount(a)),
+    [accounts]
+  );
+
+  const duplicateGroups = useMemo(
+    () => detectDuplicateTenantGroups(visibleAccounts),
+    [visibleAccounts]
+  );
+
+  const activeDuplicateGroups = useMemo(
+    () => duplicateGroups.filter((g) => !dismissedDupGroupIds.includes(g.id)),
+    [duplicateGroups, dismissedDupGroupIds]
   );
 
   const buildingNameMap = useMemo(
@@ -143,10 +166,11 @@ export function AccountsPage() {
   );
 
   const filterRoleOptions = useMemo<AccountRole[]>(() => {
-    const baseRoles = isCurrentUserSuperAdmin ? SUPER_ADMIN_ROLE_OPTIONS : ADMIN_ROLE_OPTIONS;
-    const withLegacy = hasLegacySeoAccounts ? [...baseRoles, ...LEGACY_SEO_ROLES] : baseRoles;
+    const withLegacy = hasLegacySeoAccounts
+      ? [...ADMIN_ROLE_OPTIONS, ...LEGACY_SEO_ROLES]
+      : ADMIN_ROLE_OPTIONS;
     return withLegacy.includes('tenant') ? withLegacy : [...withLegacy, 'tenant'];
-  }, [hasLegacySeoAccounts, isCurrentUserSuperAdmin]);
+  }, [hasLegacySeoAccounts]);
 
   const effectiveRoleFilter: 'all' | AccountRole =
     roleFilter === 'all' || filterRoleOptions.includes(roleFilter)
@@ -174,7 +198,7 @@ export function AccountsPage() {
   const filteredAccounts = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     return visibleAccounts.filter((acc) => {
-      if (!isCurrentUserSuperAdmin && isSuperAdminAccount(acc)) return false;
+      if (isSuperAdminAccount(acc)) return false;
       if (effectiveRoleFilter !== 'all' && acc.role !== effectiveRoleFilter) return false;
       if (statusFilter !== 'all' && acc.status !== statusFilter) return false;
       if (!q) return true;
@@ -186,7 +210,7 @@ export function AccountsPage() {
         acc.note.toLowerCase().includes(q)
       );
     });
-  }, [visibleAccounts, isCurrentUserSuperAdmin, searchText, effectiveRoleFilter, statusFilter]);
+  }, [visibleAccounts, searchText, effectiveRoleFilter, statusFilter]);
 
   if (!isAdminAccess) {
     return (
@@ -352,6 +376,64 @@ export function AccountsPage() {
     }
   };
 
+  const handleOpenDuplicateScan = () => {
+    setDismissedDupGroupIds([]);
+    setShowDuplicateModal(true);
+  };
+
+  const handleDismissDuplicateGroup = (groupId: string) => {
+    setDismissedDupGroupIds((prev) => (prev.includes(groupId) ? prev : [...prev, groupId]));
+  };
+
+  const handleMergeDuplicateGroup = (group: DuplicateTenantGroup, primaryId: string) => {
+    const primaryAcc = group.accounts.find((a) => a.id === primaryId);
+    const duplicateAccs = group.accounts.filter((a) => a.id !== primaryId);
+    if (!primaryAcc || duplicateAccs.length === 0 || mergingGroupId) return;
+
+    const duplicateIds = duplicateAccs.map((a) => a.id);
+    const dupUsernamesText = duplicateAccs.map((a) => `@${a.username}`).join(', ');
+
+    requestConfirm({
+      title: 'Xác nhận gộp & xóa tài khoản trùng',
+      subtitle: `${duplicateAccs.length} bản phụ sẽ được gộp vào tài khoản chính`,
+      targetName: `${primaryAcc.fullName} (@${primaryAcc.username})`,
+      tone: 'danger',
+      changes: [
+        {
+          label: 'Tài khoản phụ bị xóa vĩnh viễn',
+          from: dupUsernamesText,
+          to: `Gộp vào @${primaryAcc.username}`,
+        },
+      ],
+      description: (
+        <>
+          Hệ thống sẽ chuyển toàn bộ liên kết phòng, báo cáo bảo trì, tạm trú và dữ liệu liên quan từ{' '}
+          <strong className="text-[#0F292E]">{dupUsernamesText}</strong> sang tài khoản chính{' '}
+          <strong className="text-[#0B8A93]">@{primaryAcc.username}</strong>, sau đó{' '}
+          <strong className="text-rose-600">xóa vĩnh viễn</strong> các bản phụ trên Cloud Firestore.
+        </>
+      ),
+      confirmLabel: 'Đồng ý',
+      cancelLabel: 'Không đồng ý',
+      onConfirm: async () => {
+        setMergingGroupId(group.id);
+        try {
+          const res = await mergeDuplicateTenantAccounts(primaryId, duplicateIds);
+          if (!res.ok) {
+            throw new Error(res.error || 'Không thể gộp tài khoản trùng lúc này.');
+          }
+          setPrimaryByGroupId((prev) => {
+            const next = { ...prev };
+            delete next[group.id];
+            return next;
+          });
+        } finally {
+          setMergingGroupId(null);
+        }
+      },
+    });
+  };
+
   const handleCopyTenantCredentials = async (acc: StaffAccount) => {
     const isDefaultPw = (acc.password || acc.accessCode || '') === TENANT_DEFAULT_PASSWORD;
     const text = isDefaultPw
@@ -393,6 +475,22 @@ export function AccountsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {isAdminAccess && (
+            <button
+              type="button"
+              onClick={handleOpenDuplicateScan}
+              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#F59E0B]/45 bg-amber-50/75 hover:bg-amber-50 text-[#B45309] text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <GitMerge className="w-4 h-4 shrink-0 text-[#F59E0B]" />
+              <span>Quét tài khoản trùng</span>
+              {duplicateGroups.length > 0 && (
+                <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-[#F59E0B] text-white text-[11px] font-bold tabular-nums leading-none">
+                  {duplicateGroups.length}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             disabled={syncingTenants}
@@ -450,24 +548,24 @@ export function AccountsPage() {
       </div>
 
       {/* Search & Filters */}
-      <div className="zin-card p-4 space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-          <div className="md:col-span-6 relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+      <div className="zin-card p-3 sm:p-4 space-y-2.5">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
+          <div className="md:col-span-6 relative min-w-0">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               placeholder="Tìm theo họ tên, tên đăng nhập, email, SĐT..."
-              className="w-full min-h-[42px] pl-10 pr-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] placeholder:text-slate-400 focus:outline-none focus:border-[#0FA9B3]"
+              className="w-full min-h-[40px] pl-9 pr-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] placeholder:text-slate-400 focus:outline-none focus:border-[#0FA9B3]"
             />
           </div>
 
-          <div className="md:col-span-3">
+          <div className="md:col-span-6 grid grid-cols-2 gap-2 min-w-0">
             <select
               value={effectiveRoleFilter}
               onChange={(e) => setRoleFilter(e.target.value as 'all' | AccountRole)}
-              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+              className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
             >
               <option value="all">Tất cả vai trò</option>
               {filterRoleOptions.map((r) => (
@@ -476,13 +574,11 @@ export function AccountsPage() {
                 </option>
               ))}
             </select>
-          </div>
 
-          <div className="md:col-span-3">
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'all' | AccountStatus)}
-              className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+              className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
             >
               <option value="all">Tất cả trạng thái</option>
               <option value="active">Đang hoạt động</option>
@@ -490,9 +586,23 @@ export function AccountsPage() {
             </select>
           </div>
         </div>
+
+        {/* Dedicated View Switcher Row (icon-only top-right above list/table) */}
+        <div className="flex items-center justify-between gap-2 pt-0.5 min-w-0">
+          <span className="text-xs text-slate-500 font-medium truncate">
+            Hiển thị <strong className="text-[#0F292E] tabular-nums">{filteredAccounts.length}</strong> tài khoản
+          </span>
+          <ViewModeIconToggle
+            value={viewMode === 'grid' ? 'table' : 'cards'}
+            onChange={(next) => setViewMode(next === 'table' ? 'grid' : 'cards')}
+            cardsLabel="Dạng thẻ"
+            tableLabel="Dạng bảng"
+            ariaLabel="Chế độ hiển thị danh sách tài khoản"
+          />
+        </div>
       </div>
 
-      {/* Account Cards List */}
+      {/* Account List (Dạng ô / Dạng lưới) */}
       {filteredAccounts.length === 0 ? (
         <div className="zin-card p-8 text-center space-y-2">
           <p className="text-base font-semibold text-slate-800">
@@ -502,290 +612,440 @@ export function AccountsPage() {
             Thử thay đổi bộ lọc tìm kiếm hoặc cấp một tài khoản mới.
           </p>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      ) : viewMode === 'cards' ? (
+        /* Dạng ô: 2 accounts per row on mobile & medium screens, 3 on xl */
+        <div className="grid grid-cols-2 xl:grid-cols-3 gap-2 sm:gap-3">
           {filteredAccounts.map((acc) => {
             const roleMeta = ACCOUNT_ROLE_META[acc.role];
-            const targetIsSuperAdmin = isSuperAdminAccount(acc);
-            const isProtectedSuperAdmin = targetIsSuperAdmin && !isCurrentUserSuperAdmin;
             const isPrimaryOwner = acc.id === 'acc_admin' || acc.username.toLowerCase() === 'admin';
             const isCurrent = acc.id === activeAccount.id;
             const isLastActiveAdmin =
               isAdminOrSuperAdmin(acc) && acc.status === 'active' && activeAdminCount <= 1;
-            const isLastActiveSuper =
-              targetIsSuperAdmin && acc.status === 'active' && activeSuperAdminCount <= 1;
-            const canEdit = !isProtectedSuperAdmin;
+            const canEdit = true;
             const canLockToggle =
-              !isProtectedSuperAdmin &&
-              !(isCurrent && acc.status === 'active') &&
-              !isPrimaryOwner &&
-              !isLastActiveAdmin &&
-              !isLastActiveSuper;
-            const canDelete =
-              !isProtectedSuperAdmin &&
-              !isCurrent &&
-              !isPrimaryOwner &&
-              !isLastActiveAdmin &&
-              !isLastActiveSuper;
+              !(isCurrent && acc.status === 'active') && !isPrimaryOwner && !isLastActiveAdmin;
+            const canDelete = !isCurrent && !isPrimaryOwner && !isLastActiveAdmin;
             const permSummary = getPermSummaryList(acc);
+            const permCount = permSummary.length;
+            const scopeText =
+              isTenantAccount(acc) && acc.linkedRoomId && roomByIdMap.get(acc.linkedRoomId)
+                ? `P.${roomByIdMap.get(acc.linkedRoomId)?.code} · ${getScopeSummary(acc)}`
+                : getScopeSummary(acc);
+            const isTenant = isTenantAccount(acc);
+            const isActive = acc.status === 'active';
 
             return (
               <div
                 key={acc.id}
-                className={`zin-card p-4 sm:p-5 flex flex-col justify-between gap-4 transition-colors ${
-                  acc.status === 'locked'
-                    ? 'bg-rose-50/30 border-rose-200/80'
-                    : targetIsSuperAdmin
-                      ? 'border-[#0FA9B3]/60 bg-gradient-to-br from-white via-white to-[#F4FAFB]'
-                      : ''
+                className={`zin-card min-w-0 overflow-hidden p-2.5 sm:p-3 flex flex-col justify-between gap-2 transition-colors ${
+                  isActive
+                    ? 'bg-white border-[#D9EFF1]'
+                    : 'bg-slate-50/70 border-slate-200/90'
                 }`}
               >
-                <div className="space-y-3.5">
-                  {/* Top Row: Identity + Role + Status */}
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-3 min-w-0">
-                      <UserAvatar
-                        avatarUrl={acc.avatarUrl}
-                        name={acc.fullName}
-                        sizeClass="w-11 h-11"
-                        textClass="text-base"
-                        iconClass="w-5 h-5"
-                        roundedClass="rounded-xl"
-                        className={
-                          acc.status !== 'locked' && targetIsSuperAdmin
-                            ? 'ring-2 ring-[#F59E0B]/60'
-                            : ''
-                        }
-                        fallbackClassName={
-                          acc.status === 'locked'
-                            ? 'bg-rose-100 text-rose-700'
-                            : targetIsSuperAdmin || acc.role === 'admin'
-                              ? 'bg-[#0FA9B3] text-white'
-                              : 'bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8]'
-                        }
-                      />
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-base font-bold text-[#0F292E] truncate">
-                            {acc.fullName}
-                          </h2>
-                          {targetIsSuperAdmin && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#FEF3C7] text-[#B45309] border border-[#F59E0B]/50 text-[11px] font-bold">
-                              <ShieldCheck className="w-3 h-3" />
-                              Super Admin
-                            </span>
-                          )}
-                          {isCurrent && (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8] text-[11px] font-semibold">
-                              Đang đăng nhập
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-slate-500 mt-0.5 truncate">
-                          @{acc.username} • Tạo ngày {acc.createdAt || '—'}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col items-end gap-1.5 shrink-0">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold ${
-                          acc.status === 'active'
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-rose-50 text-rose-700 border-rose-200'
-                        }`}
-                      >
-                        {acc.status === 'active' ? (
-                          <Unlock className="w-3 h-3" />
-                        ) : (
-                          <Lock className="w-3 h-3" />
-                        )}
-                        <span>{acc.status === 'active' ? 'Đang hoạt động' : 'Tạm khóa'}</span>
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Role & Building Scope */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                    <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] px-3 py-2.5">
-                      <span className="text-slate-500 block">Vai trò phụ trách</span>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                <div className="space-y-2 min-w-0">
+                  {/* Header: 32px circular avatar + Name/dot + @username/badge row */}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <UserAvatar
+                      avatarUrl={acc.avatarUrl}
+                      name={acc.fullName}
+                      sizeClass="w-8 h-8"
+                      textClass="text-xs"
+                      iconClass="w-4 h-4"
+                      roundedClass="rounded-full"
+                      fallbackClassName={
+                        isActive
+                          ? acc.role === 'admin'
+                            ? 'bg-[#0FA9B3] text-white'
+                            : 'bg-[#E6F7F8] text-[#0B8A93]'
+                          : 'bg-slate-200 text-slate-600'
+                      }
+                    />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      {/* Line 1: Name + status dot */}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <h2
+                          className="text-xs sm:text-[13px] font-semibold text-[#0F292E] truncate min-w-0 flex-1 leading-tight"
+                          title={acc.fullName}
+                        >
+                          {acc.fullName}
+                        </h2>
                         <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md border font-semibold ${roleMeta.badgeClass}`}
+                          role="img"
+                          aria-label={isActive ? 'Đang hoạt động' : 'Tạm khóa'}
+                          title={isActive ? 'Đang hoạt động' : 'Tạm khóa'}
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            isActive ? 'bg-[#0FA9B3]' : 'bg-[#F59E0B]'
+                          }`}
+                        />
+                      </div>
+
+                      {/* Line 2: @username + X quyền (+ Copy for tenant) on 1 line */}
+                      <div className="flex items-center gap-1 min-w-0 flex-nowrap">
+                        <span
+                          className="text-[10px] sm:text-[11px] text-slate-500 truncate min-w-0"
+                          title={`@${acc.username}`}
                         >
-                          {roleMeta.label}
+                          @{acc.username}
                         </span>
-                        {acc.role === 'seo_leader' && acc.seoTeamId && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold tabular-nums">
-                            {teamMemberCountByTeamId.get(acc.seoTeamId) || 0} thành viên
-                          </span>
-                        )}
-                        {(acc.role === 'seo' || acc.role === 'viewer') && acc.seoTeamId && (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[11px] font-semibold truncate max-w-full">
-                            Nhóm: {seoLeaderByTeamId.get(acc.seoTeamId)?.fullName || acc.seoTeamId}
-                          </span>
+                        <span
+                          title={permSummary.length > 0 ? permSummary.join(' · ') : 'Chưa được cấp quyền'}
+                          className="inline-flex items-center px-1.5 py-[1px] rounded bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-semibold tabular-nums whitespace-nowrap shrink-0 leading-tight"
+                        >
+                          {permCount} quyền
+                        </span>
+                        {isTenant && (
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyTenantCredentials(acc)}
+                            title="Sao chép tài khoản khách thuê"
+                            className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded border border-[#B2E5E8] bg-white hover:bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-semibold whitespace-nowrap shrink-0 leading-tight"
+                          >
+                            {copiedAccId === acc.id ? (
+                              <Check className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
+                            ) : (
+                              <Copy className="w-2.5 h-2.5 shrink-0" />
+                            )}
+                            <span>{copiedAccId === acc.id ? 'Đã copy' : 'Copy'}</span>
+                          </button>
                         )}
                       </div>
                     </div>
-                    <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] px-3 py-2.5">
-                      <span className="text-slate-500 flex items-center gap-1">
-                        <Building2 className="w-3.5 h-3.5 text-slate-400" />
-                        {isTenantAccount(acc) ? 'Phòng & Tòa nhà' : 'Phạm vi tòa nhà'}
-                      </span>
-                      <p className="text-[#0F292E] font-semibold mt-1 line-clamp-2">
-                        {isTenantAccount(acc) && acc.linkedRoomId && roomByIdMap.get(acc.linkedRoomId)
-                          ? `Phòng ${roomByIdMap.get(acc.linkedRoomId)?.code} · ${getScopeSummary(acc)}`
-                          : getScopeSummary(acc)}
-                      </p>
-                    </div>
                   </div>
 
-                  {/* Contact & Access Code */}
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
-                    {acc.email && (
-                      <span className="inline-flex items-center gap-1.5 min-w-0">
-                        <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span className="truncate">{acc.email}</span>
-                      </span>
-                    )}
-                    {acc.phone && (
-                      <span className="inline-flex items-center gap-1.5 tabular-nums">
-                        <Phone className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span>{acc.phone}</span>
-                      </span>
-                    )}
-                    <span className="inline-flex items-center gap-1.5 text-slate-700 font-medium">
-                      <KeyRound className="w-3.5 h-3.5 text-slate-400" />
-                      <span>
-                        Mật khẩu:{' '}
-                        <strong
-                          className={
-                            isTenantAccount(acc) &&
-                            (acc.password || acc.accessCode || '') === TENANT_DEFAULT_PASSWORD
-                              ? 'font-mono text-amber-700'
-                              : 'tracking-widest'
-                          }
-                        >
-                          {isTenantAccount(acc) &&
-                          (acc.password || acc.accessCode || '') === TENANT_DEFAULT_PASSWORD
-                            ? TENANT_DEFAULT_PASSWORD
-                            : '••••••••'}
-                        </strong>
-                      </span>
-                    </span>
-                    {isTenantAccount(acc) && (
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyTenantCredentials(acc)}
-                        className="min-h-[28px] px-2 py-0.5 rounded-md border border-[#B2E5E8] bg-[#E6F7F8]/70 hover:bg-[#E6F7F8] text-[#0B8A93] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
-                      >
-                        {copiedAccId === acc.id ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-600" />
-                            <span>Đã copy</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            <span>Copy TK</span>
-                          </>
-                        )}
-                      </button>
-                    )}
+                  {/* Single clean Role · Scope strip */}
+                  <div
+                    className="w-full min-w-0 rounded-lg bg-[#F0FDFA] px-2 py-1 text-[11px] leading-snug truncate"
+                    title={`${roleMeta.label} · ${scopeText}`}
+                  >
+                    <span className="font-semibold text-[#0B8A93]">{roleMeta.label}</span>
+                    <span className="text-slate-400 mx-1">·</span>
+                    <span className="text-slate-700">{scopeText}</span>
                   </div>
-
-                  {/* Permission Summary */}
-                  <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] px-3 py-2.5 space-y-1">
-                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                      Quyền được cấp ({permSummary.length} mục)
-                    </span>
-                    <p className="text-xs text-slate-700 leading-relaxed">
-                      {permSummary.length > 0
-                        ? permSummary.join(' · ')
-                        : 'Chưa được cấp quyền menu nào'}
-                    </p>
-                  </div>
-
-                  {acc.note && (
-                    <p className="text-xs text-slate-500 italic">Ghi chú: {acc.note}</p>
-                  )}
                 </div>
 
-                {/* Actions Footer */}
-                <div className="pt-3 border-t border-[#D9EFF1] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {canEdit && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEdit(acc)}
-                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Sửa & Phân quyền</span>
-                      </button>
+                {/* Bottom row: 3 equal subtle outlined buttons (Sửa | Khóa/Mở | Xóa) */}
+                <div className="pt-1.5 border-t border-[#D9EFF1]/70 grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!canEdit}
+                    onClick={() => handleOpenEdit(acc)}
+                    title="Sửa & Phân quyền"
+                    className="min-h-[30px] min-w-0 px-1 py-1 rounded-lg bg-transparent border border-[#0FA9B3]/45 hover:bg-[#E6F7F8]/70 text-[#0B8A93] text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <Pencil className="w-3 h-3 shrink-0" />
+                    <span className="truncate">Sửa</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!canLockToggle}
+                    onClick={() => handleToggleLock(acc)}
+                    title={
+                      !canLockToggle
+                        ? 'Không thể khóa tài khoản Admin đang đăng nhập hoặc Admin duy nhất'
+                        : isActive
+                          ? 'Tạm khóa tài khoản này'
+                          : 'Mở khóa tài khoản này'
+                    }
+                    className={`min-h-[30px] min-w-0 px-1 py-1 rounded-lg bg-transparent border text-[11px] font-medium inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap disabled:border-slate-200 disabled:text-slate-400 disabled:bg-transparent disabled:opacity-50 disabled:cursor-not-allowed ${
+                      isActive
+                        ? 'border-[#F59E0B]/55 text-[#B45309] hover:bg-amber-50/70'
+                        : 'border-[#0FA9B3]/45 text-[#0B8A93] hover:bg-[#E6F7F8]/70'
+                    }`}
+                  >
+                    {isActive ? (
+                      <>
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span className="truncate">Khóa</span>
+                      </>
+                    ) : (
+                      <>
+                        <Unlock className="w-3 h-3 shrink-0" />
+                        <span className="truncate">Mở</span>
+                      </>
                     )}
+                  </button>
 
-                    <button
-                      type="button"
-                      disabled={!canLockToggle}
-                      onClick={() => handleToggleLock(acc)}
-                      title={
-                        !canLockToggle
-                          ? targetIsSuperAdmin
-                            ? 'Tài khoản Super Admin được bảo vệ không thể tạm khóa'
-                            : 'Không thể khóa tài khoản Admin đang đăng nhập hoặc Admin duy nhất'
-                          : acc.status === 'active'
-                            ? 'Tạm khóa tài khoản này'
-                            : 'Mở khóa tài khoản này'
-                      }
-                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
-                        acc.status === 'active'
-                          ? 'border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800'
-                          : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
-                      }`}
-                    >
-                      {acc.status === 'active' ? (
-                        <>
-                          <Lock className="w-3.5 h-3.5" />
-                          <span>Tạm khóa</span>
-                        </>
-                      ) : (
-                        <>
-                          <Unlock className="w-3.5 h-3.5" />
-                          <span>Mở khóa</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-
-                  {canDelete && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const confirmUsername = acc.username.trim() || 'XOA TAI KHOAN';
-                        requestDelete({
-                          title: `Xóa tài khoản @${acc.username}`,
-                          subtitle: acc.fullName,
-                          description: (
-                            <>
-                              Tài khoản <strong>{acc.fullName}</strong> (
-                              <strong>{acc.username}</strong>) sẽ bị xóa khỏi hệ thống và không thể đăng nhập nữa.
-                            </>
-                          ),
-                          confirmText: confirmUsername,
-                          onConfirm: () => handleConfirmDelete(acc),
-                        });
-                      }}
-                      className="min-h-[38px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Xóa</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={!canDelete}
+                    onClick={() => {
+                      if (!canDelete) return;
+                      const confirmUsername = acc.username.trim() || 'XOA TAI KHOAN';
+                      requestDelete({
+                        title: `Xóa tài khoản @${acc.username}`,
+                        subtitle: acc.fullName,
+                        description: (
+                          <>
+                            Tài khoản <strong>{acc.fullName}</strong> (
+                            <strong>{acc.username}</strong>) sẽ bị xóa khỏi hệ thống và không thể đăng nhập nữa.
+                          </>
+                        ),
+                        confirmText: confirmUsername,
+                        onConfirm: () => handleConfirmDelete(acc),
+                      });
+                    }}
+                    title={
+                      !canDelete
+                        ? 'Không thể xóa tài khoản đang đăng nhập hoặc Admin duy nhất'
+                        : 'Xóa tài khoản'
+                    }
+                    className="min-h-[30px] min-w-0 px-1 py-1 rounded-lg bg-transparent border border-rose-200 hover:bg-rose-50/70 text-[11px] font-medium text-rose-600 inline-flex items-center justify-center gap-1 transition-colors whitespace-nowrap disabled:border-slate-200 disabled:text-slate-400 disabled:bg-transparent disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Trash2 className="w-3 h-3 shrink-0" />
+                    <span className="truncate">Xóa</span>
+                  </button>
                 </div>
               </div>
             );
           })}
+        </div>
+      ) : (
+        /* Dạng lưới: Excel-style bordered table with internal horizontal scroll */
+        <div className="zin-card overflow-hidden min-w-0 max-w-full">
+          <div className="w-full max-w-full overflow-x-auto max-h-[70vh] overflow-y-auto">
+            <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+              <thead>
+                <tr className="bg-[#E6F7F8] text-[#0F292E]">
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
+                  >
+                    Tài khoản
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap text-center"
+                  >
+                    Ngày tạo
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap text-center"
+                  >
+                    Số quyền
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
+                  >
+                    Vai trò & Phạm vi
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap text-center"
+                  >
+                    Trạng thái
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap text-right"
+                  >
+                    Thao tác
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredAccounts.map((acc) => {
+                  const roleMeta = ACCOUNT_ROLE_META[acc.role];
+                  const isPrimaryOwner = acc.id === 'acc_admin' || acc.username.toLowerCase() === 'admin';
+                  const isCurrent = acc.id === activeAccount.id;
+                  const isLastActiveAdmin =
+                    isAdminOrSuperAdmin(acc) && acc.status === 'active' && activeAdminCount <= 1;
+                  const canEdit = true;
+                  const canLockToggle =
+                    !(isCurrent && acc.status === 'active') && !isPrimaryOwner && !isLastActiveAdmin;
+                  const canDelete = !isCurrent && !isPrimaryOwner && !isLastActiveAdmin;
+                  const permSummary = getPermSummaryList(acc);
+                  const permCount = permSummary.length;
+                  const scopeText =
+                    isTenantAccount(acc) && acc.linkedRoomId && roomByIdMap.get(acc.linkedRoomId)
+                      ? `Phòng ${roomByIdMap.get(acc.linkedRoomId)?.code} · ${getScopeSummary(acc)}`
+                      : getScopeSummary(acc);
+                  const isTenant = isTenantAccount(acc);
+
+                  return (
+                    <tr
+                      key={acc.id}
+                      className={`transition-colors ${
+                        acc.status === 'locked'
+                          ? 'bg-rose-50/35 hover:bg-rose-50/60'
+                          : 'bg-white even:bg-[#F9FCFD] hover:bg-[#F0F9FA]'
+                      }`}
+                    >
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle">
+                        <div className="flex items-center gap-2 min-w-[170px]">
+                          <UserAvatar
+                            avatarUrl={acc.avatarUrl}
+                            name={acc.fullName}
+                            sizeClass="w-8 h-8"
+                            textClass="text-xs"
+                            iconClass="w-4 h-4"
+                            roundedClass="rounded-full"
+                            fallbackClassName={
+                              acc.status === 'locked'
+                                ? 'bg-slate-200 text-slate-600'
+                                : acc.role === 'admin'
+                                  ? 'bg-[#0FA9B3] text-white'
+                                  : 'bg-[#E6F7F8] text-[#0B8A93]'
+                            }
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="font-semibold text-[#0F292E] truncate max-w-[180px]">
+                                {acc.fullName}
+                              </span>
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  acc.status === 'active' ? 'bg-[#0FA9B3]' : 'bg-[#F59E0B]'
+                                }`}
+                              />
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-500">
+                              <span className="truncate">@{acc.username}</span>
+                              {isTenant && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyTenantCredentials(acc)}
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-[#B2E5E8] bg-[#E6F7F8]/70 hover:bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-semibold whitespace-nowrap shrink-0"
+                                >
+                                  {copiedAccId === acc.id ? (
+                                    <Check className="w-2.5 h-2.5 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-2.5 h-2.5" />
+                                  )}
+                                  <span>{copiedAccId === acc.id ? 'Đã copy' : 'Copy'}</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle text-center whitespace-nowrap text-[11px] text-slate-600 tabular-nums">
+                        {acc.createdAt || '—'}
+                      </td>
+
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle text-center whitespace-nowrap">
+                        <span
+                          title={permSummary.length > 0 ? permSummary.join(' · ') : 'Chưa được cấp quyền'}
+                          className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8] text-[11px] font-semibold tabular-nums"
+                        >
+                          {permCount} quyền
+                        </span>
+                      </td>
+
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle">
+                        <div className="flex items-center gap-1.5 min-w-[180px] max-w-[300px]">
+                          <span
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 ${roleMeta.badgeClass}`}
+                          >
+                            {roleMeta.label}
+                          </span>
+                          <span className="text-slate-400 shrink-0">·</span>
+                          <span className="text-[#0F292E] font-medium truncate" title={scopeText}>
+                            {scopeText}
+                          </span>
+                        </div>
+                      </td>
+
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle text-center whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
+                            acc.status === 'active'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}
+                        >
+                          {acc.status === 'active' ? (
+                            <Unlock className="w-3 h-3 shrink-0" />
+                          ) : (
+                            <Lock className="w-3 h-3 shrink-0" />
+                          )}
+                          <span>{acc.status === 'active' ? 'Đang hoạt động' : 'Tạm khóa'}</span>
+                        </span>
+                      </td>
+
+                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap text-right">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(acc)}
+                              title="Sửa & Phân quyền"
+                              className="min-h-[30px] px-2 py-1 rounded-lg bg-transparent border border-[#0FA9B3]/45 hover:bg-[#E6F7F8]/70 text-[#0B8A93] text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3 shrink-0" />
+                              <span>Sửa</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={!canLockToggle}
+                            onClick={() => handleToggleLock(acc)}
+                            title={
+                              !canLockToggle
+                                ? 'Không thể khóa tài khoản Admin đang đăng nhập hoặc Admin duy nhất'
+                                : acc.status === 'active'
+                                  ? 'Tạm khóa tài khoản này'
+                                  : 'Mở khóa tài khoản này'
+                            }
+                            className={`min-h-[30px] px-2 py-1 rounded-lg bg-transparent border text-[11px] font-medium inline-flex items-center gap-1 transition-colors disabled:border-slate-200 disabled:text-slate-400 disabled:bg-transparent disabled:opacity-50 disabled:cursor-not-allowed ${
+                              acc.status === 'active'
+                                ? 'border-[#F59E0B]/55 text-[#B45309] hover:bg-amber-50/70'
+                                : 'border-[#0FA9B3]/45 text-[#0B8A93] hover:bg-[#E6F7F8]/70'
+                            }`}
+                          >
+                            {acc.status === 'active' ? (
+                              <>
+                                <Lock className="w-3 h-3 shrink-0" />
+                                <span>Khóa</span>
+                              </>
+                            ) : (
+                              <>
+                                <Unlock className="w-3 h-3 shrink-0" />
+                                <span>Mở</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canDelete}
+                            onClick={() => {
+                              if (!canDelete) return;
+                              const confirmUsername = acc.username.trim() || 'XOA TAI KHOAN';
+                              requestDelete({
+                                title: `Xóa tài khoản @${acc.username}`,
+                                subtitle: acc.fullName,
+                                description: (
+                                  <>
+                                    Tài khoản <strong>{acc.fullName}</strong> (
+                                    <strong>{acc.username}</strong>) sẽ bị xóa khỏi hệ thống và không thể đăng nhập nữa.
+                                  </>
+                                ),
+                                confirmText: confirmUsername,
+                                onConfirm: () => handleConfirmDelete(acc),
+                              });
+                            }}
+                            title={
+                              !canDelete
+                                ? 'Không thể xóa tài khoản đang đăng nhập hoặc Admin duy nhất'
+                                : 'Xóa tài khoản'
+                            }
+                            className="min-h-[30px] px-2 py-1 rounded-lg bg-transparent border border-rose-200 hover:bg-rose-50/70 text-[11px] font-medium text-rose-600 inline-flex items-center gap-1 transition-colors disabled:border-slate-200 disabled:text-slate-400 disabled:bg-transparent disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            <Trash2 className="w-3 h-3 shrink-0" />
+                            <span>Xóa</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -815,6 +1075,25 @@ export function AccountsPage() {
             await saveAccount(acc, isNewAccount);
             setEditingAccount(null);
           }}
+        />
+      )}
+
+      {showDuplicateModal && (
+        <DuplicateTenantAccountsModal
+          groups={activeDuplicateGroups}
+          totalDetectedCount={duplicateGroups.length}
+          dismissedCount={duplicateGroups.length - activeDuplicateGroups.length}
+          primaryByGroupId={primaryByGroupId}
+          mergingGroupId={mergingGroupId}
+          buildingNameMap={buildingNameMap}
+          roomByIdMap={roomByIdMap}
+          onSelectPrimary={(groupId, accountId) =>
+            setPrimaryByGroupId((prev) => ({ ...prev, [groupId]: accountId }))
+          }
+          onDismissGroup={handleDismissDuplicateGroup}
+          onRestoreDismissed={() => setDismissedDupGroupIds([])}
+          onMergeGroup={handleMergeDuplicateGroup}
+          onClose={() => setShowDuplicateModal(false)}
         />
       )}
     </div>
@@ -1746,6 +2025,354 @@ function PermissionGroupCard({
             </label>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+const DUPLICATE_REASON_META: Record<
+  DuplicateTenantReason,
+  { label: string; className: string }
+> = {
+  phone: {
+    label: 'Trùng SĐT',
+    className: 'bg-rose-50 text-rose-700 border-rose-200',
+  },
+  room: {
+    label: 'Trùng phòng',
+    className: 'bg-amber-50 text-amber-800 border-amber-200',
+  },
+  username_suffix: {
+    label: 'Hậu tố _2/_3',
+    className: 'bg-[#E6F7F8] text-[#0B8A93] border-[#B2E5E8]',
+  },
+  same_name: {
+    label: 'Trùng tên',
+    className: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+};
+
+function formatPhoneLast4(phone?: string): string {
+  const key = normalizeTenantPhoneKey(phone);
+  if (!key || key.length < 4) {
+    const digits = (phone || '').replace(/\D+/g, '');
+    if (digits.length >= 4) return `••••${digits.slice(-4)}`;
+    return 'Chưa có SĐT';
+  }
+  return `••••${key.slice(-4)}`;
+}
+
+interface DuplicateTenantAccountsModalProps {
+  groups: DuplicateTenantGroup[];
+  totalDetectedCount: number;
+  dismissedCount: number;
+  primaryByGroupId: Record<string, string>;
+  mergingGroupId: string | null;
+  buildingNameMap: Map<string, string>;
+  roomByIdMap: Map<string, { code: string; buildingId: string }>;
+  onSelectPrimary: (groupId: string, accountId: string) => void;
+  onDismissGroup: (groupId: string) => void;
+  onRestoreDismissed: () => void;
+  onMergeGroup: (group: DuplicateTenantGroup, primaryId: string) => void;
+  onClose: () => void;
+}
+
+function DuplicateTenantAccountsModal({
+  groups,
+  totalDetectedCount,
+  dismissedCount,
+  primaryByGroupId,
+  mergingGroupId,
+  buildingNameMap,
+  roomByIdMap,
+  onSelectPrimary,
+  onDismissGroup,
+  onRestoreDismissed,
+  onMergeGroup,
+  onClose,
+}: DuplicateTenantAccountsModalProps) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !mergingGroupId) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mergingGroupId, onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] bg-[#0F292E]/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-x-hidden"
+      onClick={() => {
+        if (!mergingGroupId) onClose();
+      }}
+      role="presentation"
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dup-tenant-modal-title"
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white w-full sm:max-w-2xl max-w-full rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-2xl flex flex-col max-h-[90vh] overflow-hidden"
+      >
+        {/* Header */}
+        <div className="px-4 sm:px-5 py-3.5 border-b border-[#E8F4F5] flex items-start justify-between gap-3 shrink-0 bg-gradient-to-r from-[#F4FAFB] to-white">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 text-[#F59E0B] flex items-center justify-center shrink-0">
+              <GitMerge className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h2
+                id="dup-tenant-modal-title"
+                className="text-base font-bold text-[#0F292E] leading-snug"
+              >
+                Quét & Gộp tài khoản Người thuê trùng
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Phát hiện <strong className="text-[#0F292E] tabular-nums">{totalDetectedCount}</strong>{' '}
+                nhóm nghi trùng (đã ẩn tài khoản Super Admin).
+                {dismissedCount > 0 && (
+                  <>
+                    {' '}
+                    · Đã bỏ qua <strong className="tabular-nums">{dismissedCount}</strong> nhóm.
+                  </>
+                )}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={Boolean(mergingGroupId)}
+            onClick={onClose}
+            aria-label="Đóng"
+            className="min-h-[38px] min-w-[38px] rounded-xl text-slate-500 hover:bg-slate-100 flex items-center justify-center shrink-0 transition-colors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden space-y-3.5 flex-1 min-w-0">
+          {groups.length === 0 ? (
+            <div className="rounded-2xl border border-[#D9EFF1] bg-[#F4FAFB]/70 px-4 py-10 text-center space-y-2.5">
+              <div className="w-12 h-12 rounded-2xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center mx-auto">
+                <UserCheck className="w-6 h-6" />
+              </div>
+              <p className="text-sm sm:text-base font-bold text-[#0F292E]">
+                {totalDetectedCount === 0
+                  ? 'Không phát hiện tài khoản Người thuê bị trùng'
+                  : 'Đã xử lý xong các nhóm đang hiển thị'}
+              </p>
+              <p className="text-xs text-slate-500 max-w-sm mx-auto leading-relaxed">
+                {totalDetectedCount === 0
+                  ? 'Hệ thống cũng đã tự động chặn sinh hậu tố _2, _3 khi tạo hoặc đồng bộ hợp đồng phòng mới.'
+                  : 'Bạn có thể mở lại các nhóm đã bấm Giữ nguyên nếu muốn kiểm tra lại.'}
+              </p>
+              {dismissedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onRestoreDismissed}
+                  className="mt-1 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#B2E5E8] bg-white hover:bg-[#E6F7F8] text-xs font-semibold text-[#0B8A93] transition-colors"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Hiện lại {dismissedCount} nhóm đã bỏ qua</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 px-3 py-2 flex items-start gap-2 text-xs text-amber-900 leading-relaxed min-w-0">
+                <AlertTriangle className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
+                <span className="min-w-0">
+                  Hãy kiểm tra <strong>mã phòng</strong> và <strong>4 số cuối SĐT</strong> trước khi gộp. Nếu là 2 khách thật trùng tên, bấm <strong>Giữ nguyên</strong>.
+                </span>
+              </div>
+
+              {groups.map((group, groupIdx) => {
+                const selectedPrimaryId = group.accounts.some(
+                  (a) => a.id === primaryByGroupId[group.id]
+                )
+                  ? primaryByGroupId[group.id]
+                  : group.suggestedPrimaryId;
+                const duplicateCount = group.accounts.length - 1;
+                const isMergingThis = mergingGroupId === group.id;
+                const isOnlySameName =
+                  group.reasons.length === 1 && group.reasons[0] === 'same_name';
+
+                return (
+                  <div
+                    key={group.id}
+                    className={`rounded-2xl border p-3 sm:p-3.5 space-y-2.5 min-w-0 ${
+                      isOnlySameName
+                        ? 'border-slate-200 bg-slate-50/50'
+                        : 'border-[#B2E5E8] bg-white'
+                    }`}
+                  >
+                    {/* Group Header */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-bold text-[#0F292E]">
+                          Nhóm #{groupIdx + 1}
+                        </span>
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          ({group.accounts.length} tài khoản)
+                        </span>
+                        {group.reasons.map((reason) => {
+                          const meta = DUPLICATE_REASON_META[reason];
+                          return (
+                            <span
+                              key={reason}
+                              className={`inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10px] font-semibold whitespace-nowrap ${meta.className}`}
+                            >
+                              {meta.label}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Account Radio List */}
+                    <div className="space-y-1.5 min-w-0">
+                      {group.accounts.map((acc) => {
+                        const isPrimary = acc.id === selectedPrimaryId;
+                        const roomInfo = acc.linkedRoomId
+                          ? roomByIdMap.get(acc.linkedRoomId)
+                          : undefined;
+                        const bName = acc.linkedBuildingId
+                          ? buildingNameMap.get(acc.linkedBuildingId)
+                          : roomInfo?.buildingId
+                            ? buildingNameMap.get(roomInfo.buildingId)
+                            : undefined;
+                        const roomLabel = roomInfo
+                          ? bName
+                            ? `P.${roomInfo.code} · ${bName}`
+                            : `P.${roomInfo.code}`
+                          : bName || 'Chưa gắn phòng';
+                        const phoneLast4 = formatPhoneLast4(acc.phone);
+
+                        return (
+                          <label
+                            key={acc.id}
+                            className={`flex items-start gap-2.5 rounded-xl border px-2.5 py-2 cursor-pointer transition-colors min-w-0 ${
+                              isPrimary
+                                ? 'border-[#0FA9B3] bg-[#E6F7F8]/55'
+                                : 'border-slate-200 bg-white hover:bg-slate-50'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name={`dup_primary_${group.id}`}
+                              checked={isPrimary}
+                              disabled={Boolean(mergingGroupId)}
+                              onChange={() => onSelectPrimary(group.id, acc.id)}
+                              className="mt-1 h-4 w-4 text-[#0FA9B3] border-slate-300 focus:ring-[#0FA9B3] shrink-0"
+                            />
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
+                                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+                                  <span className="text-xs sm:text-sm font-semibold text-[#0F292E] break-words">
+                                    {acc.fullName}
+                                  </span>
+                                  <span className="text-[11px] text-slate-500 font-mono break-all">
+                                    @{acc.username}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap shrink-0 ${
+                                    isPrimary
+                                      ? 'bg-[#0FA9B3] text-white'
+                                      : 'bg-rose-50 text-rose-700 border border-rose-200'
+                                  }`}
+                                >
+                                  {isPrimary ? 'Giữ lại (Chính)' : 'Sẽ gộp & xóa'}
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-600 min-w-0">
+                                <span className="truncate max-w-full font-medium text-[#0B8A93]">
+                                  {roomLabel}
+                                </span>
+                                <span className="tabular-nums font-medium">
+                                  SĐT: {phoneLast4}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center gap-1 font-medium ${
+                                    acc.status === 'active'
+                                      ? 'text-emerald-700'
+                                      : 'text-amber-700'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      acc.status === 'active'
+                                        ? 'bg-[#0FA9B3]'
+                                        : 'bg-[#F59E0B]'
+                                    }`}
+                                  />
+                                  {acc.status === 'active' ? 'Đang hoạt động' : 'Đang khóa'}
+                                </span>
+                              </div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    {/* Group Actions */}
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1 min-w-0">
+                      <button
+                        type="button"
+                        disabled={Boolean(mergingGroupId)}
+                        onClick={() => onDismissGroup(group.id)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors whitespace-nowrap disabled:opacity-50"
+                      >
+                        Giữ nguyên
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(mergingGroupId) || duplicateCount <= 0}
+                        onClick={() => onMergeGroup(group, selectedPrimaryId)}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-55"
+                      >
+                        <GitMerge className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {isMergingThis
+                            ? 'Đang gộp...'
+                            : `Gộp & Xóa bản phụ (${duplicateCount})`}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-4 sm:px-5 py-3 border-t border-[#E8F4F5] bg-[#F9FCFD] flex flex-wrap items-center justify-between gap-2 shrink-0 pb-safe">
+          <div className="min-w-0">
+            {dismissedCount > 0 && groups.length > 0 && (
+              <button
+                type="button"
+                onClick={onRestoreDismissed}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0B8A93] hover:underline"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>Hiện lại {dismissedCount} nhóm đã bỏ qua</span>
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={Boolean(mergingGroupId)}
+            onClick={onClose}
+            className="min-h-[40px] px-4 py-2 rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-sm font-semibold text-slate-700 transition-colors"
+          >
+            Đóng
+          </button>
+        </div>
       </div>
     </div>
   );
