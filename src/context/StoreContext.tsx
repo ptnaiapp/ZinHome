@@ -32,6 +32,7 @@ import {
   BuildingShareholder,
   CloudSyncStatus,
   Expense,
+  ExpenseCategory,
   LIMITS,
   MaintenancePriority,
   MaintenanceReport,
@@ -52,9 +53,16 @@ import {
   ShareholderPayoutStatus,
   StaffAccount,
   TENANT_DEFAULT_PASSWORD,
+  buildElectricityBillExpenseId,
+  buildElectricityIncomeId,
   buildMaintenanceExpenseId,
   buildMasterRentExpenseId,
+  buildParkingFeeIncomeId,
+  buildPropertyManagementExpenseId,
+  buildServiceFeeIncomeId,
   buildShareholderReportId,
+  buildWaterFeeIncomeId,
+  canEditFinance,
   calculateRoomMonthlyTotal,
   calculateRoomParkingFee,
   calculateShareholderPercentage,
@@ -94,7 +102,12 @@ import {
   ArchivedBuildingDetails,
   computeBuildingArchivedSummary,
 } from '../lib/buildingArchive';
-import { computeBuildingElectricityAuto } from '../lib/cashflowLedger';
+import {
+  computeBuildingElectricityAuto,
+  computeBuildingParkingFeeAuto,
+  computeBuildingServiceFeeAuto,
+  computeBuildingWaterFeeAuto,
+} from '../lib/cashflowLedger';
 import {
   FIRESTORE_COLLECTIONS,
   MAX_FIRESTORE_DOC_BYTES,
@@ -460,6 +473,38 @@ interface StoreContextValue extends WorkspaceData {
   resetMasterRentToContract: (
     building: Building,
     monthKey: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  saveElectricityOverride: (
+    building: Building,
+    monthKey: string,
+    amount: number,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  resetElectricityToAuto: (
+    building: Building,
+    monthKey: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  resetMaintenanceOverride: (
+    expenseId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  saveAutoIncomeOverride: (
+    sourceType: 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
+    building: Building,
+    monthKey: string,
+    amount: number,
+    note?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  resetAutoIncomeToFormula: (
+    sourceType: 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
+    building: Building,
+    monthKey: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  saveEndOfMonthExpense: (
+    sourceType: 'electricity_bill_manual' | 'property_management_fee_manual',
+    building: Building,
+    monthKey: string,
+    amount: number,
+    note?: string
   ) => Promise<{ ok: boolean; error?: string }>;
 
   saveResidence: (record: ResidenceRecord, isNew: boolean) => Promise<boolean>;
@@ -3381,12 +3426,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (uniqueMonths.length === 0) return;
 
       const sourceInvoices = invoicesOverride || dataRef.current.invoices;
+      const currentExpenses = dataRef.current.expenses;
       const toUpsert: Expense[] = [];
       const toDeleteIds: string[] = [];
 
       for (const mk of uniqueMonths) {
+        const docId = buildElectricityIncomeId(targetBuilding.id, mk);
+        const existingDoc = currentExpenses.find((e) => e.id === docId);
+        // Never overwrite an admin's manual electricity income override for this month
+        if (existingDoc?.overrideElectricity) {
+          continue;
+        }
         const info = computeBuildingElectricityAuto(targetBuilding, sourceInvoices, mk);
-        if (info.entry && info.amount > 0) {
+        if (info.entry && info.autoAmount > 0) {
           toUpsert.push(
             stripUndefined({
               ...info.entry,
@@ -3464,7 +3516,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             id: docId,
             ownerId: targetBuilding.ownerId || existingDoc?.ownerId || DEFAULT_OWNER_ID,
             buildingId: targetBuilding.id,
-            title: 'Thuê nhà / Mặt bằng',
+            title: 'Phí thuê mặt bằng',
             category: 'master_rent',
             amount: resolved.amount,
             expenseDate: `${mk}-01`,
@@ -3536,8 +3588,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       amount: number,
       note?: string
     ): Promise<{ ok: boolean; error?: string }> => {
-      if (!isAdminOrSuperAdmin(activeAccount) && !activePermissions.overview.viewProfitAndExpenses) {
-        return { ok: false, error: 'Bạn chưa được cấp quyền sửa tiền thuê tháng này.' };
+      if (!canEditFinance(activeAccount)) {
+        return { ok: false, error: 'Chỉ tài khoản admin trở lên mới được sửa tiền thuê tháng này.' };
       }
       if (!/^\d{4}-\d{2}$/.test(monthKey)) {
         return { ok: false, error: 'Tháng không hợp lệ.' };
@@ -3555,7 +3607,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         id: docId,
         ownerId: building.ownerId || DEFAULT_OWNER_ID,
         buildingId: building.id,
-        title: 'Thuê nhà / Mặt bằng',
+        title: 'Phí thuê mặt bằng',
         category: 'master_rent',
         amount: safeAmount,
         expenseDate: `${monthKey}-01`,
@@ -3592,7 +3644,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: formatFirestoreErrorMessage(err) };
       }
     },
-    [activeAccount, activePermissions.overview.viewProfitAndExpenses, beginWrite, endWrite, showToast]
+    [activeAccount, beginWrite, endWrite, showToast]
   );
 
   const resetMasterRentToContract = useCallback(
@@ -3600,8 +3652,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       building: Building,
       monthKey: string
     ): Promise<{ ok: boolean; error?: string }> => {
-      if (!isAdminOrSuperAdmin(activeAccount) && !activePermissions.overview.viewProfitAndExpenses) {
-        return { ok: false, error: 'Bạn chưa được cấp quyền khôi phục tiền thuê theo HĐ.' };
+      if (!canEditFinance(activeAccount)) {
+        return { ok: false, error: 'Chỉ tài khoản admin trở lên mới được khôi phục tiền thuê theo HĐ.' };
       }
       if (!/^\d{4}-\d{2}$/.test(monthKey)) {
         return { ok: false, error: 'Tháng không hợp lệ.' };
@@ -3616,7 +3668,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           id: docId,
           ownerId: building.ownerId || DEFAULT_OWNER_ID,
           buildingId: building.id,
-          title: 'Thuê nhà / Mặt bằng',
+          title: 'Phí thuê mặt bằng',
           category: 'master_rent',
           amount: resolved.amount,
           expenseDate: `${monthKey}-01`,
@@ -3668,7 +3720,465 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: formatFirestoreErrorMessage(err) };
       }
     },
-    [activeAccount, activePermissions.overview.viewProfitAndExpenses, beginWrite, endWrite, showToast]
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const saveElectricityOverride = useCallback(
+    async (
+      building: Building,
+      monthKey: string,
+      amount: number,
+      note?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!canEditFinance(activeAccount)) {
+        return { ok: false, error: 'Chỉ tài khoản admin trở lên mới được sửa Thu tiền điện.' };
+      }
+      if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+        return { ok: false, error: 'Tháng không hợp lệ.' };
+      }
+
+      const docId = buildElectricityIncomeId(building.id, monthKey);
+      const autoInfo = computeBuildingElectricityAuto(
+        building,
+        dataRef.current.invoices,
+        monthKey
+      );
+      const safeAmount = Math.max(0, Math.min(1_000_000_000_000, Math.round(Number(amount) || 0)));
+      const cleanNote = clampStr(
+        (note ?? '').trim() || autoInfo.note || 'Đã điều chỉnh riêng tháng này',
+        LIMITS.NOTE_MAX
+      );
+
+      const entry: Expense = stripUndefined({
+        id: docId,
+        ownerId: building.ownerId || DEFAULT_OWNER_ID,
+        buildingId: building.id,
+        title: 'Thu tiền điện',
+        category: 'electricity_water',
+        amount: safeAmount,
+        expenseDate: `${monthKey}-01`,
+        monthKey,
+        entryType: 'income',
+        sourceType: 'electricity_auto',
+        overrideElectricity: true,
+        autoOriginalAmount: autoInfo.autoAmount,
+        note: cleanNote,
+      });
+
+      const prevExpenses = dataRef.current.expenses;
+      setData((prev) => ({
+        ...prev,
+        expenses: [entry, ...prev.expenses.filter((e) => e.id !== docId)],
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.expenses, docId),
+          {
+            ...entry,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast('Đã ghi đè Thu tiền điện & đồng bộ báo cáo');
+        return { ok: true };
+      } catch (err) {
+        setData((prev) => ({ ...prev, expenses: prevExpenses }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const resetElectricityToAuto = useCallback(
+    async (
+      building: Building,
+      monthKey: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!canEditFinance(activeAccount)) {
+        return { ok: false, error: 'Chỉ tài khoản admin trở lên mới được khôi phục Thu tiền điện.' };
+      }
+      if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+        return { ok: false, error: 'Tháng không hợp lệ.' };
+      }
+
+      const docId = buildElectricityIncomeId(building.id, monthKey);
+      const autoInfo = computeBuildingElectricityAuto(
+        building,
+        dataRef.current.invoices,
+        monthKey
+      );
+      const prevExpenses = dataRef.current.expenses;
+
+      if (autoInfo.autoAmount > 0) {
+        const restored: Expense = stripUndefined({
+          id: docId,
+          ownerId: building.ownerId || DEFAULT_OWNER_ID,
+          buildingId: building.id,
+          title: 'Thu tiền điện',
+          category: 'electricity_water',
+          amount: autoInfo.autoAmount,
+          expenseDate: `${monthKey}-01`,
+          monthKey,
+          entryType: 'income',
+          sourceType: 'electricity_auto',
+          overrideElectricity: false,
+          autoOriginalAmount: autoInfo.autoAmount,
+          note: autoInfo.note || undefined,
+        });
+        setData((prev) => ({
+          ...prev,
+          expenses: [restored, ...prev.expenses.filter((e) => e.id !== docId)],
+        }));
+
+        beginWrite();
+        try {
+          await setDoc(
+            doc(db, FIRESTORE_COLLECTIONS.expenses, docId),
+            {
+              ...restored,
+              _updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+          endWrite();
+          showToast('Đã khôi phục Thu tiền điện theo công thức tự động');
+          return { ok: true };
+        } catch (err) {
+          setData((prev) => ({ ...prev, expenses: prevExpenses }));
+          endWrite(err);
+          return { ok: false, error: formatFirestoreErrorMessage(err) };
+        }
+      }
+
+      setData((prev) => ({
+        ...prev,
+        expenses: prev.expenses.filter((e) => e.id !== docId),
+      }));
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.expenses, docId));
+        endWrite();
+        showToast('Đã khôi phục Thu tiền điện tự động (0 đ)');
+        return { ok: true };
+      } catch (err) {
+        setData((prev) => ({ ...prev, expenses: prevExpenses }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const resetMaintenanceOverride = useCallback(
+    async (expenseId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!canEditFinance(activeAccount)) {
+        return { ok: false, error: 'Chỉ tài khoản admin trở lên mới được khôi phục chi phí bảo trì.' };
+      }
+      const target = dataRef.current.expenses.find((e) => e.id === expenseId);
+      if (!target) {
+        return { ok: false, error: 'Không tìm thấy dòng chi phí bảo trì.' };
+      }
+      const linkedReportId = target.maintenanceId || target.sourceReportId;
+      const report = linkedReportId
+        ? dataRef.current.maintenanceReports.find((r) => r.id === linkedReportId)
+        : undefined;
+      const restoredAmount = report
+        ? Math.max(
+            0,
+            Math.round(
+              Number(
+                report.totalCost ??
+                  (Number(report.materialCost) || 0) + (Number(report.laborCost) || 0)
+              ) || 0
+            )
+          )
+        : Math.max(0, Math.round(Number(target.autoOriginalAmount ?? target.amount) || 0));
+
+      const roomLabel = report?.roomCode || target.roomCode ? ` P.${report?.roomCode || target.roomCode}` : '';
+      const cleanMat = report ? Math.max(0, Math.round(Number(report.materialCost) || 0)) : target.materialCost;
+      const cleanLab = report ? Math.max(0, Math.round(Number(report.laborCost) || 0)) : target.laborCost;
+      const restoredTitle =
+        report && cleanMat !== undefined && cleanLab !== undefined
+          ? clampStr(
+              `[Bảo trì${roomLabel}] ${report.repairNote || report.title} (VT ${formatVND(cleanMat)} + Công ${formatVND(cleanLab)})`,
+              200
+            )
+          : target.title;
+      const restoredNote = report ? clampStr((report.repairNote || '').trim(), LIMITS.NOTE_MAX) : target.note;
+
+      const restored: Expense = stripUndefined({
+        ...target,
+        title: restoredTitle,
+        amount: restoredAmount,
+        materialCost: cleanMat,
+        laborCost: cleanLab,
+        note: restoredNote || undefined,
+        overrideMaintenance: false,
+        autoOriginalAmount: restoredAmount,
+      });
+
+      const prevExpenses = dataRef.current.expenses;
+      setData((prev) => ({
+        ...prev,
+        expenses: prev.expenses.map((e) => (e.id === expenseId ? restored : e)),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.expenses, expenseId),
+          {
+            ...restored,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast('Đã khôi phục chi phí bảo trì tự động');
+        return { ok: true };
+      } catch (err) {
+        setData((prev) => ({ ...prev, expenses: prevExpenses }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const saveAutoIncomeOverride = useCallback(
+    async (
+      sourceType: 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
+      building: Building,
+      monthKey: string,
+      amount: number,
+      note?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!canEditFinance(activeAccount)) {
+        return { ok: false, error: 'Chỉ tài khoản admin trở lên mới được sửa dòng thu tự động.' };
+      }
+      if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+        return { ok: false, error: 'Tháng không hợp lệ.' };
+      }
+
+      const info =
+        sourceType === 'service_fee_auto'
+          ? computeBuildingServiceFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
+          : sourceType === 'parking_fee_auto'
+            ? computeBuildingParkingFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
+            : computeBuildingWaterFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey);
+
+      const docId =
+        sourceType === 'service_fee_auto'
+          ? buildServiceFeeIncomeId(building.id, monthKey)
+          : sourceType === 'parking_fee_auto'
+            ? buildParkingFeeIncomeId(building.id, monthKey)
+            : buildWaterFeeIncomeId(building.id, monthKey);
+
+      const title =
+        sourceType === 'service_fee_auto'
+          ? 'Phí dịch vụ'
+          : sourceType === 'parking_fee_auto'
+            ? 'Phí xe'
+            : 'Thu tiền nước';
+      const category: ExpenseCategory =
+        sourceType === 'water_fee_auto' ? 'electricity_water' : 'rent_service';
+
+      const safeAmount = Math.max(0, Math.min(1_000_000_000_000, Math.round(Number(amount) || 0)));
+      const cleanNote = clampStr((note ?? '').trim() || info.note || 'Đã điều chỉnh riêng tháng này', LIMITS.NOTE_MAX);
+
+      const entry: Expense = stripUndefined({
+        id: docId,
+        ownerId: building.ownerId || DEFAULT_OWNER_ID,
+        buildingId: building.id,
+        title,
+        category,
+        amount: safeAmount,
+        expenseDate: `${monthKey}-01`,
+        monthKey,
+        entryType: 'income',
+        sourceType,
+        overrideServiceFee: sourceType === 'service_fee_auto' ? true : undefined,
+        overrideParkingFee: sourceType === 'parking_fee_auto' ? true : undefined,
+        overrideWaterFee: sourceType === 'water_fee_auto' ? true : undefined,
+        autoOriginalAmount: info.autoAmount,
+        note: cleanNote,
+      });
+
+      const prevExpenses = dataRef.current.expenses;
+      setData((prev) => ({
+        ...prev,
+        expenses: [entry, ...prev.expenses.filter((e) => e.id !== docId)],
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.expenses, docId),
+          {
+            ...entry,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast(`Đã ghi đè ${title} & đồng bộ báo cáo`);
+        return { ok: true };
+      } catch (err) {
+        setData((prev) => ({ ...prev, expenses: prevExpenses }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const resetAutoIncomeToFormula = useCallback(
+    async (
+      sourceType: 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
+      building: Building,
+      monthKey: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!canEditFinance(activeAccount)) {
+        return { ok: false, error: 'Chỉ tài khoản admin trở lên mới được khôi phục dòng thu tự động.' };
+      }
+      if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+        return { ok: false, error: 'Tháng không hợp lệ.' };
+      }
+
+      const info =
+        sourceType === 'service_fee_auto'
+          ? computeBuildingServiceFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
+          : sourceType === 'parking_fee_auto'
+            ? computeBuildingParkingFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
+            : computeBuildingWaterFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey);
+
+      const docId =
+        sourceType === 'service_fee_auto'
+          ? buildServiceFeeIncomeId(building.id, monthKey)
+          : sourceType === 'parking_fee_auto'
+            ? buildParkingFeeIncomeId(building.id, monthKey)
+            : buildWaterFeeIncomeId(building.id, monthKey);
+
+      const title =
+        sourceType === 'service_fee_auto'
+          ? 'Phí dịch vụ'
+          : sourceType === 'parking_fee_auto'
+            ? 'Phí xe'
+            : 'Thu tiền nước';
+      const prevExpenses = dataRef.current.expenses;
+
+      setData((prev) => ({
+        ...prev,
+        expenses: prev.expenses.filter((e) => e.id !== docId),
+      }));
+
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.expenses, docId));
+        endWrite();
+        showToast(
+          `Đã khôi phục ${title} tự động (${formatVND(info.autoAmount)})`
+        );
+        return { ok: true };
+      } catch (err) {
+        setData((prev) => ({ ...prev, expenses: prevExpenses }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const saveEndOfMonthExpense = useCallback(
+    async (
+      sourceType: 'electricity_bill_manual' | 'property_management_fee_manual',
+      building: Building,
+      monthKey: string,
+      amount: number,
+      note?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!canEditFinance(activeAccount)) {
+        return { ok: false, error: 'Chỉ tài khoản admin trở lên mới được nhập chi phí cuối tháng.' };
+      }
+      if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+        return { ok: false, error: 'Tháng không hợp lệ.' };
+      }
+
+      const isElecBill = sourceType === 'electricity_bill_manual';
+      const docId = isElecBill
+        ? buildElectricityBillExpenseId(building.id, monthKey)
+        : buildPropertyManagementExpenseId(building.id, monthKey);
+      const title = isElecBill ? 'Chi điện' : 'Phí quản lý hộ';
+      const category: ExpenseCategory = isElecBill ? 'electricity_water' : 'management';
+      const defaultNote = isElecBill
+        ? 'Tiền điện thực tế đóng cho điện lực'
+        : 'Tiền công người trông coi / quản lý hộ';
+
+      const safeAmount = Math.max(0, Math.min(1_000_000_000_000, Math.round(Number(amount) || 0)));
+      const prevExpenses = dataRef.current.expenses;
+
+      if (safeAmount === 0) {
+        setData((prev) => ({
+          ...prev,
+          expenses: prev.expenses.filter((e) => e.id !== docId),
+        }));
+        beginWrite();
+        try {
+          await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.expenses, docId));
+          endWrite();
+          showToast(`Đã đặt ${title} về 0 đ`);
+          return { ok: true };
+        } catch (err) {
+          setData((prev) => ({ ...prev, expenses: prevExpenses }));
+          endWrite(err);
+          return { ok: false, error: formatFirestoreErrorMessage(err) };
+        }
+      }
+
+      const cleanNote = clampStr((note ?? '').trim() || defaultNote, LIMITS.NOTE_MAX);
+      const entry: Expense = stripUndefined({
+        id: docId,
+        ownerId: building.ownerId || DEFAULT_OWNER_ID,
+        buildingId: building.id,
+        title,
+        category,
+        amount: safeAmount,
+        expenseDate: `${monthKey}-01`,
+        monthKey,
+        entryType: 'expense',
+        sourceType,
+        note: cleanNote,
+      });
+
+      setData((prev) => ({
+        ...prev,
+        expenses: [entry, ...prev.expenses.filter((e) => e.id !== docId)],
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.expenses, docId),
+          {
+            ...entry,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast(`Đã lưu ${title} & đồng bộ báo cáo`);
+        return { ok: true };
+      } catch (err) {
+        setData((prev) => ({ ...prev, expenses: prevExpenses }));
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
   );
 
   const saveBuilding = useCallback(
@@ -6499,8 +7009,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const addExpense = useCallback(
     async (expense: Expense) => {
-      if (!isSuperAdmin && !activePermissions.overview.viewProfitAndExpenses) {
-        showToast('Bạn không có quyền thêm khoản thu / chi.');
+      if (!canEditFinance(activeAccount)) {
+        showToast('Chỉ tài khoản admin trở lên mới được thêm khoản thu / chi.');
         return;
       }
       const derivedMonthKey =
@@ -6543,7 +7053,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [isSuperAdmin, activePermissions.overview.viewProfitAndExpenses, beginWrite, endWrite, showToast]
+    [activeAccount, beginWrite, endWrite, showToast]
   );
 
   const updateExpense = useCallback(
@@ -6551,19 +7061,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       expenseId: string,
       patch: Partial<Expense>
     ): Promise<{ ok: boolean; error?: string }> => {
-      if (!isAdminOrSuperAdmin(activeAccount) && !activePermissions.overview.viewProfitAndExpenses) {
-        return { ok: false, error: 'Bạn chưa được cấp quyền sửa khoản thu / chi.' };
+      if (!canEditFinance(activeAccount)) {
+        return { ok: false, error: 'Chỉ tài khoản admin trở lên mới được sửa khoản thu / chi.' };
       }
       const target = dataRef.current.expenses.find((e) => e.id === expenseId);
       if (!target) {
         return { ok: false, error: 'Không tìm thấy khoản thu / chi.' };
       }
 
+      const isMaintenanceRow =
+        target.sourceType === 'maintenance' ||
+        Boolean(target.sourceReportId) ||
+        Boolean(target.maintenanceId) ||
+        target.id.startsWith('exp_mr_');
+      const isMaintOverride = isMaintenanceRow && Boolean(patch.overrideMaintenance);
+
       const nextAmount = Math.max(
         0,
         Math.round(Number(patch.amount ?? target.amount) || 0)
       );
-      if (nextAmount === 0) {
+      if (nextAmount === 0 && !isMaintOverride) {
         setData((prev) => ({
           ...prev,
           expenses: prev.expenses.filter((e) => e.id !== expenseId),
@@ -6606,16 +7123,46 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
 
       const linkedReportId = updated.maintenanceId || updated.sourceReportId;
+      const shouldSyncReport = Boolean(linkedReportId && !isMaintOverride);
+      const originalMaintAmount = isMaintOverride
+        ? (() => {
+            if (target.autoOriginalAmount !== undefined) return target.autoOriginalAmount;
+            const rep = linkedReportId
+              ? dataRef.current.maintenanceReports.find((r) => r.id === linkedReportId)
+              : undefined;
+            if (rep) {
+              return Math.max(
+                0,
+                Math.round(
+                  Number(
+                    rep.totalCost ??
+                      (Number(rep.materialCost) || 0) + (Number(rep.laborCost) || 0)
+                  ) || 0
+                )
+              );
+            }
+            return target.amount;
+          })()
+        : updated.autoOriginalAmount;
+
+      const finalUpdated: Expense = isMaintOverride
+        ? stripUndefined({
+            ...updated,
+            overrideMaintenance: true,
+            autoOriginalAmount: originalMaintAmount,
+          })
+        : updated;
+
       setData((prev) => ({
         ...prev,
-        expenses: prev.expenses.map((e) => (e.id === expenseId ? updated : e)),
-        maintenanceReports: linkedReportId
+        expenses: prev.expenses.map((e) => (e.id === expenseId ? finalUpdated : e)),
+        maintenanceReports: shouldSyncReport
           ? prev.maintenanceReports.map((r) =>
               r.id === linkedReportId
                 ? {
                     ...r,
-                    totalCost: updated.amount,
-                    expenseMonthKey: updated.monthKey || r.expenseMonthKey,
+                    totalCost: finalUpdated.amount,
+                    expenseMonthKey: finalUpdated.monthKey || r.expenseMonthKey,
                   }
                 : r
             )
@@ -6627,15 +7174,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const batch = writeBatch(db);
         batch.set(
           doc(db, FIRESTORE_COLLECTIONS.expenses, expenseId),
-          { ...updated, _updatedAt: serverTimestamp() },
+          { ...finalUpdated, _updatedAt: serverTimestamp() },
           { merge: true }
         );
-        if (linkedReportId) {
+        if (shouldSyncReport && linkedReportId) {
           batch.set(
             doc(db, FIRESTORE_COLLECTIONS.maintenance_reports, linkedReportId),
             {
-              totalCost: updated.amount,
-              expenseMonthKey: updated.monthKey || null,
+              totalCost: finalUpdated.amount,
+              expenseMonthKey: finalUpdated.monthKey || null,
               _updatedAt: serverTimestamp(),
             },
             { merge: true }
@@ -6643,7 +7190,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         await batch.commit();
         endWrite();
-        showToast('Đã cập nhật & đồng bộ báo cáo');
+        showToast(
+          isMaintOverride
+            ? 'Đã ghi đè chi phí bảo trì & đồng bộ báo cáo'
+            : 'Đã cập nhật & đồng bộ báo cáo'
+        );
         return { ok: true };
       } catch (err) {
         setData((prev) => ({
@@ -6654,13 +7205,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return { ok: false, error: formatFirestoreErrorMessage(err) };
       }
     },
-    [activeAccount, activePermissions.overview.viewProfitAndExpenses, beginWrite, endWrite, showToast]
+    [activeAccount, beginWrite, endWrite, showToast]
   );
 
   const deleteExpense = useCallback(
     async (expenseId: string) => {
-      if (!isSuperAdmin && !activePermissions.overview.viewProfitAndExpenses) {
-        showToast('Bạn không có quyền xóa khoản thu / chi.');
+      if (!canEditFinance(activeAccount)) {
+        showToast('Chỉ tài khoản admin trở lên mới được xóa khoản thu / chi.');
         return;
       }
       setData((prev) => ({
@@ -6677,7 +7228,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         endWrite(err);
       }
     },
-    [isSuperAdmin, activePermissions.overview.viewProfitAndExpenses, beginWrite, endWrite, showToast]
+    [activeAccount, beginWrite, endWrite, showToast]
   );
 
   const saveResidence = useCallback(
@@ -7938,7 +8489,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         totalCost = computedTotal;
         expenseMonthKey = resolvedMonthKey;
 
-        if (computedTotal > 0) {
+        const hasMaintOverride = linkedExistingExpenses.some((e) => Boolean(e.overrideMaintenance));
+        if (hasMaintOverride) {
+          // Keep admin's Cashflow override untouched; report still saves fresh formula totals for restore
+          nextExpenseId = fixedExpenseId;
+        } else if (computedTotal > 0) {
           nextExpenseId = fixedExpenseId;
           const roomLabel = target.roomCode ? ` P.${target.roomCode}` : '';
           const summaryLabel = repairText || target.title;
@@ -8705,6 +9260,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         syncBuildingMasterRentExpenseDocs,
         saveMasterRentOverride,
         resetMasterRentToContract,
+        saveElectricityOverride,
+        resetElectricityToAuto,
+        resetMaintenanceOverride,
+        saveAutoIncomeOverride,
+        resetAutoIncomeToFormula,
+        saveEndOfMonthExpense,
         saveResidence,
         completeResidenceAlert,
         renewRoomContract,

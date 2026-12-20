@@ -851,16 +851,19 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             shareholderExpenses,
             activeBuilding,
             shareholderInvoices,
-            selectedMonth
+            selectedMonth,
+            shareholderRooms
           )
         : null,
-    [activeBuilding, shareholderExpenses, shareholderInvoices, selectedMonth]
+    [activeBuilding, shareholderExpenses, shareholderInvoices, selectedMonth, shareholderRooms]
   );
 
-  const effectiveMonthRevenue =
+  const effectiveMonthRevenue = Math.max(
+    0,
     revenueSummary.totalRevenue +
-    totalManualIncome +
-    (ledgerCashflowForActiveMonth?.extraIncomeForShareholders || 0);
+      totalManualIncome +
+      (ledgerCashflowForActiveMonth?.extraIncomeForShareholders || 0)
+  );
 
   const ledgerMaintenanceForMonth = useMemo(
     () =>
@@ -996,7 +999,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           shareholderExpenses,
           activeBuilding,
           bInvoices,
-          mKey
+          mKey,
+          bRooms
         );
         let extraLedgerExp = 0;
         (Object.keys(monthLedger.expenseByShareholderKey) as ShareholderExpenseKey[]).forEach(
@@ -1006,7 +1010,10 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             extraLedgerExp += Math.max(0, ledgerVal - repVal);
           }
         );
-        mRevenue = baseRevenue + repSum.totalIncome + monthLedger.extraIncomeForShareholders;
+        mRevenue = Math.max(
+          0,
+          baseRevenue + repSum.totalIncome + monthLedger.extraIncomeForShareholders
+        );
         mExpenses = repSum.totalExpense + extraLedgerExp;
       }
 
@@ -1179,7 +1186,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             shareholderExpenses,
             b,
             bInvoices,
-            mKey
+            mKey,
+            bRooms
           );
           let extraLedgerExp = 0;
           (Object.keys(monthLedger.expenseByShareholderKey) as ShareholderExpenseKey[]).forEach(
@@ -1192,7 +1200,10 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           const mRevenue =
             isActiveMonthDraft && isSuperAdmin
               ? effectiveMonthRevenue
-              : baseRevenue + repSum.totalIncome + monthLedger.extraIncomeForShareholders;
+              : Math.max(
+                  0,
+                  baseRevenue + repSum.totalIncome + monthLedger.extraIncomeForShareholders
+                );
           const mExpenses =
             isActiveMonthDraft && isSuperAdmin
               ? totalExpenses

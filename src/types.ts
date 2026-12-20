@@ -15,7 +15,12 @@ export type ExpenseSourceType =
   | 'manual'
   | 'maintenance'
   | 'electricity_auto'
-  | 'master_rent_auto';
+  | 'service_fee_auto'
+  | 'parking_fee_auto'
+  | 'water_fee_auto'
+  | 'master_rent_auto'
+  | 'electricity_bill_manual'
+  | 'property_management_fee_manual';
 export type ResidenceStatus = 'unregistered' | 'registered' | 'expiring';
 export type AssetScope = 'building' | 'room';
 export type AssetCondition = 'good' | 'maintenance' | 'broken';
@@ -207,6 +212,7 @@ export interface Building {
   defaultServiceFee: number;
   defaultParkingFee: number;
   freeVehiclesPerRoom?: number;
+  freeRoomsCount?: number;
   vehicleFee?: number;
   images: string[];
   coverImageIndex: number;
@@ -575,6 +581,12 @@ export interface Expense {
   note?: string;
   overrideRent?: boolean;
   rentCycleLabel?: string;
+  overrideElectricity?: boolean;
+  overrideServiceFee?: boolean;
+  overrideParkingFee?: boolean;
+  overrideWaterFee?: boolean;
+  overrideMaintenance?: boolean;
+  autoOriginalAmount?: number;
 }
 
 export interface RoomInvoice {
@@ -880,7 +892,7 @@ export const ROOM_PAYMENT_META: Record<
 };
 
 export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
-  master_rent: 'Thuê nhà / Mặt bằng',
+  master_rent: 'Phí thuê mặt bằng',
   kitchen: 'Bếp',
   maintenance: 'Sửa chữa / Bảo trì',
   electricity_water: 'Điện / Nước / Rác',
@@ -892,7 +904,7 @@ export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
 };
 
 export const CASHFLOW_CATEGORY_OPTIONS: { value: ExpenseCategory; label: string }[] = [
-  { value: 'master_rent', label: 'Thuê nhà / Mặt bằng' },
+  { value: 'master_rent', label: 'Phí thuê mặt bằng' },
   { value: 'kitchen', label: 'Bếp' },
   { value: 'maintenance', label: 'Sửa chữa / Bảo trì' },
   { value: 'electricity_water', label: 'Điện / Nước / Rác' },
@@ -1999,6 +2011,21 @@ export function isAdminOrSuperAdmin(
   return isSuperAdminAccount(account) || account.role === 'admin';
 }
 
+export function canEditFinance(
+  account?: Pick<StaffAccount, 'id' | 'role' | 'username' | 'isSuperAdmin'> | null
+): boolean {
+  if (!account) return false;
+  const role = String(account.role || '')
+    .trim()
+    .toLowerCase();
+  return (
+    role === 'admin' ||
+    role === 'super_admin' ||
+    role === 'superadmin' ||
+    isSuperAdminAccount(account)
+  );
+}
+
 export function isSeoTeamLeader(
   account?: Pick<StaffAccount, 'role'> | null
 ): boolean {
@@ -2200,6 +2227,36 @@ export function buildMasterRentExpenseId(buildingId: string, monthKey: string): 
   const safeBld = buildingId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeMonth = monthKey.replace(/[^0-9-]/g, '');
   return `exp_rent_${safeBld}_${safeMonth}`;
+}
+
+export function buildServiceFeeIncomeId(buildingId: string, monthKey: string): string {
+  const safeBld = buildingId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeMonth = monthKey.replace(/[^0-9-]/g, '');
+  return `inc_svc_${safeBld}_${safeMonth}`;
+}
+
+export function buildParkingFeeIncomeId(buildingId: string, monthKey: string): string {
+  const safeBld = buildingId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeMonth = monthKey.replace(/[^0-9-]/g, '');
+  return `inc_pkg_${safeBld}_${safeMonth}`;
+}
+
+export function buildWaterFeeIncomeId(buildingId: string, monthKey: string): string {
+  const safeBld = buildingId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeMonth = monthKey.replace(/[^0-9-]/g, '');
+  return `inc_wtr_${safeBld}_${safeMonth}`;
+}
+
+export function buildElectricityBillExpenseId(buildingId: string, monthKey: string): string {
+  const safeBld = buildingId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeMonth = monthKey.replace(/[^0-9-]/g, '');
+  return `exp_ebill_${safeBld}_${safeMonth}`;
+}
+
+export function buildPropertyManagementExpenseId(buildingId: string, monthKey: string): string {
+  const safeBld = buildingId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeMonth = monthKey.replace(/[^0-9-]/g, '');
+  return `exp_mgmt_${safeBld}_${safeMonth}`;
 }
 
 function parseHistorySortTimestamp(value?: string): number {

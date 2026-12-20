@@ -1,17 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Building2,
+  Car,
   ChevronLeft,
   ChevronRight,
+  Droplets,
   Edit3,
   FileText,
+  Layers,
   Plus,
   RotateCcw,
   Save,
   Trash2,
+  UserCog,
   Wallet,
   Wrench,
-  X,
   Zap,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
@@ -22,10 +26,10 @@ import {
   EXPENSE_CATEGORY_LABELS,
   Expense,
   ExpenseCategory,
+  canEditFinance,
   createSafeId,
   formatVND,
   getActiveRentCycleForDate,
-  isAdminOrSuperAdmin,
   resolveRentForMonth,
 } from '../types';
 import {
@@ -36,6 +40,8 @@ import {
   getLedgerEntryType,
   getLedgerMonthKey,
   getLedgerSourceType,
+  isAutoIncomeSourceType,
+  isEndOfMonthManualSourceType,
   shiftMonthKey,
 } from '../lib/cashflowLedger';
 import { useConfirmDelete } from '../components/ConfirmDeleteModal';
@@ -85,30 +91,35 @@ interface BuildingRowSummary {
 export function CashflowReportPage() {
   const {
     buildings,
+    rooms,
     invoices,
     expenses,
     shareholderReports,
     activeAccount,
-    activePermissions,
     addExpense,
     updateExpense,
     deleteExpense,
     syncBuildingMasterRentExpenseDocs,
     saveMasterRentOverride,
     resetMasterRentToContract,
+    saveElectricityOverride,
+    resetElectricityToAuto,
+    resetMaintenanceOverride,
+    saveAutoIncomeOverride,
+    resetAutoIncomeToFormula,
+    saveEndOfMonthExpense,
     showToast,
   } = useStore();
   const { requestConfirm } = useConfirmDelete();
 
-  const canModify =
-    isAdminOrSuperAdmin(activeAccount) ||
-    activePermissions.overview.viewProfitAndExpenses;
+  const canEdit = canEditFinance(activeAccount);
 
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthKey());
   const [isAllMonths, setIsAllMonths] = useState(false);
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>('all');
   const [detailBuildingId, setDetailBuildingId] = useState<string | null>(null);
   const syncedRentSigRef = useRef<Set<string>>(new Set());
+  const addFormContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Add / Edit form state inside detail modal
   const [showAddForm, setShowAddForm] = useState(false);
@@ -119,6 +130,10 @@ export function CashflowReportPage() {
   const [formNote, setFormNote] = useState('');
   const [formDate, setFormDate] = useState(() => getTodayIso());
   const [submitting, setSubmitting] = useState(false);
+
+  // Quick inline drafts for the 2 end-of-month manual rows (Chi điện & Phí quản lý hộ)
+  const [quickDrafts, setQuickDrafts] = useState<Record<string, string>>({});
+  const [quickSavingId, setQuickSavingId] = useState<string | null>(null);
 
   // Keep selected building valid if list changes
   useEffect(() => {
@@ -131,14 +146,31 @@ export function CashflowReportPage() {
     }
   }, [buildings, selectedBuildingId]);
 
+  // Reset inline form if user leaves detail view
   useEffect(() => {
     if (!detailBuildingId) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDetailBuildingId(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    try {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    } catch {
+      // Ignore scroll errors in embedded frames
+    }
   }, [detailBuildingId]);
+
+  // Smoothly scroll add form into view once mounted after clicking the bottom-right FAB
+  useEffect(() => {
+    if (!showAddForm) return;
+    const id = window.setTimeout(() => {
+      try {
+        addFormContainerRef.current?.scrollIntoView({
+          behavior: 'smooth',
+          block: 'center',
+        });
+      } catch {
+        // Ignore scroll errors in embedded frames
+      }
+    }, 30);
+    return () => window.clearTimeout(id);
+  }, [showAddForm]);
 
   const allMonthKeys = useMemo(
     () => getAllCashflowMonthKeys(expenses, invoices, shareholderReports),
@@ -158,7 +190,8 @@ export function CashflowReportPage() {
           expenses,
           bld,
           invoices,
-          selectedMonth
+          selectedMonth,
+          rooms
         );
         return {
           building: bld,
@@ -188,13 +221,35 @@ export function CashflowReportPage() {
       const combinedRows: Expense[] = [];
 
       for (const mk of bldMonths) {
-        const s = getBuildingMonthCashflowSummary(expenses, bld, invoices, mk);
+        const s = getBuildingMonthCashflowSummary(expenses, bld, invoices, mk, rooms);
         totalIncome += s.totalIncome;
         totalExpense += s.totalExpense;
         autoElecAmount += s.autoElectricityAmount;
         masterRentAmount += s.autoMasterRentAmount;
         maintenanceAmount += s.maintenanceTotal;
-        combinedRows.push(...s.allRows);
+        const rowsForMonth = s.allRows.filter((r) => {
+          const rSrc = getLedgerSourceType(r);
+          if (rSrc === 'master_rent_auto' && r.amount === 0 && !r.overrideRent) return false;
+          if (rSrc === 'service_fee_auto' && r.amount === 0 && !r.overrideServiceFee) return false;
+          if (rSrc === 'parking_fee_auto' && r.amount === 0 && !r.overrideParkingFee) return false;
+          if (rSrc === 'water_fee_auto' && r.amount === 0 && !r.overrideWaterFee) return false;
+          if (isEndOfMonthManualSourceType(rSrc) && r.amount === 0) return false;
+          return true;
+        });
+        combinedRows.push(...rowsForMonth);
+      }
+
+      if (combinedRows.length === 0) {
+        const fallbackMonth = getBuildingMonthCashflowSummary(
+          expenses,
+          bld,
+          invoices,
+          getCurrentMonthKey(),
+          rooms
+        );
+        if (fallbackMonth.autoMasterRent.entry) {
+          combinedRows.push(fallbackMonth.autoMasterRent.entry);
+        }
       }
 
       combinedRows.sort(
@@ -216,11 +271,11 @@ export function CashflowReportPage() {
         rows: combinedRows,
       };
     });
-  }, [visibleBuildings, isAllMonths, selectedMonth, expenses, invoices, shareholderReports]);
+  }, [visibleBuildings, isAllMonths, selectedMonth, expenses, invoices, shareholderReports, rooms]);
 
   // Silently persist non-overridden master_rent_auto docs to Cloud Firestore once per signature
   useEffect(() => {
-    if (!canModify || visibleBuildings.length === 0) return;
+    if (!canEdit || visibleBuildings.length === 0) return;
     const monthsToCheck = isAllMonths ? allMonthKeys : [selectedMonth];
     for (const bld of visibleBuildings) {
       const pendingMonths: string[] = [];
@@ -239,7 +294,7 @@ export function CashflowReportPage() {
       }
     }
   }, [
-    canModify,
+    canEdit,
     visibleBuildings,
     isAllMonths,
     allMonthKeys,
@@ -259,10 +314,108 @@ export function CashflowReportPage() {
     );
   }, [buildingRows]);
 
-  const activeDetail = useMemo(() => {
+  const activeDetail = useMemo<BuildingRowSummary | null>(() => {
     if (!detailBuildingId) return null;
-    return buildingRows.find((r) => r.building.id === detailBuildingId) || null;
-  }, [detailBuildingId, buildingRows]);
+    const fromVisible = buildingRows.find((r) => r.building.id === detailBuildingId);
+    if (fromVisible) return fromVisible;
+    const bld = buildings.find((b) => b.id === detailBuildingId);
+    if (!bld) return null;
+
+    if (!isAllMonths) {
+      const s: BuildingMonthCashflowSummary = getBuildingMonthCashflowSummary(
+        expenses,
+        bld,
+        invoices,
+        selectedMonth,
+        rooms
+      );
+      return {
+        building: bld,
+        totalIncome: s.totalIncome,
+        totalExpense: s.totalExpense,
+        netProfit: s.netProfit,
+        rowCount: s.rowCount,
+        autoElecAmount: s.autoElectricityAmount,
+        masterRentAmount: s.autoMasterRentAmount,
+        maintenanceAmount: s.maintenanceTotal,
+        rows: s.allRows,
+      };
+    }
+
+    const bldMonths = getAllCashflowMonthKeys(
+      expenses,
+      invoices,
+      shareholderReports,
+      bld.id
+    );
+    let totalIncome = 0;
+    let totalExpense = 0;
+    let autoElecAmount = 0;
+    let masterRentAmount = 0;
+    let maintenanceAmount = 0;
+    const combinedRows: Expense[] = [];
+
+    for (const mk of bldMonths) {
+      const s = getBuildingMonthCashflowSummary(expenses, bld, invoices, mk, rooms);
+      totalIncome += s.totalIncome;
+      totalExpense += s.totalExpense;
+      autoElecAmount += s.autoElectricityAmount;
+      masterRentAmount += s.autoMasterRentAmount;
+      maintenanceAmount += s.maintenanceTotal;
+      const rowsForMonth = s.allRows.filter((r) => {
+        const rSrc = getLedgerSourceType(r);
+        if (rSrc === 'master_rent_auto' && r.amount === 0 && !r.overrideRent) return false;
+        if (rSrc === 'service_fee_auto' && r.amount === 0 && !r.overrideServiceFee) return false;
+        if (rSrc === 'parking_fee_auto' && r.amount === 0 && !r.overrideParkingFee) return false;
+        if (rSrc === 'water_fee_auto' && r.amount === 0 && !r.overrideWaterFee) return false;
+        if (isEndOfMonthManualSourceType(rSrc) && r.amount === 0) return false;
+        return true;
+      });
+      combinedRows.push(...rowsForMonth);
+    }
+
+    if (combinedRows.length === 0) {
+      const fallbackMonth = getBuildingMonthCashflowSummary(
+        expenses,
+        bld,
+        invoices,
+        getCurrentMonthKey(),
+        rooms
+      );
+      if (fallbackMonth.autoMasterRent.entry) {
+        combinedRows.push(fallbackMonth.autoMasterRent.entry);
+      }
+    }
+
+    combinedRows.sort(
+      (a, b) =>
+        (b.expenseDate || b.monthKey || '').localeCompare(
+          a.expenseDate || a.monthKey || ''
+        ) || (b.id || '').localeCompare(a.id || '')
+    );
+
+    return {
+      building: bld,
+      totalIncome,
+      totalExpense,
+      netProfit: totalIncome - totalExpense,
+      rowCount: combinedRows.length,
+      autoElecAmount,
+      masterRentAmount,
+      maintenanceAmount,
+      rows: combinedRows,
+    };
+  }, [
+    detailBuildingId,
+    buildingRows,
+    buildings,
+    isAllMonths,
+    selectedMonth,
+    expenses,
+    invoices,
+    shareholderReports,
+    rooms,
+  ]);
 
   const resetForm = () => {
     setShowAddForm(false);
@@ -272,6 +425,7 @@ export function CashflowReportPage() {
     setFormAmountText('');
     setFormNote('');
     setFormDate(getDefaultDateForMonth(isAllMonths ? 'all' : selectedMonth));
+    setQuickDrafts({});
   };
 
   const openBuildingDetail = (buildingId: string) => {
@@ -279,7 +433,19 @@ export function CashflowReportPage() {
     setDetailBuildingId(buildingId);
   };
 
+  const switchDetailBuilding = (buildingId: string) => {
+    if (!buildingId || buildingId === detailBuildingId) return;
+    resetForm();
+    setDetailBuildingId(buildingId);
+  };
+
+  const closeBuildingDetail = () => {
+    resetForm();
+    setDetailBuildingId(null);
+  };
+
   const openAddRow = () => {
+    if (!canEdit) return;
     setEditingEntryId(null);
     setFormType('expense');
     setFormCategory('electricity_water');
@@ -290,15 +456,39 @@ export function CashflowReportPage() {
   };
 
   const openEditRow = (entry: Expense) => {
+    if (!canEdit) return;
     const src = getLedgerSourceType(entry);
     setShowAddForm(false);
     setEditingEntryId(entry.id);
-    setFormType(src === 'master_rent_auto' ? 'expense' : getLedgerEntryType(entry));
-    setFormCategory(src === 'master_rent_auto' ? 'master_rent' : entry.category || 'other');
+    setFormType(
+      src === 'master_rent_auto' || isEndOfMonthManualSourceType(src)
+        ? 'expense'
+        : isAutoIncomeSourceType(src)
+          ? 'income'
+          : getLedgerEntryType(entry)
+    );
+    setFormCategory(
+      src === 'master_rent_auto'
+        ? 'master_rent'
+        : src === 'electricity_auto' || src === 'water_fee_auto' || src === 'electricity_bill_manual'
+          ? 'electricity_water'
+          : src === 'service_fee_auto' || src === 'parking_fee_auto'
+            ? 'rent_service'
+            : src === 'property_management_fee_manual'
+              ? 'management'
+              : src === 'maintenance'
+                ? 'maintenance'
+                : entry.category || 'other'
+    );
     setFormAmountText(
       entry.amount > 0 ? formatMoneyInput(String(Math.round(entry.amount))) : '0'
     );
-    setFormNote(entry.note || (src === 'manual' ? entry.title : ''));
+    const rawNote = entry.note || (src === 'manual' ? entry.title : '');
+    setFormNote(
+      src === 'master_rent_auto' && rawNote === 'Chưa có chu kỳ áp dụng — bấm sửa để nhập'
+        ? ''
+        : rawNote
+    );
     setFormDate(
       entry.expenseDate && /^\d{4}-\d{2}-\d{2}$/.test(entry.expenseDate)
         ? entry.expenseDate
@@ -308,16 +498,23 @@ export function CashflowReportPage() {
 
   const handleSaveEntry = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canModify || !activeDetail || submitting) return;
+    if (!canEdit || !activeDetail || submitting) return;
 
     const existing = editingEntryId
       ? activeDetail.rows.find((r) => r.id === editingEntryId)
       : undefined;
-    const isMasterRent = Boolean(
-      existing && getLedgerSourceType(existing) === 'master_rent_auto'
-    );
+    const src = existing ? getLedgerSourceType(existing) : 'manual';
+    const isMasterRent = src === 'master_rent_auto';
+    const isAutoElec = src === 'electricity_auto';
+    const isOtherAutoIncome =
+      src === 'service_fee_auto' || src === 'parking_fee_auto' || src === 'water_fee_auto';
+    const isEndMonthManual = isEndOfMonthManualSourceType(src);
+    const isMaint = src === 'maintenance';
+    const isCanonicalOrAuto =
+      isMasterRent || isAutoElec || isOtherAutoIncome || isEndMonthManual || isMaint;
+
     const amount = parseMoneyInput(formAmountText);
-    if (!isMasterRent && amount <= 0) {
+    if (!isCanonicalOrAuto && amount <= 0) {
       showToast('Vui lòng nhập số tiền lớn hơn 0 đ');
       return;
     }
@@ -326,9 +523,10 @@ export function CashflowReportPage() {
       formDate && /^\d{4}-\d{2}-\d{2}$/.test(formDate)
         ? formDate
         : getDefaultDateForMonth(isAllMonths ? 'all' : selectedMonth);
-    const derivedMonthKey = isMasterRent
-      ? getLedgerMonthKey(existing!) || selectedMonth
-      : cleanDate.slice(0, 7);
+    const derivedMonthKey =
+      isMasterRent || isAutoElec || isOtherAutoIncome || isEndMonthManual
+        ? getLedgerMonthKey(existing!) || selectedMonth
+        : cleanDate.slice(0, 7);
     const catLabel = EXPENSE_CATEGORY_LABELS[formCategory] || 'Khác';
     const cleanNote = formNote.trim();
 
@@ -345,15 +543,47 @@ export function CashflowReportPage() {
           if (res.ok) resetForm();
           return;
         }
-        const isMaint = existing && getLedgerSourceType(existing) === 'maintenance';
+        if (isAutoElec) {
+          const res = await saveElectricityOverride(
+            activeDetail.building,
+            derivedMonthKey,
+            amount,
+            cleanNote
+          );
+          if (res.ok) resetForm();
+          return;
+        }
+        if (isOtherAutoIncome) {
+          const res = await saveAutoIncomeOverride(
+            src,
+            activeDetail.building,
+            derivedMonthKey,
+            amount,
+            cleanNote
+          );
+          if (res.ok) resetForm();
+          return;
+        }
+        if (isEndMonthManual) {
+          const res = await saveEndOfMonthExpense(
+            src,
+            activeDetail.building,
+            derivedMonthKey,
+            amount,
+            cleanNote
+          );
+          if (res.ok) resetForm();
+          return;
+        }
         const res = await updateExpense(editingEntryId, {
           entryType: isMaint ? 'expense' : formType,
           category: isMaint ? 'maintenance' : formCategory,
-          title: isMaint ? existing.title : cleanNote || catLabel,
+          title: isMaint ? existing!.title : cleanNote || catLabel,
           amount,
           expenseDate: cleanDate,
           monthKey: derivedMonthKey,
           note: cleanNote,
+          ...(isMaint ? { overrideMaintenance: true } : {}),
         });
         if (res.ok) resetForm();
       } else {
@@ -378,30 +608,139 @@ export function CashflowReportPage() {
     }
   };
 
-  const handleResetMasterRent = (entry: Expense) => {
-    if (!canModify || !activeDetail) return;
+  const handleQuickSaveEndMonth = async (entry: Expense) => {
+    if (!canEdit || !activeDetail || quickSavingId) return;
+    const src = getLedgerSourceType(entry);
+    if (!isEndOfMonthManualSourceType(src)) return;
     const mk = getLedgerMonthKey(entry) || selectedMonth;
-    const resolved = resolveRentForMonth(activeDetail.building, mk);
-    requestConfirm({
-      title: 'Khôi phục tiền thuê theo HĐ',
-      subtitle: `${activeDetail.building.name} · ${formatMonthKeyVi(mk)}`,
-      targetName:
-        resolved.amount > 0
-          ? `${formatVND(resolved.amount)} (${resolved.note || 'Theo chu kỳ HĐ'})`
-          : '0 đ (tháng ngoài chu kỳ hợp đồng)',
-      tone: 'teal',
-      confirmLabel: 'Đồng ý',
-      cancelLabel: 'Không đồng ý',
-      description:
-        'Bỏ số tiền ghi đè riêng của tháng này và lấy lại đúng giá thuê theo Lộ trình giá thuê hợp đồng trên Cloud Firestore.',
-      onConfirm: async () => {
-        await resetMasterRentToContract(activeDetail.building, mk);
-      },
-    });
+    const raw =
+      quickDrafts[entry.id] !== undefined
+        ? quickDrafts[entry.id]
+        : entry.amount > 0
+          ? String(Math.round(entry.amount))
+          : '0';
+    const nextAmount = parseMoneyInput(raw);
+    setQuickSavingId(entry.id);
+    try {
+      const res = await saveEndOfMonthExpense(
+        src,
+        activeDetail.building,
+        mk,
+        nextAmount,
+        entry.note
+      );
+      if (res.ok) {
+        setQuickDrafts((prev) => {
+          const next = { ...prev };
+          delete next[entry.id];
+          return next;
+        });
+      }
+    } finally {
+      setQuickSavingId(null);
+    }
+  };
+
+  const handleResetAutoRow = (entry: Expense, closeFormAfter = false) => {
+    if (!canEdit || !activeDetail) return;
+    const src = getLedgerSourceType(entry);
+    const mk = getLedgerMonthKey(entry) || selectedMonth;
+
+    if (src === 'master_rent_auto') {
+      const resolved = resolveRentForMonth(activeDetail.building, mk);
+      requestConfirm({
+        title: 'Khôi phục Phí thuê mặt bằng tự động',
+        subtitle: `${activeDetail.building.name} · ${formatMonthKeyVi(mk)}`,
+        targetName:
+          resolved.amount > 0
+            ? `${formatVND(resolved.amount)} (${resolved.note || 'Theo chu kỳ HĐ'})`
+            : '0 đ (tháng ngoài chu kỳ hợp đồng)',
+        tone: 'teal',
+        confirmLabel: 'Đồng ý',
+        cancelLabel: 'Không đồng ý',
+        description:
+          'Bỏ số tiền ghi đè riêng của tháng này và lấy lại đúng giá thuê theo Lộ trình giá thuê hợp đồng trên Cloud Firestore.',
+        onConfirm: async () => {
+          const res = await resetMasterRentToContract(activeDetail.building, mk);
+          if (res.ok && closeFormAfter) resetForm();
+        },
+      });
+      return;
+    }
+
+    if (src === 'electricity_auto') {
+      const autoAmount = Math.max(0, Math.round(Number(entry.autoOriginalAmount) || 0));
+      requestConfirm({
+        title: 'Khôi phục Thu tiền điện tự động',
+        subtitle: `${activeDetail.building.name} · ${formatMonthKeyVi(mk)}`,
+        targetName:
+          autoAmount > 0 ? formatVND(autoAmount) : 'Tính lại theo kWh × đơn giá điện',
+        tone: 'teal',
+        confirmLabel: 'Đồng ý',
+        cancelLabel: 'Không đồng ý',
+        description:
+          'Gỡ cờ ghi đè và tính lại dòng Thu tiền điện theo đúng tổng kWh chốt điện nước × đơn giá điện của tòa nhà.',
+        onConfirm: async () => {
+          const res = await resetElectricityToAuto(activeDetail.building, mk);
+          if (res.ok && closeFormAfter) resetForm();
+        },
+      });
+      return;
+    }
+
+    if (
+      src === 'service_fee_auto' ||
+      src === 'parking_fee_auto' ||
+      src === 'water_fee_auto'
+    ) {
+      const autoAmount = Math.max(0, Math.round(Number(entry.autoOriginalAmount) || 0));
+      const label =
+        src === 'service_fee_auto'
+          ? 'Phí dịch vụ'
+          : src === 'parking_fee_auto'
+            ? 'Phí xe'
+            : 'Thu tiền nước';
+      requestConfirm({
+        title: `Khôi phục ${label} tự động`,
+        subtitle: `${activeDetail.building.name} · ${formatMonthKeyVi(mk)}`,
+        targetName: formatVND(autoAmount),
+        tone: 'teal',
+        confirmLabel: 'Đồng ý',
+        cancelLabel: 'Không đồng ý',
+        description: `Gỡ cờ ghi đè và tính lại ${label} theo đúng cấu hình tòa nhà & danh sách phòng đang ở.`,
+        onConfirm: async () => {
+          const res = await resetAutoIncomeToFormula(src, activeDetail.building, mk);
+          if (res.ok && closeFormAfter) resetForm();
+        },
+      });
+      return;
+    }
+
+    if (src === 'maintenance') {
+      const autoAmount =
+        entry.autoOriginalAmount !== undefined
+          ? Math.max(0, Math.round(Number(entry.autoOriginalAmount) || 0))
+          : null;
+      requestConfirm({
+        title: 'Khôi phục chi phí bảo trì tự động',
+        subtitle: `${activeDetail.building.name} · ${formatMonthKeyVi(mk)}`,
+        targetName:
+          autoAmount !== null ? formatVND(autoAmount) : 'Theo Báo cáo sự cố & Bảo trì',
+        tone: 'teal',
+        confirmLabel: 'Đồng ý',
+        cancelLabel: 'Không đồng ý',
+        description:
+          'Gỡ cờ ghi đè và lấy lại chi phí gốc từ Báo cáo sự cố & Bảo trì liên kết.',
+        onConfirm: async () => {
+          const res = await resetMaintenanceOverride(entry.id);
+          if (res.ok && closeFormAfter) resetForm();
+        },
+      });
+    }
   };
 
   const handleDeleteEntry = (entry: Expense) => {
-    if (!canModify || !activeDetail) return;
+    if (!canEdit || !activeDetail) return;
     const isMaint = getLedgerSourceType(entry) === 'maintenance';
     requestConfirm({
       title: 'Xác nhận xóa dòng Thu – Chi',
@@ -419,49 +758,147 @@ export function CashflowReportPage() {
     });
   };
 
+  const isEntryOverridden = (entry: Expense): boolean => {
+    const src = getLedgerSourceType(entry);
+    return Boolean(
+      (src === 'electricity_auto' && entry.overrideElectricity) ||
+        (src === 'service_fee_auto' && entry.overrideServiceFee) ||
+        (src === 'parking_fee_auto' && entry.overrideParkingFee) ||
+        (src === 'water_fee_auto' && entry.overrideWaterFee) ||
+        (src === 'master_rent_auto' && entry.overrideRent) ||
+        (src === 'maintenance' && entry.overrideMaintenance)
+    );
+  };
+
   const renderSourceBadge = (entry: Expense) => {
     const src = getLedgerSourceType(entry);
     const type = getLedgerEntryType(entry);
+    const overriddenBadge = isEntryOverridden(entry) ? (
+      <span
+        title="Đã ghi đè riêng tháng này"
+        className="inline-flex items-center px-1 py-px rounded bg-[#FEF3C7] border border-[#F59E0B]/45 text-[#92400E] text-[9px] font-bold leading-tight whitespace-nowrap shrink-0"
+      >
+        Ghi đè
+      </span>
+    ) : null;
+
     if (src === 'electricity_auto') {
       return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[10px] font-bold whitespace-nowrap">
-          <Zap className="w-2.5 h-2.5" />
-          Điện tự động
+        <span className="inline-flex items-center gap-1 shrink-0">
+          <span
+            title="Thu tiền điện tự động"
+            className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[10px] font-bold leading-tight whitespace-nowrap"
+          >
+            <Zap className="w-2.5 h-2.5 shrink-0" />
+            Điện
+          </span>
+          {overriddenBadge}
+        </span>
+      );
+    }
+    if (src === 'service_fee_auto') {
+      return (
+        <span className="inline-flex items-center gap-1 shrink-0">
+          <span
+            title="Phí dịch vụ tự động"
+            className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[10px] font-bold leading-tight whitespace-nowrap"
+          >
+            <Layers className="w-2.5 h-2.5 shrink-0" />
+            DV
+          </span>
+          {overriddenBadge}
+        </span>
+      );
+    }
+    if (src === 'parking_fee_auto') {
+      return (
+        <span className="inline-flex items-center gap-1 shrink-0">
+          <span
+            title="Phí xe tự động"
+            className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[10px] font-bold leading-tight whitespace-nowrap"
+          >
+            <Car className="w-2.5 h-2.5 shrink-0" />
+            Xe
+          </span>
+          {overriddenBadge}
+        </span>
+      );
+    }
+    if (src === 'water_fee_auto') {
+      return (
+        <span className="inline-flex items-center gap-1 shrink-0">
+          <span
+            title="Thu tiền nước tự động"
+            className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[10px] font-bold leading-tight whitespace-nowrap"
+          >
+            <Droplets className="w-2.5 h-2.5 shrink-0" />
+            Nước
+          </span>
+          {overriddenBadge}
         </span>
       );
     }
     if (src === 'master_rent_auto') {
       return (
-        <span className="inline-flex items-center gap-1 flex-wrap">
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 border border-[#B2E5E8] text-[#0F292E] text-[10px] font-bold whitespace-nowrap">
-            <FileText className="w-2.5 h-2.5 text-[#0FA9B3]" />
-            HĐ tự động
+        <span className="inline-flex items-center gap-1 shrink-0">
+          <span
+            title="Phí thuê mặt bằng theo hợp đồng"
+            className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-slate-100 border border-[#B2E5E8] text-[#0F292E] text-[10px] font-bold leading-tight whitespace-nowrap"
+          >
+            <FileText className="w-2.5 h-2.5 text-[#0FA9B3] shrink-0" />
+            HĐ
           </span>
-          {entry.overrideRent && (
-            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#FEF3C7] border border-[#F59E0B]/45 text-[#92400E] text-[10px] font-bold whitespace-nowrap">
-              Đã ghi đè
-            </span>
-          )}
+          {overriddenBadge}
+        </span>
+      );
+    }
+    if (src === 'electricity_bill_manual') {
+      return (
+        <span
+          title="Nhập tay cuối tháng"
+          className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-amber-50 border border-[#F59E0B]/45 text-amber-800 text-[10px] font-bold leading-tight whitespace-nowrap shrink-0"
+        >
+          <Zap className="w-2.5 h-2.5 text-[#F59E0B] shrink-0" />
+          <span className="hidden sm:inline">Cuối tháng</span>
+          <span className="sm:hidden">CT</span>
+        </span>
+      );
+    }
+    if (src === 'property_management_fee_manual') {
+      return (
+        <span
+          title="Nhập tay cuối tháng"
+          className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-amber-50 border border-[#F59E0B]/45 text-amber-800 text-[10px] font-bold leading-tight whitespace-nowrap shrink-0"
+        >
+          <UserCog className="w-2.5 h-2.5 text-[#F59E0B] shrink-0" />
+          <span className="hidden sm:inline">Cuối tháng</span>
+          <span className="sm:hidden">CT</span>
         </span>
       );
     }
     if (src === 'maintenance') {
       return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold whitespace-nowrap">
-          <Wrench className="w-2.5 h-2.5" />
-          Bảo trì tự động
+        <span className="inline-flex items-center gap-1 shrink-0">
+          <span
+            title="Đồng bộ từ Báo cáo sự cố & Bảo trì"
+            className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold leading-tight whitespace-nowrap"
+          >
+            <Wrench className="w-2.5 h-2.5 shrink-0" />
+            BT
+          </span>
+          {overriddenBadge}
         </span>
       );
     }
     if (type === 'income') {
       return (
-        <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-bold whitespace-nowrap">
+        <span className="inline-flex items-center px-1.5 py-px rounded bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-bold leading-tight whitespace-nowrap shrink-0">
           Thu
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold whitespace-nowrap">
+      <span className="inline-flex items-center px-1.5 py-px rounded bg-slate-100 text-slate-700 text-[10px] font-bold leading-tight whitespace-nowrap shrink-0">
         Chi
       </span>
     );
@@ -471,10 +908,13 @@ export function CashflowReportPage() {
     const existing = editingEntryId
       ? activeDetail?.rows.find((r) => r.id === editingEntryId)
       : undefined;
-    const isMaint = Boolean(existing && getLedgerSourceType(existing) === 'maintenance');
-    const isMasterRent = Boolean(
-      existing && getLedgerSourceType(existing) === 'master_rent_auto'
-    );
+    const src = existing ? getLedgerSourceType(existing) : 'manual';
+    const isMaint = src === 'maintenance';
+    const isMasterRent = src === 'master_rent_auto';
+    const isAutoIncome = isAutoIncomeSourceType(src);
+    const isEndMonthManual = isEndOfMonthManualSourceType(src);
+    const isAutoRow = isMaint || isMasterRent || isAutoIncome;
+    const isLockedType = isAutoRow || isEndMonthManual;
 
     return (
       <form
@@ -486,12 +926,27 @@ export function CashflowReportPage() {
             Ghi đè riêng tiền thuê cho tháng này (có thể nhập <strong>0</strong> nếu được miễn). Số đã sửa sẽ được giữ nguyên khi tải lại trang hoặc đổi chu kỳ HĐ.
           </p>
         )}
+        {isAutoIncome && (
+          <p className="text-[11px] font-medium text-[#0B8A93] leading-snug">
+            Ghi đè riêng <strong>{existing?.title}</strong> cho tháng này (có thể nhập <strong>0</strong>). Số ghi đè luôn được giữ nguyên cho tới khi bấm <strong>Khôi phục tự động</strong>.
+          </p>
+        )}
+        {isEndMonthManual && (
+          <p className="text-[11px] font-medium text-amber-800 leading-snug">
+            Nhập số tiền <strong>{existing?.title}</strong> thực tế cuối tháng (có thể nhập <strong>0</strong>). Tự động cộng vào Tổng chi, Lãi/Lỗ ròng và Cổ đông.
+          </p>
+        )}
+        {isMaint && (
+          <p className="text-[11px] font-medium text-amber-800 leading-snug">
+            Ghi đè chi phí bảo trì cho dòng này trên báo cáo Thu – Chi (có thể nhập <strong>0</strong>). Báo cáo sự cố gốc được giữ nguyên để có thể <strong>Khôi phục tự động</strong> bất kỳ lúc nào.
+          </p>
+        )}
         {/* Row 1: Loại · Hạng mục · Số tiền VNĐ */}
         <div className="grid grid-cols-[88px_minmax(0,1fr)] sm:grid-cols-[96px_minmax(0,1fr)_minmax(130px,0.9fr)] gap-2 min-w-0">
           <select
             aria-label="Loại thu hoặc chi"
             value={formType}
-            disabled={isMaint || isMasterRent}
+            disabled={isLockedType}
             onChange={(e) => {
               const next = e.target.value as CashflowEntryType;
               setFormType(next);
@@ -508,7 +963,7 @@ export function CashflowReportPage() {
           <select
             aria-label="Hạng mục"
             value={formCategory}
-            disabled={isMaint || isMasterRent}
+            disabled={isLockedType}
             onChange={(e) => setFormCategory(e.target.value as ExpenseCategory)}
             className="w-full min-w-0 min-h-[38px] px-2 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-xs text-slate-800 truncate disabled:bg-slate-100 focus:outline-none focus:border-[#0FA9B3]"
           >
@@ -529,12 +984,12 @@ export function CashflowReportPage() {
               onChange={(e) => {
                 const digits = e.target.value.replace(/\D/g, '');
                 setFormAmountText(
-                  digits === '0' && isMasterRent
+                  digits === '0' && isLockedType
                     ? '0'
                     : formatMoneyInput(e.target.value)
                 );
               }}
-              placeholder={isMasterRent ? '0' : 'Số tiền...'}
+              placeholder={isLockedType ? '0' : 'Số tiền...'}
               className="w-full min-w-0 min-h-[38px] pl-2.5 pr-10 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-xs sm:text-sm font-bold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
             />
             <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400 pointer-events-none">
@@ -551,9 +1006,9 @@ export function CashflowReportPage() {
             value={formNote}
             onChange={(e) => setFormNote(e.target.value)}
             placeholder={
-              isMasterRent
-                ? 'Lý do điều chỉnh riêng tháng này...'
-                : 'Ghi chú ngắn (vd: Đóng tiền điện lực, mua bếp từ...)'
+              isLockedType
+                ? 'Ghi chú / lý do điều chỉnh tháng này...'
+                : 'Ghi chú ngắn (vd: Mua thiết bị, vệ sinh...)'
             }
             className="w-full min-w-0 min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-xs text-slate-800 focus:outline-none focus:border-[#0FA9B3]"
           />
@@ -561,41 +1016,529 @@ export function CashflowReportPage() {
             type="date"
             aria-label="Ngày phát sinh"
             value={formDate}
-            disabled={isMasterRent}
+            disabled={isMasterRent || isAutoIncome || isEndMonthManual}
             onChange={(e) => setFormDate(e.target.value)}
             className="w-full min-w-0 min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white text-xs text-slate-800 tabular-nums disabled:bg-slate-100 focus:outline-none focus:border-[#0FA9B3]"
           />
         </div>
 
-        <div className="flex items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={resetForm}
-            className="min-h-[34px] px-3 py-1 rounded-lg border border-[#D9EFF1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600"
-          >
-            Hủy
-          </button>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="min-h-[34px] px-4 py-1 rounded-lg bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>
-              {submitting
-                ? 'Đang lưu...'
-                : isMasterRent
-                  ? 'Lưu ghi đè'
-                  : isEditMode
-                    ? 'Cập nhật'
-                    : 'Lưu dòng'}
-            </span>
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            {isEditMode && isAutoRow && existing && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => handleResetAutoRow(existing, true)}
+                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-[#B2E5E8] bg-white hover:bg-[#E6F7F8] disabled:opacity-50 text-[#0B8A93] text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Khôi phục tự động</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={resetForm}
+              className="min-h-[34px] px-3 py-1 rounded-lg border border-[#D9EFF1] bg-white hover:bg-slate-50 text-xs font-semibold text-slate-600"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="min-h-[34px] px-4 py-1 rounded-lg bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>
+                {submitting
+                  ? 'Đang lưu...'
+                  : isAutoRow
+                    ? 'Lưu ghi đè'
+                    : isEndMonthManual
+                      ? 'Lưu tháng'
+                      : isEditMode
+                        ? 'Cập nhật'
+                        : 'Lưu dòng'}
+              </span>
+            </button>
+          </div>
         </div>
       </form>
     );
   };
+
+  // Dedicated Full Page View for a single building's monthly Cashflow detail
+  if (activeDetail) {
+    const resolvedSubtitle = (() => {
+      if (isAllMonths) {
+        const activeCycle = getActiveRentCycleForDate(activeDetail.building.rentCycles);
+        return activeCycle
+          ? ` · Giá thuê hiện tại: ${formatVND(activeCycle.rentAmount)}`
+          : '';
+      }
+      const resolved = resolveRentForMonth(activeDetail.building, selectedMonth);
+      return resolved.amount > 0 ? ` · Giá thuê HĐ: ${formatVND(resolved.amount)}` : '';
+    })();
+
+    return (
+      <div className="min-h-screen space-y-3 min-w-0 max-w-full pb-28 md:pb-24">
+        {/* Full Page Compact Header with Quick Building Switcher */}
+        <div className="zin-card p-3 sm:p-3.5 space-y-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={closeBuildingDetail}
+              aria-label="Quay lại Báo cáo Thu – Chi"
+              className="min-h-[38px] px-2.5 sm:px-3 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] hover:bg-[#E6F7F8] text-[#0F292E] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+            >
+              <ArrowLeft className="w-4 h-4 text-[#0FA9B3]" />
+              <span>Quay lại</span>
+            </button>
+
+            <div className="relative flex-1 min-w-0 flex items-center">
+              <Building2 className="w-4 h-4 text-[#0FA9B3] absolute left-2.5 pointer-events-none shrink-0" />
+              <select
+                aria-label="Chọn tòa nhà"
+                value={activeDetail.building.id}
+                onChange={(e) => switchDetailBuilding(e.target.value)}
+                className="w-full min-w-0 min-h-[38px] pl-8 pr-7 py-1 rounded-xl border border-[#B2E5E8] bg-white hover:bg-[#F4FAFB] text-sm sm:text-base font-bold text-[#0F292E] truncate focus:outline-none focus:border-[#0FA9B3] transition-colors"
+              >
+                {buildings.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-500 truncate tabular-nums">
+            {isAllMonths
+              ? `Tất cả (${allMonthKeys.length} tháng)`
+              : formatMonthKeyVi(selectedMonth)}{' '}
+            · Điện: {formatVND(activeDetail.building.defaultElecPrice || 0)}/kWh
+            {resolvedSubtitle}
+          </p>
+
+          {/* Inline Month Switcher inside Full Page View */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 min-w-0">
+            <button
+              type="button"
+              aria-label="Tháng trước"
+              onClick={() => {
+                setIsAllMonths(false);
+                resetForm();
+                setSelectedMonth((prev) => shiftMonthKey(prev, -1));
+              }}
+              className="min-w-[36px] min-h-[36px] rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-700 flex items-center justify-center shrink-0"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <input
+              type="month"
+              aria-label="Chọn tháng năm"
+              value={selectedMonth}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                setIsAllMonths(false);
+                resetForm();
+                setSelectedMonth(e.target.value);
+              }}
+              className={`min-h-[36px] px-2.5 py-1 rounded-xl border text-xs sm:text-sm font-semibold tabular-nums min-w-0 flex-1 sm:flex-none sm:w-[160px] focus:outline-none focus:border-[#0FA9B3] ${
+                isAllMonths
+                  ? 'bg-slate-50 border-[#D9EFF1] text-slate-400'
+                  : 'bg-white border-[#B2E5E8] text-[#0F292E]'
+              }`}
+            />
+
+            <button
+              type="button"
+              aria-label="Tháng sau"
+              onClick={() => {
+                setIsAllMonths(false);
+                resetForm();
+                setSelectedMonth((prev) => shiftMonthKey(prev, 1));
+              }}
+              className="min-w-[36px] min-h-[36px] rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-700 flex items-center justify-center shrink-0"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                resetForm();
+                setIsAllMonths((prev) => !prev);
+              }}
+              className={`min-h-[36px] px-3 py-1 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                isAllMonths
+                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                  : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
+              }`}
+            >
+              Tất cả
+            </button>
+
+            <span className="text-[11px] font-semibold text-slate-500 ml-auto hidden sm:inline tabular-nums">
+              {activeDetail.rows.length} dòng ghi nhận
+            </span>
+          </div>
+        </div>
+
+        {/* 3-Column Compact KPI Strip */}
+        <div className="grid grid-cols-3 gap-2 min-w-0">
+          <div className="rounded-xl bg-[#E6F7F8]/80 border border-[#B2E5E8] px-2.5 sm:px-3.5 py-2 min-w-0">
+            <p className="text-[10px] sm:text-[11px] font-semibold text-[#0B8A93]">Tổng thu</p>
+            <p className="text-xs sm:text-base font-extrabold text-[#0FA9B3] tabular-nums truncate mt-0.5">
+              {formatVND(activeDetail.totalIncome)}
+            </p>
+          </div>
+          <div className="rounded-xl bg-white border border-[#D9EFF1] px-2.5 sm:px-3.5 py-2 min-w-0">
+            <p className="text-[10px] sm:text-[11px] font-semibold text-slate-500">Tổng chi</p>
+            <p className="text-xs sm:text-base font-extrabold text-slate-800 tabular-nums truncate mt-0.5">
+              {formatVND(activeDetail.totalExpense)}
+            </p>
+          </div>
+          <div
+            className={`rounded-xl border px-2.5 sm:px-3.5 py-2 min-w-0 ${
+              activeDetail.netProfit >= 0
+                ? 'bg-emerald-50 border-emerald-200'
+                : 'bg-rose-50 border-rose-200'
+            }`}
+          >
+            <p
+              className={`text-[10px] sm:text-[11px] font-semibold ${
+                activeDetail.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
+              }`}
+            >
+              Lãi / Lỗ
+            </p>
+            <p
+              className={`text-xs sm:text-base font-extrabold tabular-nums truncate mt-0.5 ${
+                activeDetail.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'
+              }`}
+            >
+              {activeDetail.netProfit > 0 ? '+' : ''}
+              {formatVND(activeDetail.netProfit)}
+            </p>
+          </div>
+        </div>
+
+        {/* Grouped Compact Spreadsheet Thu & Chi Tables */}
+        {(() => {
+          const incomeRows = activeDetail.rows.filter(
+            (r) => getLedgerEntryType(r) === 'income'
+          );
+          const expenseRows = activeDetail.rows.filter(
+            (r) => getLedgerEntryType(r) === 'expense'
+          );
+
+          const buildCompactMetaLine = (entry: Expense): string => {
+            const src = getLedgerSourceType(entry);
+            const isAutoIncome = isAutoIncomeSourceType(src);
+            const isMasterRent = src === 'master_rent_auto';
+            const isEndMonthManual = isEndOfMonthManualSourceType(src);
+            const periodLabel =
+              isMasterRent || isAutoIncome || isEndMonthManual
+                ? formatMonthKeyVi(getLedgerMonthKey(entry)).replace('Tháng ', 'T')
+                : entry.expenseDate || getLedgerMonthKey(entry);
+            const parts: string[] = [periodLabel];
+
+            if (entry.note && entry.note !== entry.title) {
+              parts.push(entry.note);
+            } else if (isMasterRent && entry.amount === 0) {
+              parts.push('Chưa có chu kỳ giá thuê trong tab Chủ nhà & HĐ');
+            }
+
+            if (isAutoIncome && isEntryOverridden(entry) && entry.autoOriginalAmount !== undefined) {
+              parts.push(`Gốc: ${formatVND(entry.autoOriginalAmount)}`);
+            } else if (isMasterRent && entry.overrideRent) {
+              const orig = resolveRentForMonth(
+                activeDetail.building,
+                getLedgerMonthKey(entry)
+              ).amount;
+              parts.push(`HĐ gốc: ${formatVND(orig)}`);
+            } else if (
+              src === 'maintenance' &&
+              entry.overrideMaintenance &&
+              entry.autoOriginalAmount !== undefined
+            ) {
+              parts.push(`Gốc BT: ${formatVND(entry.autoOriginalAmount)}`);
+            }
+
+            return parts.join(' · ');
+          };
+
+          const renderEntryRow = (entry: Expense) => {
+            const src = getLedgerSourceType(entry);
+            const isIncome = getLedgerEntryType(entry) === 'income';
+            const isAutoIncome = isAutoIncomeSourceType(src);
+            const isMasterRent = src === 'master_rent_auto';
+            const isEndMonthManual = isEndOfMonthManualSourceType(src);
+            const isOverridden = isEntryOverridden(entry);
+            const isEditing = editingEntryId === entry.id;
+
+            if (isEditing) {
+              return (
+                <div key={entry.id} className="p-2 bg-[#F4FAFB]/70">
+                  {renderInlineForm(true)}
+                </div>
+              );
+            }
+
+            const draftVal = quickDrafts[entry.id];
+            const displayDraft =
+              draftVal !== undefined
+                ? draftVal
+                : entry.amount > 0
+                  ? formatMoneyInput(String(Math.round(entry.amount)))
+                  : '';
+            const isQuickDirty =
+              isEndMonthManual &&
+              draftVal !== undefined &&
+              parseMoneyInput(draftVal) !== entry.amount;
+
+            const compactMeta = buildCompactMetaLine(entry);
+            const rowTint = isAutoIncome
+              ? 'bg-[#E6F7F8]/25 hover:bg-[#E6F7F8]/45'
+              : isMasterRent
+                ? 'bg-[#F4FAFB]/70 hover:bg-[#E6F7F8]/35'
+                : isEndMonthManual
+                  ? 'bg-[#FFFBEB]/60 hover:bg-[#FEF3C7]/45'
+                  : src === 'maintenance'
+                    ? 'bg-amber-50/35 hover:bg-amber-50/60'
+                    : 'bg-white hover:bg-[#F4FAFB]/70';
+
+            return (
+              <div
+                key={entry.id}
+                className={`px-2.5 sm:px-3 py-1.5 sm:py-2 min-w-0 transition-colors ${rowTint}`}
+              >
+                {/* Main 1-line spreadsheet row */}
+                <div className="flex items-center justify-between gap-2 min-w-0 flex-wrap sm:flex-nowrap">
+                  {/* Left: [Badge] + Title */}
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    {renderSourceBadge(entry)}
+                    <span
+                      title={entry.title || EXPENSE_CATEGORY_LABELS[entry.category]}
+                      className="text-xs sm:text-[13px] font-bold text-[#0F292E] truncate min-w-0"
+                    >
+                      {entry.title || EXPENSE_CATEGORY_LABELS[entry.category]}
+                    </span>
+                  </div>
+
+                  {/* Right: Inline input + Save (for 2 end-of-month rows) OR Amount + compact icons */}
+                  {isEndMonthManual && canEdit && !isAllMonths ? (
+                    <div className="flex items-center gap-1 shrink-0 w-full sm:w-auto justify-end mt-1 sm:mt-0">
+                      <div className="relative flex-1 sm:flex-none sm:w-[126px] min-w-0">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          aria-label={`Nhập số tiền ${entry.title}`}
+                          value={displayDraft}
+                          onChange={(e) => {
+                            const digits = e.target.value.replace(/\D/g, '');
+                            setQuickDrafts((prev) => ({
+                              ...prev,
+                              [entry.id]:
+                                digits === '0' ? '0' : formatMoneyInput(e.target.value),
+                            }));
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleQuickSaveEndMonth(entry);
+                            }
+                          }}
+                          placeholder="0"
+                          className="w-full min-w-0 h-[30px] pl-2 pr-5 rounded-lg border border-[#F59E0B]/55 bg-white text-xs font-bold text-[#0F292E] tabular-nums text-right focus:outline-none focus:border-[#0FA9B3]"
+                        />
+                        <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400 pointer-events-none">
+                          đ
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={quickSavingId === entry.id}
+                        onClick={() => void handleQuickSaveEndMonth(entry)}
+                        className={`h-[30px] px-2 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 shrink-0 transition-colors ${
+                          isQuickDirty
+                            ? 'bg-[#0FA9B3] hover:bg-[#0B8A93] text-white'
+                            : 'bg-white border border-[#D9EFF1] hover:bg-[#E6F7F8] text-[#0B8A93]'
+                        }`}
+                      >
+                        <Save className="w-3 h-3" />
+                        <span>{quickSavingId === entry.id ? '...' : 'Lưu'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditRow(entry)}
+                        title="Sửa ghi chú"
+                        aria-label={`Sửa ghi chú ${entry.title}`}
+                        className="h-[30px] w-[30px] rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-500 hover:text-[#0FA9B3] inline-flex items-center justify-center shrink-0"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                      <span
+                        className={`text-xs sm:text-[13px] font-extrabold tabular-nums whitespace-nowrap ${
+                          entry.amount === 0
+                            ? 'text-slate-400'
+                            : isIncome
+                              ? 'text-[#0FA9B3]'
+                              : 'text-slate-800'
+                        }`}
+                      >
+                        {entry.amount === 0
+                          ? formatVND(0)
+                          : `${isIncome ? '+' : '-'}${formatVND(entry.amount)}`}
+                      </span>
+
+                      {canEdit && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isOverridden && (
+                            <button
+                              type="button"
+                              onClick={() => handleResetAutoRow(entry, false)}
+                              title="Khôi phục tự động"
+                              aria-label={`Khôi phục tự động ${entry.title}`}
+                              className="h-[26px] w-[26px] rounded-md border border-[#B2E5E8] bg-white hover:bg-[#E6F7F8] text-[#0B8A93] inline-flex items-center justify-center"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openEditRow(entry)}
+                            title="Sửa"
+                            aria-label={`Sửa ${entry.title}`}
+                            className="h-[26px] w-[26px] rounded-md border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-500 hover:text-[#0FA9B3] inline-flex items-center justify-center"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                          </button>
+                          {!isMasterRent && !isAutoIncome && !isEndMonthManual && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteEntry(entry)}
+                              title="Xóa"
+                              aria-label={`Xóa ${entry.title}`}
+                              className="h-[26px] w-[26px] rounded-md border border-[#D9EFF1] bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 inline-flex items-center justify-center"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Single compact truncated formula/note line */}
+                {compactMeta && (
+                  <p
+                    title={compactMeta}
+                    className="text-[10px] sm:text-[11px] text-slate-500 truncate mt-0.5 tabular-nums leading-tight"
+                  >
+                    {compactMeta}
+                  </p>
+                )}
+              </div>
+            );
+          };
+
+          return (
+            <div className="zin-card p-3 sm:p-3.5 space-y-3 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Wallet className="w-4 h-4 text-[#0FA9B3] shrink-0" />
+                  <h2 className="text-sm font-bold text-[#0F292E] truncate">
+                    Bảng Thu – Chi chi tiết
+                  </h2>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[10px] font-semibold">
+                    <Zap className="w-2.5 h-2.5" />
+                    Tự động
+                  </span>
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-amber-50 border border-[#F59E0B]/45 text-amber-800 text-[10px] font-semibold">
+                    <UserCog className="w-2.5 h-2.5 text-[#F59E0B]" />
+                    Cuối tháng
+                  </span>
+                </div>
+              </div>
+
+              {canEdit && showAddForm && (
+                <div ref={addFormContainerRef} className="min-w-0">
+                  {renderInlineForm(false)}
+                </div>
+              )}
+
+              {/* Section 1: Thu */}
+              <div className="space-y-1.5 min-w-0">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wide text-[#0B8A93]">
+                    Các dòng Thu ({incomeRows.length})
+                  </span>
+                  <span className="text-xs sm:text-[13px] font-extrabold text-[#0FA9B3] tabular-nums">
+                    +{formatVND(activeDetail.totalIncome)}
+                  </span>
+                </div>
+                {incomeRows.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#D9EFF1] px-4 py-4 text-center text-xs text-slate-500">
+                    Chưa có dòng Thu nào trong kỳ này.
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-[#D9EFF1] overflow-hidden divide-y divide-slate-100 bg-white min-w-0">
+                    {incomeRows.map(renderEntryRow)}
+                  </div>
+                )}
+              </div>
+
+              {/* Section 2: Chi */}
+              <div className="space-y-1.5 pt-1 min-w-0">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wide text-slate-700">
+                    Các dòng Chi ({expenseRows.length})
+                  </span>
+                  <span className="text-xs sm:text-[13px] font-extrabold text-slate-800 tabular-nums">
+                    -{formatVND(activeDetail.totalExpense)}
+                  </span>
+                </div>
+                {expenseRows.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[#D9EFF1] px-4 py-4 text-center text-xs text-slate-500">
+                    Chưa có dòng Chi nào trong kỳ này.
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-[#D9EFF1] overflow-hidden divide-y divide-slate-100 bg-white min-w-0">
+                    {expenseRows.map(renderEntryRow)}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Fixed Floating Action Button (+ Thêm) at bottom-right above mobile bottom nav */}
+        {canEdit && !showAddForm && (
+          <button
+            type="button"
+            onClick={openAddRow}
+            aria-label="Thêm dòng Thu hoặc Chi"
+            className="fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-6 z-30 min-h-[44px] px-4 rounded-full bg-[#0FA9B3] hover:bg-[#0B8A93] active:scale-[0.98] text-white text-sm font-bold shadow-[0_6px_20px_rgba(15,169,179,0.4)] inline-flex items-center gap-1.5 transition-all"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            <span>Thêm</span>
+          </button>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 min-w-0 max-w-full">
@@ -606,7 +1549,7 @@ export function CashflowReportPage() {
           <span className="truncate">Báo cáo Thu – Chi & Lãi/Lỗ</span>
         </h1>
         <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-          Theo dõi dòng tiền từng tòa nhà theo tháng. Tự động tính Thu tiền điện và liên thông chi phí bảo trì.
+          Tự động tính Thu điện, Phí dịch vụ, Phí xe, Thu nước, Phí thuê mặt bằng và liên thông bảo trì, Chi điện & Phí quản lý hộ.
         </p>
       </div>
 
@@ -691,7 +1634,11 @@ export function CashflowReportPage() {
               : formatMonthKeyVi(selectedMonth)}
           </strong>
         </span>
-        <span className="truncate">Bấm vào dòng tòa nhà để xem, thêm hoặc sửa Thu / Chi</span>
+        <span className="truncate">
+          {canEdit
+            ? 'Bấm vào dòng tòa nhà để xem, thêm hoặc sửa Thu / Chi'
+            : 'Bấm vào dòng tòa nhà để xem chi tiết (chế độ chỉ xem)'}
+        </span>
       </div>
 
       {/* Row-based Building Cashflow Table */}
@@ -901,250 +1848,6 @@ export function CashflowReportPage() {
           </div>
         )}
       </div>
-
-      {/* Building Detail Drawer / Modal */}
-      {activeDetail && (
-        <div
-          className="fixed inset-0 z-50 bg-[#0F292E]/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setDetailBuildingId(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`Chi tiết Thu - Chi ${activeDetail.building.name}`}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white w-full sm:max-w-2xl rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-xl max-h-[90vh] flex flex-col overflow-hidden min-w-0"
-          >
-            {/* Header */}
-            <div className="px-4 py-3 border-b border-[#D9EFF1] bg-[#F4FAFB] flex items-center justify-between gap-2 shrink-0 min-w-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-[#0FA9B3] text-white flex items-center justify-center shrink-0">
-                  <Wallet className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <h2 className="text-sm sm:text-base font-bold text-[#0F292E] truncate">
-                    {activeDetail.building.name}
-                  </h2>
-                  <p className="text-[11px] text-slate-500 truncate">
-                    {isAllMonths ? 'Tất cả các tháng' : formatMonthKeyVi(selectedMonth)} · Giá điện:{' '}
-                    {formatVND(activeDetail.building.defaultElecPrice || 0)}/kWh
-                    {(() => {
-                      if (isAllMonths) {
-                        const activeCycle = getActiveRentCycleForDate(
-                          activeDetail.building.rentCycles
-                        );
-                        return activeCycle
-                          ? ` · Giá thuê chu kỳ hiện tại: ${formatVND(activeCycle.rentAmount)}`
-                          : '';
-                      }
-                      const resolved = resolveRentForMonth(activeDetail.building, selectedMonth);
-                      return resolved.amount > 0
-                        ? ` · Giá thuê HĐ: ${formatVND(resolved.amount)}`
-                        : '';
-                    })()}
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setDetailBuildingId(null)}
-                aria-label="Đóng chi tiết Thu - Chi"
-                className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center text-slate-500 hover:bg-white shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* 3-Column KPI Strip */}
-            <div className="grid grid-cols-3 gap-2 px-4 py-2.5 border-b border-slate-100 bg-white shrink-0 min-w-0">
-              <div className="rounded-xl bg-[#E6F7F8]/70 border border-[#B2E5E8] px-2.5 py-2 min-w-0">
-                <p className="text-[10px] font-semibold text-[#0B8A93]">Tổng thu</p>
-                <p className="text-xs sm:text-sm font-extrabold text-[#0FA9B3] tabular-nums truncate">
-                  {formatVND(activeDetail.totalIncome)}
-                </p>
-              </div>
-              <div className="rounded-xl bg-slate-50 border border-slate-200 px-2.5 py-2 min-w-0">
-                <p className="text-[10px] font-semibold text-slate-500">Tổng chi</p>
-                <p className="text-xs sm:text-sm font-extrabold text-slate-800 tabular-nums truncate">
-                  {formatVND(activeDetail.totalExpense)}
-                </p>
-              </div>
-              <div
-                className={`rounded-xl border px-2.5 py-2 min-w-0 ${
-                  activeDetail.netProfit >= 0
-                    ? 'bg-emerald-50 border-emerald-200'
-                    : 'bg-rose-50 border-rose-200'
-                }`}
-              >
-                <p
-                  className={`text-[10px] font-semibold ${
-                    activeDetail.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-700'
-                  }`}
-                >
-                  Lãi / Lỗ ròng
-                </p>
-                <p
-                  className={`text-xs sm:text-sm font-extrabold tabular-nums truncate ${
-                    activeDetail.netProfit >= 0 ? 'text-emerald-700' : 'text-rose-600'
-                  }`}
-                >
-                  {activeDetail.netProfit > 0 ? '+' : ''}
-                  {formatVND(activeDetail.netProfit)}
-                </p>
-              </div>
-            </div>
-
-            {/* Body */}
-            <div className="p-3 sm:p-4 overflow-y-auto overflow-x-hidden flex-1 space-y-3 min-w-0">
-              {canModify && !showAddForm && (
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-500">
-                    {activeDetail.rows.length} dòng ghi nhận
-                  </span>
-                  <button
-                    type="button"
-                    onClick={openAddRow}
-                    className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-bold inline-flex items-center gap-1.5"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Thêm dòng</span>
-                  </button>
-                </div>
-              )}
-
-              {showAddForm && renderInlineForm(false)}
-
-              {activeDetail.rows.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[#D9EFF1] px-4 py-8 text-center text-xs text-slate-500">
-                  Chưa có dòng Thu / Chi nào trong kỳ này. Bấm <strong>+ Thêm dòng</strong> để ghi nhận.
-                </div>
-              ) : (
-                <div className="space-y-2 min-w-0">
-                  {activeDetail.rows.map((entry) => {
-                    const src = getLedgerSourceType(entry);
-                    const isIncome = getLedgerEntryType(entry) === 'income';
-                    const isAutoElec = src === 'electricity_auto';
-                    const isMasterRent = src === 'master_rent_auto';
-                    const isEditing = editingEntryId === entry.id;
-
-                    if (isEditing) {
-                      return <div key={entry.id}>{renderInlineForm(true)}</div>;
-                    }
-
-                    return (
-                      <div
-                        key={entry.id}
-                        className={`rounded-xl border px-3 py-2.5 flex items-start justify-between gap-2.5 min-w-0 ${
-                          isAutoElec
-                            ? 'bg-[#E6F7F8]/45 border-[#B2E5E8]'
-                            : isMasterRent
-                              ? 'bg-[#F4FAFB] border-[#B2E5E8]'
-                              : src === 'maintenance'
-                                ? 'bg-amber-50/45 border-amber-200/90'
-                                : 'bg-white border-[#D9EFF1]'
-                        }`}
-                      >
-                        <div className="min-w-0 space-y-1 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                            {renderSourceBadge(entry)}
-                            <span className="text-[11px] font-semibold text-slate-500 truncate">
-                              {isAutoElec
-                                ? 'Thu tiền điện'
-                                : EXPENSE_CATEGORY_LABELS[entry.category] || 'Khác'}
-                            </span>
-                            <span className="text-[10px] text-slate-400 tabular-nums">
-                              · {isMasterRent ? formatMonthKeyVi(getLedgerMonthKey(entry)) : entry.expenseDate || getLedgerMonthKey(entry)}
-                            </span>
-                          </div>
-
-                          <p className="text-xs sm:text-sm font-bold text-[#0F292E] break-words leading-snug">
-                            {entry.title || EXPENSE_CATEGORY_LABELS[entry.category]}
-                          </p>
-
-                          {entry.note && entry.note !== entry.title && (
-                            <p className="text-[11px] text-slate-600 break-words">
-                              {entry.note}
-                            </p>
-                          )}
-
-                          {isAutoElec && (
-                            <p className="text-[10px] text-[#0B8A93]">
-                              Tự động từ Chốt điện nước × Đơn giá điện tòa nhà. Nhập tiền điện lực thực tế ở dòng Chi (Điện / Nước / Rác).
-                            </p>
-                          )}
-                          {isMasterRent && (
-                            <p className="text-[10px] text-slate-500 tabular-nums">
-                              {entry.overrideRent
-                                ? `Đã điều chỉnh riêng tháng này${entry.rentCycleLabel ? ` (HĐ gốc: ${formatVND(resolveRentForMonth(activeDetail.building, getLedgerMonthKey(entry)).amount)})` : ''}.`
-                                : 'Tự động lấy từ Lộ trình giá thuê theo chu kỳ trong hồ sơ tòa nhà.'}
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="flex flex-col items-end gap-1.5 shrink-0">
-                          <span
-                            className={`text-xs sm:text-sm font-extrabold tabular-nums whitespace-nowrap ${
-                              isIncome ? 'text-[#0FA9B3]' : 'text-slate-800'
-                            }`}
-                          >
-                            {isIncome ? '+' : '-'}
-                            {formatVND(entry.amount)}
-                          </span>
-
-                          {canModify && !isAutoElec && (
-                            <div className="flex items-center gap-1 flex-wrap justify-end">
-                              {isMasterRent && entry.overrideRent && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleResetMasterRent(entry)}
-                                  className="min-h-[28px] px-2 rounded-lg border border-[#B2E5E8] bg-white hover:bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
-                                >
-                                  <RotateCcw className="w-3 h-3" />
-                                  Khôi phục theo HĐ
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => openEditRow(entry)}
-                                aria-label={`Sửa ${entry.title}`}
-                                className="w-7 h-7 rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-500 hover:text-[#0FA9B3] flex items-center justify-center"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              {!isMasterRent && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteEntry(entry)}
-                                  aria-label={`Xóa ${entry.title}`}
-                                  className="w-7 h-7 rounded-lg border border-[#D9EFF1] bg-white hover:bg-rose-50 text-slate-400 hover:text-rose-600 flex items-center justify-center"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Footer */}
-            <div className="px-4 py-2.5 border-t border-[#D9EFF1] bg-[#F4FAFB] flex justify-end shrink-0">
-              <button
-                type="button"
-                onClick={() => setDetailBuildingId(null)}
-                className="min-h-[40px] px-4 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm font-semibold text-slate-700"
-              >
-                Đóng
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
