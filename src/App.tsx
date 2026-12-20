@@ -17,6 +17,7 @@ import { ResidencePage } from './pages/ResidencePage';
 import { AssetsPage } from './pages/AssetsPage';
 import { DocumentArchivePage } from './pages/DocumentArchivePage';
 import { SeoPortalPage } from './pages/SeoPortalPage';
+import { CashflowReportPage } from './pages/CashflowReportPage';
 import { ShareholdersPage } from './pages/ShareholdersPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -114,6 +115,13 @@ function MainAppContent() {
         (activePermissions.seo?.view ?? activeAccount.role !== 'accountant'))
     ) {
       tabs.push('seo_portal');
+    }
+    if (
+      !isTenantLocked &&
+      (isAdminOrSuperAdmin(activeAccount) ||
+        activePermissions.overview.viewProfitAndExpenses)
+    ) {
+      tabs.push('cashflow_report');
     }
     if (!isTenantLocked && canAccessShareholders) {
       tabs.push('shareholders');
@@ -465,6 +473,10 @@ function MainAppContent() {
           {!isTenantLocked && effectiveTab === 'seo_portal' && permittedTabs.includes('seo_portal') && (
             <SeoPortalPage />
           )}
+          {!isTenantLocked &&
+            !isSeoLocked &&
+            effectiveTab === 'cashflow_report' &&
+            permittedTabs.includes('cashflow_report') && <CashflowReportPage />}
           {!isTenantLocked && !isSeoLocked && effectiveTab === 'shareholders' && (
             <ShareholdersPage
               onBackOverview={

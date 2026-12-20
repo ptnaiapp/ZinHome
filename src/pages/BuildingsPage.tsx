@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   Building2,
+  ChevronRight,
   Clock,
   Droplets,
   FileText,
@@ -31,6 +33,7 @@ import {
 } from '../data/sampleData';
 import { getLocalDocImage } from '../lib/documentStorage';
 import { BuildingDetailModal } from '../components/BuildingDetailModal';
+import { ArchivedBuildingReportModal } from '../components/ArchivedBuildingReportModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { DistrictPicker } from '../components/DistrictPicker';
 import {
@@ -100,10 +103,14 @@ export function BuildingsPage({
   initialOpenCreate,
   onConsumeInitial,
 }: BuildingsPageProps = {}) {
-  const { buildings, rooms, saveBuilding, activePermissions } = useStore();
+  const { buildings, archivedBuildings, rooms, saveBuilding, activePermissions } = useStore();
   const canCreateBuilding = activePermissions.buildings.create;
   const canViewLandlordAndLease = activePermissions.buildings.viewLandlordAndLease;
+  const [lifecycleTab, setLifecycleTab] = useState<'active' | 'archived'>('active');
   const [activeBuildingId, setActiveBuildingId] = useState<string | null>(null);
+  const [inspectingArchivedBuilding, setInspectingArchivedBuilding] = useState<Building | null>(
+    null
+  );
   const [selectedDistrict, setSelectedDistrict] = useState<string>(
     () => loadPersistedNavState().bldDistrict || 'all'
   );
@@ -172,9 +179,22 @@ export function BuildingsPage({
   }, [buildings, rooms]);
 
   const syncedActiveBuilding = useMemo(
-    () => buildings.find((b) => b.id === activeBuildingId) || null,
-    [buildings, activeBuildingId]
+    () =>
+      buildings.find((b) => b.id === activeBuildingId) ||
+      archivedBuildings.find((b) => b.id === activeBuildingId) ||
+      null,
+    [buildings, archivedBuildings, activeBuildingId]
   );
+
+  const filteredArchivedBuildings = useMemo(() => {
+    const normalizedQuery = normalizeSearchText(searchQuery);
+    if (!normalizedQuery) return archivedBuildings;
+    return archivedBuildings.filter((b) => {
+      const district = getEffectiveBuildingDistrict(b);
+      const haystack = [b.name, b.address, district, b.district || ''].filter(Boolean).join(' ');
+      return normalizeSearchText(haystack).includes(normalizedQuery);
+    });
+  }, [archivedBuildings, searchQuery]);
 
   const resetCreateForm = () => {
     setBName('');
@@ -248,13 +268,40 @@ export function BuildingsPage({
   return (
     <div className="space-y-4 sm:space-y-5 min-w-0 max-w-full overflow-x-clip">
       {/* Header */}
-      <div>
-        <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
-          Quản lý Tòa nhà
-        </h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Quản lý hồ sơ chi tiết, hình ảnh, mặt bằng, đơn giá điện nước, chủ nhà, hợp đồng nguyên căn, PCCC và nội quy.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
+            Quản lý Tòa nhà
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Quản lý hồ sơ chi tiết, hình ảnh, mặt bằng, đơn giá điện nước, chủ nhà, hợp đồng nguyên căn, PCCC và nội quy.
+          </p>
+        </div>
+
+        <div className="inline-flex items-center p-1 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] self-start sm:self-auto shrink-0">
+          <button
+            type="button"
+            onClick={() => setLifecycleTab('active')}
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              lifecycleTab === 'active'
+                ? 'bg-[#0FA9B3] text-white shadow-xs'
+                : 'text-slate-600 hover:text-[#0B8A93]'
+            }`}
+          >
+            Đang kinh doanh ({buildings.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setLifecycleTab('archived')}
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              lifecycleTab === 'archived'
+                ? 'bg-[#F59E0B] text-white shadow-xs'
+                : 'text-slate-600 hover:text-amber-700'
+            }`}
+          >
+            Đã lưu trữ ({archivedBuildings.length})
+          </button>
+        </div>
       </div>
 
       {/* Inline Instant Search (Left) + Add Building Button (Right) */}
@@ -297,15 +344,124 @@ export function BuildingsPage({
         )}
       </div>
 
-      {/* Quick District Filter Bar */}
-      <DistrictFilterBar
-        buildings={buildings}
-        selectedDistrict={selectedDistrict}
-        onSelectDistrict={setSelectedDistrict}
-      />
+      {/* Quick District Filter Bar (active tab only) */}
+      {lifecycleTab === 'active' && (
+        <DistrictFilterBar
+          buildings={buildings}
+          selectedDistrict={selectedDistrict}
+          onSelectDistrict={setSelectedDistrict}
+        />
+      )}
 
       {/* Buildings Grid */}
-      {buildings.length === 0 ? (
+      {lifecycleTab === 'archived' ? (
+        filteredArchivedBuildings.length === 0 ? (
+          <div className="zin-card p-10 text-center space-y-2.5">
+            <Archive className="w-10 h-10 text-[#F59E0B]/70 mx-auto" />
+            <h2 className="text-base font-bold text-[#0F292E]">
+              {searchQuery.trim()
+                ? `Không tìm thấy tòa nhà đã lưu trữ phù hợp với "${searchQuery.trim()}"`
+                : 'Chưa có tòa nhà nào đã trả nhà / lưu trữ'}
+            </h2>
+            <p className="text-sm text-slate-500 max-w-md mx-auto">
+              Khi Admin kết thúc HĐ / trả nhà trong tab Chủ nhà &amp; HĐ, tòa nhà sẽ được chốt tổng kết gọn và chuyển vào mục này để không làm nặng tốc độ tải dữ liệu hằng ngày.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3 min-w-0">
+            {filteredArchivedBuildings.map((bld) => {
+              const s = bld.archivedSummary;
+              const districtLabel = getEffectiveBuildingDistrict(bld);
+              const totalCapital = s?.totalCapital ?? Math.max(0, Number(bld.totalCapital) || 0);
+              const masterDeposit =
+                s?.masterDeposit ?? Math.max(0, Number(bld.masterDeposit) || 0);
+              const cumProfit = s?.cumulativeProfit ?? 0;
+              const roi = s?.roiPercent ?? null;
+              const isLoss = cumProfit < 0;
+              const formatIsoVn = (iso?: string) => {
+                if (!iso) return '—';
+                const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+                return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+              };
+
+              return (
+                <article
+                  key={bld.id}
+                  onClick={() => setInspectingArchivedBuilding(bld)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setInspectingArchivedBuilding(bld);
+                    }
+                  }}
+                  className="zin-card p-4 space-y-3 cursor-pointer hover:border-[#F59E0B]/70 transition-all min-w-0"
+                >
+                  <div className="flex items-start justify-between gap-2 min-w-0">
+                    <div className="min-w-0">
+                      <h2 className="text-sm sm:text-base font-bold text-[#0F292E] truncate">
+                        {bld.name}
+                      </h2>
+                      <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums truncate">
+                        {districtLabel ? `${districtLabel} · ` : ''}
+                        {s ? `${formatIsoVn(s.startDate)} → ${formatIsoVn(s.endDate)}` : 'Đã thanh lý'}
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold whitespace-nowrap shrink-0">
+                      Đã lưu trữ
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                    <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] p-2.5 min-w-0">
+                      <span className="text-[10px] font-semibold text-slate-500 block">
+                        Tổng vốn đầu tư
+                      </span>
+                      <span className="font-bold text-[#0F292E] truncate block">
+                        {formatVND(totalCapital)}
+                      </span>
+                      <span className="text-[10px] font-semibold text-[#0B8A93] truncate block">
+                        Cọc: {formatVND(masterDeposit)}
+                      </span>
+                    </div>
+                    <div
+                      className={`rounded-xl border p-2.5 min-w-0 ${
+                        isLoss
+                          ? 'bg-rose-50/70 border-rose-200'
+                          : 'bg-[#E6F7F8]/65 border-[#B2E5E8]'
+                      }`}
+                    >
+                      <span className="text-[10px] font-semibold text-slate-600 block">
+                        Lợi nhuận lũy kế
+                      </span>
+                      <span
+                        className={`font-extrabold truncate block ${
+                          isLoss ? 'text-rose-600' : 'text-[#0B8A93]'
+                        }`}
+                      >
+                        {cumProfit > 0 ? `+${formatVND(cumProfit)}` : formatVND(cumProfit)}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold truncate block ${
+                          isLoss ? 'text-rose-600' : 'text-[#0B8A93]'
+                        }`}
+                      >
+                        ROI: {roi !== null ? `${roi > 0 ? '+' : ''}${roi.toFixed(2)}%` : '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-1 border-t border-slate-100 flex items-center justify-between text-[11px] font-semibold text-[#0B8A93]">
+                    <span>Xem tổng kết &amp; lịch sử trọn đời</span>
+                    <ChevronRight className="w-4 h-4 shrink-0" />
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )
+      ) : buildings.length === 0 ? (
         <div className="zin-card p-10 text-center space-y-3">
           <Building2 className="w-10 h-10 text-[#0FA9B3] mx-auto" />
           <h2 className="text-base font-bold text-[#0F292E]">Chưa có tòa nhà nào</h2>
@@ -540,11 +696,27 @@ export function BuildingsPage({
         </div>
       )}
 
+      {/* Archived Building Summary & Lazy-Loaded Lifetime History Modal */}
+      {inspectingArchivedBuilding && (
+        <ArchivedBuildingReportModal
+          building={inspectingArchivedBuilding}
+          onClose={() => setInspectingArchivedBuilding(null)}
+          onOpenBuildingProfile={(bld) => {
+            setInspectingArchivedBuilding(null);
+            setActiveBuildingId(bld.id);
+          }}
+        />
+      )}
+
       {/* Building Detail Modal */}
       {syncedActiveBuilding && (
         <BuildingDetailModal
           building={syncedActiveBuilding}
-          roomCount={roomStatsByBuilding.get(syncedActiveBuilding.id)?.total || 0}
+          roomCount={
+            syncedActiveBuilding.archivedSummary?.roomCount ??
+            roomStatsByBuilding.get(syncedActiveBuilding.id)?.total ??
+            0
+          }
           vacantCount={roomStatsByBuilding.get(syncedActiveBuilding.id)?.vacant || 0}
           onClose={() => setActiveBuildingId(null)}
         />

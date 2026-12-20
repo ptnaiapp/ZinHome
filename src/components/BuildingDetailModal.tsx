@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
+  CalendarX2,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -30,13 +32,20 @@ import {
   WaterMode,
   createSafeId,
   formatVND,
+  getActiveRentCycleForDate,
   getBuildingAlerts,
   getDaysUntil,
   getDefaultFloorLabel,
   getEffectiveBuildingDistrict,
   getEffectiveBuildingFloors,
+  getNextDayIso,
+  hasTenantAccountMarkers,
   inferHcmcDistrict,
+  isAdminOrSuperAdmin,
+  isBuildingArchived,
+  isSuperAdminAccount,
   normalizeBuildingFloors,
+  normalizeBuildingRentCycles,
 } from '../types';
 import { useStore } from '../context/StoreContext';
 import {
@@ -134,26 +143,62 @@ export function BuildingDetailModal({
   onClose,
 }: BuildingDetailModalProps) {
   const {
+    activeAccount,
+    accounts,
     buildings,
     rooms,
     saveBuilding,
     updateBuildingSeoCommission,
     quickToggleRoomSeo,
     deleteBuilding,
+    archiveBuilding,
     showToast,
     activePermissions,
   } = useStore();
-  const canEdit = activePermissions.buildings.edit;
-  const canDelete = activePermissions.buildings.delete;
-  const canViewLandlordAndLease = activePermissions.buildings.viewLandlordAndLease;
-  const canAddPccc = activePermissions.buildings.edit || activePermissions.assets.create;
-  const canEditPccc = activePermissions.buildings.edit || activePermissions.assets.edit;
-  const canDeletePccc = activePermissions.buildings.edit || activePermissions.assets.delete;
-  const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
   const liveBuilding = useMemo(
     () => buildings.find((b) => b.id === building.id) || building,
     [buildings, building]
   );
+  const isArchived = isBuildingArchived(liveBuilding);
+  const canArchiveBuilding = isAdminOrSuperAdmin(activeAccount) && !isArchived;
+  const canEdit = activePermissions.buildings.edit && !isArchived;
+  const canDelete = activePermissions.buildings.delete;
+  const canViewLandlordAndLease = activePermissions.buildings.viewLandlordAndLease;
+  const canAddPccc =
+    !isArchived && (activePermissions.buildings.edit || activePermissions.assets.create);
+  const canEditPccc =
+    !isArchived && (activePermissions.buildings.edit || activePermissions.assets.edit);
+  const canDeletePccc =
+    !isArchived && (activePermissions.buildings.edit || activePermissions.assets.delete);
+  const [activeTab, setActiveTab] = useState<DetailTab>(initialTab);
+  const [showArchiveModal, setShowArchiveModal] = useState(false);
+  const [archiveEndDate, setArchiveEndDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [archiveNote, setArchiveNote] = useState('');
+  const [archiving, setArchiving] = useState(false);
+
+  const buildingTenantAccountsCount = useMemo(() => {
+    const roomIds = new Set(
+      rooms.filter((r) => r.buildingId === liveBuilding.id).map((r) => r.id)
+    );
+    return accounts.filter((acc) => {
+      if (isSuperAdminAccount(acc)) return false;
+      if (acc.username.toLowerCase() === 'admin') return false;
+      if (acc.role !== 'tenant' && !hasTenantAccountMarkers(acc)) return false;
+      if (acc.role !== 'tenant') return false;
+      if (acc.linkedBuildingId === liveBuilding.id) return true;
+      if (acc.linkedRoomId && roomIds.has(acc.linkedRoomId)) return true;
+      if (
+        acc.buildingScope === 'specific' &&
+        acc.allowedBuildingIds.length === 1 &&
+        acc.allowedBuildingIds[0] === liveBuilding.id
+      ) {
+        return true;
+      }
+      return false;
+    }).length;
+  }, [accounts, rooms, liveBuilding.id]);
   const [draft, setDraft] = useState<Building>(() => ({
     ...building,
     district: getEffectiveBuildingDistrict(building),
@@ -1871,7 +1916,246 @@ export function BuildingDetailModal({
                     </span>
                   </div>
                 </div>
+
+                {/* Lộ trình giá thuê theo chu kỳ (bậc thang tăng giá) */}
+                {(() => {
+                  const cycles = normalizeBuildingRentCycles(draft.rentCycles);
+                  const activeCycle = getActiveRentCycleForDate(cycles);
+                  const updateCycleAt = (
+                    idx: number,
+                    patch: Partial<(typeof cycles)[number]>
+                  ) => {
+                    const next = cycles.map((c, i) => (i === idx ? { ...c, ...patch } : c));
+                    setDraft({ ...draft, rentCycles: next });
+                  };
+                  const handleAddCycle = () => {
+                    const last = cycles[cycles.length - 1];
+                    const suggestedStart =
+                      last && last.endDate
+                        ? getNextDayIso(last.endDate)
+                        : cycles.length === 0
+                          ? draft.leaseStart || ''
+                          : '';
+                    setDraft({
+                      ...draft,
+                      rentCycles: [
+                        ...cycles,
+                        {
+                          id: createSafeId('rc'),
+                          startDate: suggestedStart,
+                          endDate: '',
+                          rentAmount: 0,
+                        },
+                      ],
+                    });
+                  };
+                  const handleRemoveCycle = (idx: number) => {
+                    if (cycles.length <= 1) return;
+                    setDraft({
+                      ...draft,
+                      rentCycles: cycles.filter((_, i) => i !== idx),
+                    });
+                  };
+
+                  return (
+                    <div className="sm:col-span-2 rounded-2xl border border-[#D9EFF1] bg-[#F9FCFD] p-3 space-y-2.5 min-w-0">
+                      <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                        <div className="min-w-0">
+                          <h4 className="text-xs sm:text-sm font-bold text-[#0F292E]">
+                            Lộ trình giá thuê theo chu kỳ
+                          </h4>
+                          <p className="text-[11px] text-slate-500">
+                            {activeCycle
+                              ? `Giá đang áp dụng: ${formatVND(activeCycle.rentAmount)}/tháng`
+                              : 'Ghi nhận bậc thang tăng giá theo từng giai đoạn hợp đồng.'}
+                          </p>
+                        </div>
+                        {activeCycle && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-lg bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[10px] font-bold whitespace-nowrap shrink-0">
+                            Đang áp dụng
+                          </span>
+                        )}
+                      </div>
+
+                      {cycles.length > 0 && (
+                        <div className="space-y-1.5 min-w-0">
+                          {/* Compact 3-column Header */}
+                          <div
+                            className={`grid gap-1.5 px-1 text-[10px] font-semibold text-slate-500 ${
+                              cycles.length > 1
+                                ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.05fr)_26px]'
+                                : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.05fr)]'
+                            }`}
+                          >
+                            <span>Bắt đầu</span>
+                            <span>Kết thúc</span>
+                            <span className="truncate">Giá thuê (VNĐ)</span>
+                            {cycles.length > 1 && <span className="sr-only">Xóa</span>}
+                          </div>
+
+                          {cycles.map((cycle, idx) => {
+                            const isCurrent = activeCycle?.id === cycle.id;
+                            return (
+                              <div
+                                key={cycle.id}
+                                className={`rounded-xl border p-1.5 space-y-1 min-w-0 transition-colors ${
+                                  isCurrent
+                                    ? 'bg-[#E6F7F8]/45 border-[#0FA9B3]/60'
+                                    : 'bg-white border-[#D9EFF1]'
+                                }`}
+                              >
+                                <div
+                                  className={`grid gap-1.5 items-center min-w-0 ${
+                                    cycles.length > 1
+                                      ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.05fr)_26px]'
+                                      : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.05fr)]'
+                                  }`}
+                                >
+                                  <input
+                                    type="date"
+                                    disabled={!canEdit}
+                                    aria-label={`Ngày bắt đầu chu kỳ ${idx + 1}`}
+                                    value={cycle.startDate}
+                                    onChange={(e) =>
+                                      updateCycleAt(idx, { startDate: e.target.value })
+                                    }
+                                    className="w-full min-w-0 min-h-[36px] px-1 sm:px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-[11px] sm:text-xs text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                                  />
+
+                                  <input
+                                    type="date"
+                                    disabled={!canEdit}
+                                    aria-label={`Ngày kết thúc chu kỳ ${idx + 1}`}
+                                    value={cycle.endDate}
+                                    onChange={(e) =>
+                                      updateCycleAt(idx, { endDate: e.target.value })
+                                    }
+                                    className="w-full min-w-0 min-h-[36px] px-1 sm:px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-[11px] sm:text-xs text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                                  />
+
+                                  <input
+                                    type="text"
+                                    inputMode="numeric"
+                                    disabled={!canEdit}
+                                    aria-label={`Giá thuê VNĐ chu kỳ ${idx + 1}`}
+                                    value={
+                                      cycle.rentAmount > 0
+                                        ? cycle.rentAmount.toLocaleString('vi-VN')
+                                        : ''
+                                    }
+                                    onChange={(e) => {
+                                      const digits = e.target.value.replace(/[^\d]/g, '');
+                                      const parsed = digits
+                                        ? Math.min(1_000_000_000_000, Math.max(0, Number(digits) || 0))
+                                        : 0;
+                                      updateCycleAt(idx, { rentAmount: parsed });
+                                    }}
+                                    placeholder="0"
+                                    className="w-full min-w-0 min-h-[36px] px-1.5 sm:px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-[11px] sm:text-xs font-bold text-[#0F292E] text-right tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                                  />
+
+                                  {cycles.length > 1 && (
+                                    <button
+                                      type="button"
+                                      disabled={!canEdit}
+                                      onClick={() => handleRemoveCycle(idx)}
+                                      aria-label={`Xóa chu kỳ ${idx + 1}`}
+                                      className="w-[26px] h-[30px] rounded-lg flex items-center justify-center text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 transition-colors shrink-0"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                {isCurrent && (
+                                  <div className="flex items-center justify-between px-1">
+                                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#0B8A93]">
+                                      <span className="w-1.5 h-1.5 rounded-full bg-[#0FA9B3]" />
+                                      Đang áp dụng
+                                    </span>
+                                    <span className="text-[10px] font-semibold text-slate-500 tabular-nums">
+                                      Chu kỳ #{idx + 1}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={handleAddCycle}
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl border border-dashed border-[#0FA9B3]/60 bg-white hover:bg-[#E6F7F8] text-[#0B8A93] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Thêm chu kỳ</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
+
+              {/* Archived Read-only Banner or Kết thúc HĐ / Trả nhà Action */}
+              {isArchived && liveBuilding.archivedSummary ? (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/75 p-4 space-y-2 min-w-0">
+                  <div className="flex items-center gap-2 text-sm font-bold text-amber-900">
+                    <Archive className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                    <span>Tòa nhà đã kết thúc HĐ &amp; lưu trữ</span>
+                  </div>
+                  <p className="text-xs text-amber-800 leading-relaxed tabular-nums">
+                    Thời gian vận hành:{' '}
+                    <strong>
+                      {liveBuilding.archivedSummary.startDate} →{' '}
+                      {liveBuilding.archivedSummary.endDate}
+                    </strong>{' '}
+                    · Lợi nhuận lũy kế:{' '}
+                    <strong
+                      className={
+                        liveBuilding.archivedSummary.cumulativeProfit < 0
+                          ? 'text-rose-700'
+                          : 'text-[#0B8A93]'
+                      }
+                    >
+                      {formatVND(liveBuilding.archivedSummary.cumulativeProfit)}
+                    </strong>{' '}
+                    · ROI:{' '}
+                    <strong>
+                      {liveBuilding.archivedSummary.roiPercent !== null
+                        ? `${liveBuilding.archivedSummary.roiPercent > 0 ? '+' : ''}${liveBuilding.archivedSummary.roiPercent.toFixed(2)}%`
+                        : '—'}
+                    </strong>
+                    {liveBuilding.archivedSummary.note ? ` · ${liveBuilding.archivedSummary.note}` : ''}
+                  </p>
+                </div>
+              ) : canArchiveBuilding ? (
+                <div className="rounded-2xl border border-amber-200/90 bg-amber-50/55 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+                  <div className="min-w-0 space-y-0.5">
+                    <h3 className="text-sm font-bold text-[#0F292E] flex items-center gap-1.5">
+                      <CalendarX2 className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                      <span>Kết thúc hợp đồng nguyên căn / Trả nhà</span>
+                    </h3>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Tòa nhà sẽ chuyển sang mục <strong>Đã lưu trữ</strong>, chốt bản tổng kết lợi nhuận/ROI trọn đời và xóa các tài khoản <strong>Người thuê</strong> còn tồn đọng (giữ nguyên toàn bộ lịch sử &amp; tài khoản nội bộ).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArchiveEndDate(new Date().toISOString().slice(0, 10));
+                      setArchiveNote('');
+                      setShowArchiveModal(true);
+                    }}
+                    className="min-h-[42px] px-4 py-2 rounded-xl bg-[#F59E0B] hover:bg-amber-600 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap transition-colors"
+                  >
+                    <Archive className="w-4 h-4 shrink-0" />
+                    <span>Kết thúc HĐ / Trả nhà</span>
+                  </button>
+                </div>
+              ) : null}
 
               {/* Master Lease Files (Images & PDF) */}
               <div className="pt-5 border-t border-slate-100 space-y-3">
@@ -2329,6 +2613,167 @@ export function BuildingDetailModal({
           </div>
         </div>
       </div>
+
+      {/* Archive / Return Building Modal */}
+      {showArchiveModal && canArchiveBuilding && (
+        <div
+          className="fixed inset-0 z-[70] bg-[#0F292E]/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-x-hidden"
+          onClick={() => {
+            if (!archiving) setShowArchiveModal(false);
+          }}
+          role="presentation"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-2xl overflow-hidden"
+          >
+            <div className="px-4 sm:px-5 py-3.5 border-b border-[#E8F4F5] flex items-start justify-between gap-3 bg-amber-50/60">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-200 text-[#F59E0B] flex items-center justify-center shrink-0">
+                  <Archive className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold text-[#0F292E] leading-snug">
+                    Kết thúc HĐ / Trả nhà
+                  </h3>
+                  <p className="text-xs text-slate-600 truncate mt-0.5">{liveBuilding.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={archiving}
+                onClick={() => setShowArchiveModal(false)}
+                aria-label="Đóng"
+                className="min-h-[36px] min-w-[36px] rounded-xl text-slate-500 hover:bg-white/80 flex items-center justify-center shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3.5">
+              <div className="space-y-1">
+                <label
+                  htmlFor="archive-end-date"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Ngày kết thúc / trả nhà
+                </label>
+                <input
+                  id="archive-end-date"
+                  type="date"
+                  value={archiveEndDate}
+                  onChange={(e) => setArchiveEndDate(e.target.value)}
+                  className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-semibold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="archive-note"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Ghi chú thanh lý (không bắt buộc)
+                </label>
+                <textarea
+                  id="archive-note"
+                  rows={2}
+                  value={archiveNote}
+                  onChange={(e) => setArchiveNote(e.target.value)}
+                  placeholder="Ví dụ: Đã nhận lại đủ tiền cọc nguyên căn, bàn giao chìa khóa..."
+                  className="w-full px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
+                />
+              </div>
+
+              <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] p-3 text-xs text-slate-700 space-y-1 leading-relaxed">
+                <p>
+                  • Tiền cọc nguyên căn chốt thu hồi:{' '}
+                  <strong className="text-[#0B8A93] tabular-nums">
+                    {formatVND(Math.max(0, Number(liveBuilding.masterDeposit) || 0))}
+                  </strong>
+                </p>
+                <p>
+                  • Tài khoản <strong>Người thuê</strong> sẽ bị xóa:{' '}
+                  <strong className="text-rose-600 tabular-nums">
+                    {buildingTenantAccountsCount} tài khoản
+                  </strong>{' '}
+                  (giữ nguyên lịch sử văn bản &amp; tài khoản nội bộ).
+                </p>
+                <p>
+                  • Tòa nhà sẽ ẩn khỏi danh sách vận hành và chuyển vào mục{' '}
+                  <strong>Đã lưu trữ</strong>.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-4 sm:px-5 py-3 border-t border-[#E8F4F5] bg-slate-50/70 grid grid-cols-2 sm:flex sm:items-center sm:justify-end gap-2">
+              <button
+                type="button"
+                disabled={archiving}
+                onClick={() => setShowArchiveModal(false)}
+                className="min-h-[42px] px-4 py-2 rounded-xl border border-[#D9EFF1] bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700"
+              >
+                Không đồng ý
+              </button>
+              <button
+                type="button"
+                disabled={archiving || !archiveEndDate}
+                onClick={() => {
+                  const chosenDate = archiveEndDate;
+                  const chosenNote = archiveNote;
+                  requestConfirm({
+                    title: 'Xác nhận Kết thúc HĐ / Trả nhà',
+                    subtitle: liveBuilding.name,
+                    targetName: liveBuilding.name,
+                    tone: 'amber',
+                    changes: [
+                      {
+                        label: 'Trạng thái tòa nhà',
+                        from: 'Đang kinh doanh',
+                        to: `Đã lưu trữ (${chosenDate})`,
+                      },
+                      {
+                        label: 'Tài khoản Người thuê còn lại',
+                        from: `${buildingTenantAccountsCount} tài khoản`,
+                        to: 'Xóa đăng nhập (giữ snapshot lịch sử)',
+                      },
+                    ],
+                    description: (
+                      <>
+                        Hệ thống sẽ chốt bản tổng kết vốn, tiền cọc thu hồi, doanh thu, chi phí,{' '}
+                        <strong>Tổng lợi nhuận lũy kế</strong> và <strong>ROI %</strong> trọn đời
+                        trên Cloud Firestore. Không xóa tài khoản nội bộ.
+                      </>
+                    ),
+                    confirmLabel: 'Đồng ý',
+                    cancelLabel: 'Không đồng ý',
+                    onConfirm: async () => {
+                      setArchiving(true);
+                      try {
+                        const res = await archiveBuilding(liveBuilding.id, {
+                          endDate: chosenDate,
+                          note: chosenNote,
+                        });
+                        if (!res.ok) {
+                          throw new Error(res.error || 'Không thể lưu trữ tòa nhà.');
+                        }
+                        setShowArchiveModal(false);
+                        onClose();
+                      } finally {
+                        setArchiving(false);
+                      }
+                    },
+                  });
+                }}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-[#F59E0B] hover:bg-amber-600 text-white text-sm font-semibold disabled:opacity-60"
+              >
+                {archiving ? 'Đang xử lý...' : 'Đồng ý'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Lightbox for Zooming Slide or Floorplan Image */}
       {zoomImageSrc && (

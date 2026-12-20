@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowLeft,
   Briefcase,
   Building2,
@@ -35,6 +36,8 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { useConfirmDelete } from '../components/ConfirmDeleteModal';
+import { ArchivedBuildingReportModal } from '../components/ArchivedBuildingReportModal';
+import { getBuildingMonthCashflowSummary } from '../lib/cashflowLedger';
 import {
   ACCOUNT_ROLE_META,
   Building,
@@ -426,6 +429,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     isSuperAdmin,
     canAccessShareholders,
     shareholderBuildings,
+    shareholderArchivedBuildings,
     shareholderReports,
     shareholderInvoices,
     shareholderRooms,
@@ -439,6 +443,10 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   const { requestDelete, requestConfirm } = useConfirmDelete();
 
   const initialNav = useMemo(() => loadPersistedNavState(), []);
+  const [lifecycleTab, setLifecycleTab] = useState<'active' | 'archived'>('active');
+  const [inspectingArchivedBuilding, setInspectingArchivedBuilding] = useState<Building | null>(
+    null
+  );
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>(initialNav.shBuilding || '');
   const [selectedMonth, setSelectedMonth] = useState<string>(
     initialNav.shMonth || getCurrentMonthIso()
@@ -478,9 +486,29 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   const [portfolioUserId, setPortfolioUserId] = useState<string>('');
   const [portfolioExpandedOverride, setPortfolioExpandedOverride] = useState<boolean | null>(null);
 
-  // Hard 1-year (365 days) history bounds for shareholder detail date-range filter
+  // Unlimited lifetime history bounds — starts from earliest recorded project/building date
   const todayIso = getTodayDateIso();
-  const minDateIso = useMemo(() => shiftDateIso(todayIso, -365), [todayIso]);
+  const earliestProjectDateIso = useMemo(() => {
+    let earliest = '';
+    const consider = (raw?: string) => {
+      if (!raw) return;
+      const iso = /^\d{4}-\d{2}-\d{2}/.test(raw)
+        ? raw.slice(0, 10)
+        : /^\d{4}-\d{2}$/.test(raw)
+          ? `${raw}-01`
+          : '';
+      if (!iso) return;
+      if (!earliest || iso < earliest) earliest = iso;
+    };
+    shareholderBuildings.forEach((b) => consider(b.leaseStart));
+    shareholderReports.forEach((r) => consider(r.monthKey));
+    shareholderInvoices.forEach((inv) => consider(inv.monthKey));
+    shareholderExpenses.forEach((e) => consider(getExpenseMonthKey(e)));
+    const fallback = `${todayIso.slice(0, 7)}-01`;
+    if (!earliest || earliest > todayIso) return fallback;
+    return earliest;
+  }, [shareholderBuildings, shareholderReports, shareholderInvoices, shareholderExpenses, todayIso]);
+  const minDateIso = '2020-01-01';
 
   // Per-shareholder detail breakdown view (opened by clicking any shareholder name)
   const [detailShareholder, setDetailShareholder] = useState<{
@@ -626,19 +654,13 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     (userId: string, fallbackName: string) => {
       if (!userId) return;
       const latestToday = getTodayDateIso();
-      const latestMin = shiftDateIso(latestToday, -365);
+      const latestMin = '2020-01-01';
       const initialRange = getMonthRangeClamped(selectedMonth, latestMin, latestToday);
       setDetailStartDate(initialRange.start);
       setDetailEndDate(initialRange.end);
       setDetailStartInput(initialRange.start);
       setDetailEndInput(initialRange.end);
-      setDetailDateNotice(
-        initialRange.wasMinClamped
-          ? 'min_clamped'
-          : initialRange.wasMaxClamped
-            ? 'max_clamped'
-            : 'none'
-      );
+      setDetailDateNotice(initialRange.wasMaxClamped ? 'max_clamped' : 'none');
       setDetailBuildingFilter('all');
       setDetailShareholder({ userId, fallbackName });
       try {
@@ -822,7 +844,23 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   );
   const totalManualIncome = activeCashflowSummary.totalIncome;
   const totalManualExpense = activeCashflowSummary.totalExpense;
-  const effectiveMonthRevenue = revenueSummary.totalRevenue + totalManualIncome;
+  const ledgerCashflowForActiveMonth = useMemo(
+    () =>
+      activeBuilding
+        ? getBuildingMonthCashflowSummary(
+            shareholderExpenses,
+            activeBuilding,
+            shareholderInvoices,
+            selectedMonth
+          )
+        : null,
+    [activeBuilding, shareholderExpenses, shareholderInvoices, selectedMonth]
+  );
+
+  const effectiveMonthRevenue =
+    revenueSummary.totalRevenue +
+    totalManualIncome +
+    (ledgerCashflowForActiveMonth?.extraIncomeForShareholders || 0);
 
   const ledgerMaintenanceForMonth = useMemo(
     () =>
@@ -831,14 +869,32 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
         : 0,
     [activeBuilding, shareholderExpenses, selectedMonth]
   );
-  const autoLinkedMaintenanceExtra = useMemo(() => {
-    const manualMaintenance = Math.max(0, Number(activeCashflowSummary.expenseByCategory.maintenance) || 0);
-    return Math.max(0, ledgerMaintenanceForMonth - manualMaintenance);
-  }, [activeCashflowSummary.expenseByCategory.maintenance, ledgerMaintenanceForMonth]);
+  const autoLinkedBreakdown = useMemo(() => {
+    if (!ledgerCashflowForActiveMonth) {
+      return { total: 0, rent: 0, maintenance: 0, other: 0 };
+    }
+    let total = 0;
+    let rent = 0;
+    let maintenance = 0;
+    let other = 0;
+    (Object.keys(ledgerCashflowForActiveMonth.expenseByShareholderKey) as ShareholderExpenseKey[]).forEach(
+      (key) => {
+        const ledgerVal = ledgerCashflowForActiveMonth.expenseByShareholderKey[key] || 0;
+        const manualVal = Math.max(0, Number(activeCashflowSummary.expenseByCategory[key]) || 0);
+        const diff = Math.max(0, ledgerVal - manualVal);
+        total += diff;
+        if (key === 'rent') rent += diff;
+        else if (key === 'maintenance') maintenance += diff;
+        else other += diff;
+      }
+    );
+    return { total, rent, maintenance, other };
+  }, [activeCashflowSummary.expenseByCategory, ledgerCashflowForActiveMonth]);
+  const autoLinkedMaintenanceExtra = autoLinkedBreakdown.total;
 
   const totalExpenses = useMemo(
-    () => totalManualExpense + autoLinkedMaintenanceExtra,
-    [totalManualExpense, autoLinkedMaintenanceExtra]
+    () => totalManualExpense + autoLinkedBreakdown.total,
+    [totalManualExpense, autoLinkedBreakdown.total]
   );
   const nonZeroEntryCount = useMemo(
     () =>
@@ -884,7 +940,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     const bInvoices = shareholderInvoices.filter((inv) => inv.buildingId === bId);
     const bReports = shareholderReports.filter((r) => r.buildingId === bId);
     const bExpenses = shareholderExpenses.filter(
-      (e) => e.buildingId === bId && e.category === 'maintenance'
+      (e) => e.buildingId === bId
     );
 
     const currentMonthKey = getCurrentMonthIso();
@@ -936,10 +992,22 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       } else {
         const repEntries = getShareholderReportEntries(rep);
         const repSum = sumShareholderCashflowEntries(repEntries);
-        const repMaint = Math.max(0, Number(repSum.expenseByCategory.maintenance) || 0);
-        const ledgerMaint = getBuildingLedgerMaintenanceTotal(bExpenses, bId, mKey);
-        mRevenue = baseRevenue + repSum.totalIncome;
-        mExpenses = repSum.totalExpense + Math.max(0, ledgerMaint - repMaint);
+        const monthLedger = getBuildingMonthCashflowSummary(
+          shareholderExpenses,
+          activeBuilding,
+          bInvoices,
+          mKey
+        );
+        let extraLedgerExp = 0;
+        (Object.keys(monthLedger.expenseByShareholderKey) as ShareholderExpenseKey[]).forEach(
+          (key) => {
+            const ledgerVal = monthLedger.expenseByShareholderKey[key] || 0;
+            const repVal = Math.max(0, Number(repSum.expenseByCategory[key]) || 0);
+            extraLedgerExp += Math.max(0, ledgerVal - repVal);
+          }
+        );
+        mRevenue = baseRevenue + repSum.totalIncome + monthLedger.extraIncomeForShareholders;
+        mExpenses = repSum.totalExpense + extraLedgerExp;
       }
 
       if (mRevenue > 0 || mExpenses > 0 || Boolean(rep)) {
@@ -1107,16 +1175,28 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             : computeBuildingMonthlyRevenue(b, bRooms, bInvoices, mKey).totalRevenue;
           const repEntries = getShareholderReportEntries(report);
           const repSum = sumShareholderCashflowEntries(repEntries);
-          const repMaint = Math.max(0, Number(repSum.expenseByCategory.maintenance) || 0);
-          const ledgerMaint = getBuildingLedgerMaintenanceTotal(shareholderExpenses, b.id, mKey);
+          const monthLedger = getBuildingMonthCashflowSummary(
+            shareholderExpenses,
+            b,
+            bInvoices,
+            mKey
+          );
+          let extraLedgerExp = 0;
+          (Object.keys(monthLedger.expenseByShareholderKey) as ShareholderExpenseKey[]).forEach(
+            (key) => {
+              const ledgerVal = monthLedger.expenseByShareholderKey[key] || 0;
+              const repVal = Math.max(0, Number(repSum.expenseByCategory[key]) || 0);
+              extraLedgerExp += Math.max(0, ledgerVal - repVal);
+            }
+          );
           const mRevenue =
             isActiveMonthDraft && isSuperAdmin
               ? effectiveMonthRevenue
-              : baseRevenue + repSum.totalIncome;
+              : baseRevenue + repSum.totalIncome + monthLedger.extraIncomeForShareholders;
           const mExpenses =
             isActiveMonthDraft && isSuperAdmin
               ? totalExpenses
-              : repSum.totalExpense + Math.max(0, ledgerMaint - repMaint);
+              : repSum.totalExpense + extraLedgerExp;
           const mNetProfit = mRevenue - mExpenses;
           const mShareAmount = Math.round(mNetProfit * (percentage / 100));
           const payout = report?.payouts?.[sh.id] || report?.payouts?.[sh.userId];
@@ -1548,6 +1628,163 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     );
   }
 
+  if (lifecycleTab === 'archived' || (!activeBuilding && shareholderArchivedBuildings.length > 0)) {
+    return (
+      <div className="max-w-full overflow-x-clip px-4 py-4 md:px-0 md:py-0 space-y-5">
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#F59E0B] to-amber-600 text-white flex items-center justify-center shadow-sm shrink-0">
+              <Archive className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-xl sm:text-2xl font-bold text-[#0F292E] tracking-tight">
+                Cổ đông &amp; Góp vốn
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-500 mt-0.5 leading-snug">
+                Báo cáo tổng kết và lịch sử xuyên suốt của các tòa nhà đã kết thúc HĐ / trả nhà
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center p-1 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] self-start sm:self-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setLifecycleTab('active')}
+              className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:text-[#0B8A93] transition-colors whitespace-nowrap"
+            >
+              Đang kinh doanh ({shareholderBuildings.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setLifecycleTab('archived')}
+              className="min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#F59E0B] text-white shadow-xs transition-colors whitespace-nowrap"
+            >
+              Đã lưu trữ ({shareholderArchivedBuildings.length})
+            </button>
+          </div>
+        </header>
+
+        {shareholderArchivedBuildings.length === 0 ? (
+          <div className="zin-card p-10 text-center space-y-2.5">
+            <Archive className="w-10 h-10 text-[#F59E0B]/70 mx-auto" />
+            <h2 className="text-base font-bold text-[#0F292E]">
+              Chưa có tòa nhà nào được lưu trữ
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+              Khi Admin kết thúc hợp đồng / trả nhà, bản tổng kết lợi nhuận, ROI % và lịch sử xuyên suốt sẽ tự động xuất hiện tại đây.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+            {shareholderArchivedBuildings.map((bld) => {
+              const s = bld.archivedSummary;
+              const shortName = bld.name.replace('Zin Home — ', '');
+              const district = getEffectiveBuildingDistrict(bld);
+              const totalCapital = s?.totalCapital ?? Math.max(0, Number(bld.totalCapital) || 0);
+              const masterDeposit =
+                s?.masterDeposit ?? Math.max(0, Number(bld.masterDeposit) || 0);
+              const cumProfit = s?.cumulativeProfit ?? 0;
+              const roi = s?.roiPercent ?? null;
+              const isLoss = cumProfit < 0;
+              const ownRow = !isSuperAdmin
+                ? s?.shareholders?.find((sh) => sh.userId === activeAccount.id)
+                : undefined;
+
+              return (
+                <article
+                  key={bld.id}
+                  onClick={() => setInspectingArchivedBuilding(bld)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setInspectingArchivedBuilding(bld);
+                    }
+                  }}
+                  className="zin-card p-4 space-y-3 cursor-pointer hover:border-[#F59E0B]/70 transition-all min-w-0"
+                >
+                  <div className="flex items-start justify-between gap-2 min-w-0">
+                    <div className="min-w-0">
+                      <h2 className="text-sm sm:text-base font-bold text-[#0F292E] truncate">
+                        {shortName}
+                      </h2>
+                      <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums truncate">
+                        {district ? `${district} · ` : ''}
+                        {s ? `${formatDateVn(s.startDate)} → ${formatDateVn(s.endDate)}` : 'Đã thanh lý'}
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-200 text-[10px] font-bold whitespace-nowrap shrink-0">
+                      Đã lưu trữ
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                    <div className="rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] p-2.5 min-w-0">
+                      <span className="text-[10px] font-semibold text-slate-500 block">
+                        Tổng vốn đầu tư
+                      </span>
+                      <span className="font-bold text-[#0F292E] truncate block">
+                        {formatVND(totalCapital)}
+                      </span>
+                      <span className="text-[10px] font-semibold text-[#0B8A93] truncate block">
+                        Cọc: {formatVND(masterDeposit)}
+                      </span>
+                    </div>
+                    <div
+                      className={`rounded-xl border p-2.5 min-w-0 ${
+                        isLoss
+                          ? 'bg-rose-50/70 border-rose-200'
+                          : 'bg-[#E6F7F8]/65 border-[#B2E5E8]'
+                      }`}
+                    >
+                      <span className="text-[10px] font-semibold text-slate-600 block">
+                        {ownRow ? 'LN của bạn' : 'LN lũy kế'}
+                      </span>
+                      <span
+                        className={`font-extrabold truncate block ${
+                          (ownRow ? ownRow.shareProfit : cumProfit) < 0
+                            ? 'text-rose-600'
+                            : 'text-[#0B8A93]'
+                        }`}
+                      >
+                        {formatVND(ownRow ? ownRow.shareProfit : cumProfit)}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold truncate block ${
+                          (ownRow ? ownRow.shareProfit : cumProfit) < 0
+                            ? 'text-rose-600'
+                            : 'text-[#0B8A93]'
+                        }`}
+                      >
+                        ROI:{' '}
+                        {(ownRow ? ownRow.roiPercent : roi) !== null
+                          ? `${(ownRow ? ownRow.roiPercent! : roi!) > 0 ? '+' : ''}${(ownRow ? ownRow.roiPercent! : roi!).toFixed(2)}%`
+                          : '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="pt-1 border-t border-slate-100 flex items-center justify-between text-[11px] font-semibold text-[#0B8A93]">
+                    <span>Xem tổng kết &amp; lịch sử trọn đời</span>
+                    <ChevronRight className="w-4 h-4 shrink-0" />
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        {inspectingArchivedBuilding && (
+          <ArchivedBuildingReportModal
+            building={inspectingArchivedBuilding}
+            onClose={() => setInspectingArchivedBuilding(null)}
+          />
+        )}
+      </div>
+    );
+  }
+
   if (!activeBuilding) {
     return (
       <div className="max-w-full overflow-x-clip px-4 py-8 md:px-0 md:py-12">
@@ -1672,11 +1909,13 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       minDateIso,
       todayIso
     );
+    const oneYearStart = clampDateIso(shiftDateIso(todayIso, -365), minDateIso, todayIso);
     const rangePresets = [
       { key: 'this_month', label: 'Tháng này', start: thisMonthStart, end: todayIso },
       { key: 'prev_month', label: 'Tháng trước', start: prevMonthRange.start, end: prevMonthRange.end },
       { key: '3_months', label: '3 tháng', start: threeMonthsStart, end: todayIso },
-      { key: '1_year', label: '1 năm', start: minDateIso, end: todayIso },
+      { key: '1_year', label: '1 năm', start: oneYearStart, end: todayIso },
+      { key: 'all_time', label: 'Tất cả', start: earliestProjectDateIso, end: todayIso },
     ];
 
     const handleJumpToBuilding = (buildingId: string) => {
@@ -1895,8 +2134,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                   <Calendar className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
                   <span>Lọc lịch sử (dd/mm/yyyy)</span>
                 </span>
-                <span className="text-[11px] font-medium text-slate-400 tabular-nums">
-                  Tối đa 1 năm gần nhất
+                <span className="text-[11px] font-medium text-[#0B8A93] tabular-nums">
+                  Xuyên suốt không giới hạn
                 </span>
               </div>
 
@@ -1963,15 +2202,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                 })}
               </div>
 
-              {detailDateNotice === 'min_clamped' ? (
-                <p
-                  role="status"
-                  className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5 leading-snug"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B] shrink-0 mt-0.5" />
-                  <span>Chỉ hỗ trợ xem lịch sử trong vòng 1 năm gần nhất</span>
-                </p>
-              ) : detailDateNotice === 'max_clamped' ? (
+              {detailDateNotice === 'max_clamped' ? (
                 <p
                   role="status"
                   className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5 leading-snug"
@@ -2632,7 +2863,24 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           </div>
         </div>
 
-        <div className="self-start sm:self-auto shrink-0">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+          <div className="inline-flex items-center p-1 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]">
+            <button
+              type="button"
+              onClick={() => setLifecycleTab('active')}
+              className="min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold bg-[#0FA9B3] text-white shadow-xs transition-colors whitespace-nowrap"
+            >
+              Đang kinh doanh ({shareholderBuildings.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setLifecycleTab('archived')}
+              className="min-h-[34px] px-3 py-1 rounded-lg text-xs font-semibold text-slate-600 hover:text-amber-700 transition-colors whitespace-nowrap"
+            >
+              Đã lưu trữ ({shareholderArchivedBuildings.length})
+            </button>
+          </div>
+
           {isSuperAdmin ? (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200/90 text-amber-800 text-xs font-semibold">
               <Crown className="w-3.5 h-3.5 text-[#F59E0B]" />
@@ -2810,8 +3058,15 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
               >
                 {isLoss ? 'Lỗ' : 'Lãi'} T{formatMonthLabel(selectedMonth)}
               </span>
-              {autoLinkedMaintenanceExtra > 0 && (
-                <span className="text-slate-400">· gồm bảo trì</span>
+              {autoLinkedBreakdown.total > 0 && (
+                <span className="text-slate-400">
+                  ·{' '}
+                  {autoLinkedBreakdown.rent > 0 && autoLinkedBreakdown.maintenance > 0
+                    ? 'gồm thuê HĐ & bảo trì'
+                    : autoLinkedBreakdown.rent > 0
+                      ? 'gồm thuê nhà HĐ'
+                      : 'gồm bảo trì'}
+                </span>
               )}
               {isExpensesDirty && (
                 <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold text-[10px]">
@@ -4113,9 +4368,16 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
               <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B] shrink-0 mt-0.5" />
               <span className="tabular-nums">
                 Đã tự động cộng thêm{' '}
-                <strong className="font-bold">{formatVND(autoLinkedMaintenanceExtra)}</strong> chi
-                phí bảo trì / sửa chữa hạch toán trong kỳ {formatMonthLabel(selectedMonth)} (không
-                cộng trùng với mục Chi · Phí sửa chữa bảo trì bên dưới).
+                <strong className="font-bold">{formatVND(autoLinkedMaintenanceExtra)}</strong> từ sổ
+                Thu – Chi tháng {formatMonthLabel(selectedMonth)}
+                {autoLinkedBreakdown.rent > 0
+                  ? ` (gồm tiền thuê nhà theo HĐ: ${formatVND(autoLinkedBreakdown.rent)})`
+                  : ''}
+                {autoLinkedBreakdown.maintenance > 0
+                  ? `${autoLinkedBreakdown.rent > 0 ? ', ' : ' ('}bảo trì / sửa chữa: ${formatVND(autoLinkedBreakdown.maintenance)}${autoLinkedBreakdown.rent > 0 ? '' : ')'}`
+                  : ''}
+                {autoLinkedBreakdown.rent > 0 && autoLinkedBreakdown.maintenance > 0 ? ')' : ''} —
+                không cộng trùng với các mục đã nhập tay bên dưới.
               </span>
             </div>
           )}

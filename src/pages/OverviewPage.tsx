@@ -21,6 +21,7 @@ import {
   MapPin,
   Megaphone,
   MessageSquareText,
+  Package,
   PieChart,
   Plus,
   Receipt,
@@ -159,6 +160,7 @@ export function OverviewPage({
   const canViewResidence = activePermissions.residence.view;
   const canViewBuildings = activePermissions.buildings.view;
   const canCreateBuilding = activePermissions.buildings.create;
+  const canViewAssets = activePermissions.assets.view;
   const canViewSeoPortal =
     isAdminOrSuperAdmin(activeAccount) ||
     activeAccount.role === 'seo_leader' ||
@@ -1158,25 +1160,14 @@ export function OverviewPage({
     },
     {
       id: 'finance',
-      label: 'Thu chi lãi lỗ',
+      label: 'Thu – Chi & Lãi/Lỗ',
       icon: Wallet,
       boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
       onClick: () => {
-        if (canViewFinance) {
-          setExpBuildingId(
-            selectedBuildingFilter !== 'all'
-              ? selectedBuildingFilter
-              : buildings[0]?.id || ''
-          );
-          setShowExpenseModal(true);
-        } else if (isRegularAdmin) {
-          showToast(
-            canAccessShareholders
-              ? 'Admin không tự động xem thu chi chung. Hãy mở mục Cổ đông để xem tòa nhà được cấp quyền.'
-              : 'Tài khoản Admin không tự động có quyền xem doanh thu, chi phí & lợi nhuận.'
-          );
+        if (canViewFinance || isAdminOrSuperAdmin(activeAccount)) {
+          onNavigate('cashflow_report');
         } else {
-          showToast('Tài khoản chưa được cấp quyền xem chi phí & lợi nhuận.');
+          showToast('Tài khoản chưa được cấp quyền xem Thu – Chi & Lãi/Lỗ.');
         }
       },
     },
@@ -1236,6 +1227,17 @@ export function OverviewPage({
         }
       },
     },
+    ...(canViewAssets
+      ? [
+          {
+            id: 'assets',
+            label: 'Tài sản',
+            icon: Package,
+            boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
+            onClick: () => onNavigate('assets'),
+          },
+        ]
+      : []),
     ...(canAccessShareholders
       ? [
           {

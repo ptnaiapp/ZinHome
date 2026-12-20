@@ -15,6 +15,7 @@ import {
   Link2,
   LogOut,
   Megaphone,
+  Package,
   Plus,
   Receipt,
   Star,
@@ -74,8 +75,9 @@ import {
   hasMeaningfulResidenceDraft,
 } from './MemberResidenceFields';
 import { MemberUnifiedForm, createEmptyMemberDraft } from './MemberUnifiedForm';
+import { AssetGroupCard } from './AssetGroupCard';
 
-export type RoomModalTab = 'edit' | 'members' | 'history';
+export type RoomModalTab = 'edit' | 'members' | 'assets' | 'history';
 
 interface RoomActionModalProps {
   room: Room;
@@ -103,6 +105,7 @@ export function RoomActionModal({
     accounts,
     activeAccount,
     activePermissions,
+    assets,
     residences,
     roomHistories,
     updateRoomPaymentStatus,
@@ -131,6 +134,17 @@ export function RoomActionModal({
   const [copiedBill, setCopiedBill] = useState(false);
   const [showBillingPanel, setShowBillingPanel] = useState(false);
   const [showCheckoutPanel, setShowCheckoutPanel] = useState(false);
+
+  const roomAssetsCount = useMemo(
+    () =>
+      assets.filter(
+        (a) =>
+          a.buildingId === building.id &&
+          a.scope === 'room' &&
+          a.roomId === room.id
+      ).length,
+    [assets, building.id, room.id]
+  );
 
   // Room basic & contract states
   const [code, setCode] = useState(room.code);
@@ -1291,45 +1305,60 @@ export function RoomActionModal({
           </button>
         </div>
 
-        {/* 3 Touch-Friendly Tabs */}
-        <div className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-[#D9EFF1] bg-[#F4FAFB]">
-          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.28fr)_minmax(0,0.72fr)] sm:grid-cols-3 gap-1.5 sm:gap-2">
+        {/* 4 Touch-Friendly Tabs */}
+        <div className="px-2.5 sm:px-5 py-2.5 sm:py-3 border-b border-[#D9EFF1] bg-[#F4FAFB]">
+          <div className="grid grid-cols-4 gap-1 sm:gap-2">
             <button
               type="button"
               onClick={() => setActiveTab('edit')}
-              className={`min-h-[44px] sm:min-h-[46px] min-w-0 px-1.5 sm:px-3 py-2 sm:py-2.5 rounded-xl border text-[11px] sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
+              className={`min-h-[42px] sm:min-h-[46px] min-w-0 px-1 sm:px-2.5 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-all ${
                 activeTab === 'edit'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
                   : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
               }`}
             >
-              <Edit3 className="w-4 h-4 shrink-0 hidden sm:inline" />
-              <span className="truncate">Thông tin & Hợp đồng</span>
+              <Edit3 className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+              <span className="truncate sm:hidden">Thông tin</span>
+              <span className="truncate hidden sm:inline">Thông tin & HĐ</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('members')}
-              className={`min-h-[44px] sm:min-h-[46px] min-w-0 px-1.5 sm:px-3 py-2 sm:py-2.5 rounded-xl border text-[11px] sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
+              className={`min-h-[42px] sm:min-h-[46px] min-w-0 px-1 sm:px-2.5 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-all ${
                 activeTab === 'members'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
                   : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
               }`}
             >
-              <Users className="w-4 h-4 shrink-0 hidden sm:inline" />
-              <span className="truncate">Thành viên, Xe & Tạm trú ({members.length})</span>
+              <Users className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+              <span className="truncate sm:hidden">Ở ({members.length})</span>
+              <span className="truncate hidden sm:inline">Thành viên ({members.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('assets')}
+              className={`min-h-[42px] sm:min-h-[46px] min-w-0 px-1 sm:px-2.5 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+                activeTab === 'assets'
+                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
+                  : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
+              }`}
+            >
+              <Package className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+              <span className="truncate">Tài sản ({roomAssetsCount})</span>
             </button>
 
             <button
               type="button"
               onClick={() => setActiveTab('history')}
-              className={`min-h-[44px] sm:min-h-[46px] min-w-0 px-1.5 sm:px-3 py-2 sm:py-2.5 rounded-xl border text-[11px] sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-all ${
+              className={`min-h-[42px] sm:min-h-[46px] min-w-0 px-1 sm:px-2.5 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-all ${
                 activeTab === 'history'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
                   : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
               }`}
             >
-              <History className="w-4 h-4 shrink-0 hidden sm:inline" />
+              <History className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
               <span className="truncate">Lịch sử ({roomHistoryList.length})</span>
             </button>
           </div>
@@ -3262,6 +3291,35 @@ export function RoomActionModal({
               )}
 
               <div className="pt-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="min-h-[44px] px-4 py-2 rounded-xl border border-[#D9EFF1] text-sm font-medium text-slate-700"
+                >
+                  Đóng
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: TÀI SẢN PHÒNG (ĐỒNG BỘ 2 CHIỀU VỚI TRANG TÀI SẢN TÒA NHÀ & PHÒNG) */}
+          {activeTab === 'assets' && (
+            <div className="space-y-4 min-w-0 max-w-full">
+              <AssetGroupCard
+                embedded
+                buildingId={building.id}
+                buildingName={building.name}
+                scope="room"
+                roomId={room.id}
+                roomCode={code.trim() || room.code}
+                title={`Tài sản phòng ${code.trim() || room.code}`}
+                subtitle="Đồng bộ trực tiếp với trang Tài sản tòa nhà & Phòng"
+                canCreateOverride={activePermissions.assets.create || canEditRoom}
+                canEditOverride={activePermissions.assets.edit || canEditRoom}
+                canDeleteOverride={activePermissions.assets.delete || canEditRoom}
+              />
+
+              <div className="pt-1 flex justify-end">
                 <button
                   type="button"
                   onClick={onClose}

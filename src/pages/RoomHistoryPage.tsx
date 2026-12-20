@@ -896,6 +896,66 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
           </div>
         </div>
 
+        {/* Quick Date-Range Shortcuts (unlimited history) */}
+        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+          {(() => {
+            const pad = (n: number) => String(n).padStart(2, '0');
+            const toIso = (d: Date) =>
+              `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+            const now = new Date();
+            const todayIso = toIso(now);
+            const thisMonthStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+            const prevMonthFirst = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+            const prevMonthLast = new Date(now.getFullYear(), now.getMonth(), 0);
+            const threeMonthsStartDate = new Date(now.getFullYear(), now.getMonth() - 2, 1);
+            const oneYearAgoDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 365);
+
+            const presets = [
+              { key: 'this_month', label: 'Tháng này', start: thisMonthStart, end: todayIso },
+              {
+                key: 'prev_month',
+                label: 'Tháng trước',
+                start: toIso(prevMonthFirst),
+                end: toIso(prevMonthLast),
+              },
+              {
+                key: '3_months',
+                label: '3 tháng',
+                start: toIso(threeMonthsStartDate),
+                end: todayIso,
+              },
+              {
+                key: '1_year',
+                label: '1 năm',
+                start: toIso(oneYearAgoDate),
+                end: todayIso,
+              },
+              { key: 'all_time', label: 'Tất cả', start: '', end: '' },
+            ];
+
+            return presets.map((p) => {
+              const isActive = fromDate === p.start && toDate === p.end;
+              return (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => {
+                    setFromDate(p.start);
+                    setToDate(p.end);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    isActive
+                      ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                      : 'bg-white border-[#D9EFF1] text-slate-600 hover:bg-[#E6F7F8]/70 hover:text-[#0B8A93]'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              );
+            });
+          })()}
+        </div>
+
         {/* Keyword search bar */}
         <div className="relative min-w-0">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />

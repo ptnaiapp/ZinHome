@@ -1,6 +1,21 @@
 export type RoomStatus = 'vacant' | 'occupied' | 'expiring' | 'maintenance';
 export type RoomPaymentStatus = 'paid' | 'upcoming' | 'debt';
-export type ExpenseCategory = 'electricity_water' | 'maintenance' | 'internet_cleaning' | 'management' | 'other';
+export type ExpenseCategory =
+  | 'master_rent'
+  | 'kitchen'
+  | 'maintenance'
+  | 'electricity_water'
+  | 'management'
+  | 'rent_service'
+  | 'surcharge'
+  | 'internet_cleaning'
+  | 'other';
+export type CashflowEntryType = 'income' | 'expense';
+export type ExpenseSourceType =
+  | 'manual'
+  | 'maintenance'
+  | 'electricity_auto'
+  | 'master_rent_auto';
 export type ResidenceStatus = 'unregistered' | 'registered' | 'expiring';
 export type AssetScope = 'building' | 'room';
 export type AssetCondition = 'good' | 'maintenance' | 'broken';
@@ -16,6 +31,7 @@ export type NavTab =
   | 'assets'
   | 'documents'
   | 'seo_portal'
+  | 'cashflow_report'
   | 'shareholders'
   | 'accounts'
   | 'profile'
@@ -167,6 +183,13 @@ export interface BuildingFloorConfig {
   features?: FloorFeatureBlock[];
 }
 
+export interface BuildingRentCycle {
+  id: string;
+  startDate: string;
+  endDate: string;
+  rentAmount: number;
+}
+
 export interface Building {
   id: string;
   ownerId: string;
@@ -194,6 +217,8 @@ export interface Building {
   leaseStart: string;
   leaseEnd: string;
   masterDeposit?: number;
+  masterRent?: number;
+  rentCycles?: BuildingRentCycle[];
   leaseFiles: BuildingLeaseFile[];
   pcccItems: PcccItem[];
   houseRules: string;
@@ -203,6 +228,189 @@ export interface Building {
   shareholderUserIds?: string[];
   status?: BuildingLifecycleStatus;
   archivedSummary?: BuildingArchivedSummary;
+}
+
+export function normalizeBuildingRentCycles(raw: unknown): BuildingRentCycle[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      id:
+        typeof item.id === 'string' && item.id.trim()
+          ? item.id.trim()
+          : createSafeId('rc'),
+      startDate:
+        typeof item.startDate === 'string' ? item.startDate.trim().slice(0, 10) : '',
+      endDate:
+        typeof item.endDate === 'string' ? item.endDate.trim().slice(0, 10) : '',
+      rentAmount: Math.max(
+        0,
+        Math.min(1_000_000_000_000, Math.round(Number(item.rentAmount) || 0))
+      ),
+    }));
+}
+
+export function getActiveRentCycleForDate(
+  cycles: BuildingRentCycle[] | undefined,
+  dateOrMonthIso?: string
+): BuildingRentCycle | null {
+  if (!Array.isArray(cycles) || cycles.length === 0) return null;
+  const target =
+    dateOrMonthIso && /^\d{4}-\d{2}-\d{2}$/.test(dateOrMonthIso)
+      ? dateOrMonthIso
+      : dateOrMonthIso && /^\d{4}-\d{2}$/.test(dateOrMonthIso)
+        ? `${dateOrMonthIso}-15`
+        : (() => {
+            const now = new Date();
+            return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+              now.getDate()
+            ).padStart(2, '0')}`;
+          })();
+  for (const cycle of cycles) {
+    if (!cycle.startDate && !cycle.endDate) continue;
+    const startOk = !cycle.startDate || target >= cycle.startDate;
+    const endOk = !cycle.endDate || target <= cycle.endDate;
+    if (startOk && endOk) return cycle;
+  }
+  return null;
+}
+
+export function getNextDayIso(dateIso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) return '';
+  const [y, m, d] = dateIso.split('-').map(Number);
+  const dt = new Date(y, m - 1, d + 1);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(
+    dt.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export function formatIsoDateVi(dateIso?: string): string {
+  if (!dateIso || !/^\d{4}-\d{2}-\d{2}/.test(dateIso)) return dateIso || '';
+  const [y, m, d] = dateIso.slice(0, 10).split('-');
+  return `${d}/${m}/${y}`;
+}
+
+export interface ResolvedMonthRent {
+  amount: number;
+  cycle: BuildingRentCycle | null;
+  note: string;
+  isFallbackLegacy: boolean;
+}
+
+function parseIsoDayUtc(iso: string): number {
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  return Math.floor(Date.UTC(y, m - 1, d) / 86400000);
+}
+
+export function formatRentCycleNote(cycle: BuildingRentCycle): string {
+  const hasStart = /^\d{4}-\d{2}-\d{2}/.test(cycle.startDate || '');
+  const hasEnd = /^\d{4}-\d{2}-\d{2}/.test(cycle.endDate || '');
+  if (hasStart && hasEnd) {
+    return `Chu kỳ ${formatIsoDateVi(cycle.startDate)} – ${formatIsoDateVi(cycle.endDate)}`;
+  }
+  if (hasStart) return `Từ ${formatIsoDateVi(cycle.startDate)}`;
+  if (hasEnd) return `Đến ${formatIsoDateVi(cycle.endDate)}`;
+  return 'Theo hợp đồng gốc';
+}
+
+export function resolveRentForMonth(
+  building:
+    | Pick<Building, 'rentCycles' | 'masterRent' | 'status' | 'leaseStart' | 'leaseEnd'>
+    | null
+    | undefined,
+  monthKey: string
+): ResolvedMonthRent {
+  if (!building || !/^\d{4}-\d{2}$/.test(monthKey)) {
+    return { amount: 0, cycle: null, note: '', isFallbackLegacy: false };
+  }
+  if (isBuildingArchived(building)) {
+    return { amount: 0, cycle: null, note: '', isFallbackLegacy: false };
+  }
+
+  const [yearNum, monthNum] = monthKey.split('-').map(Number);
+  const lastDayOfMonth = new Date(yearNum, monthNum, 0).getDate();
+  const monthStart = `${monthKey}-01`;
+  const monthEnd = `${monthKey}-${String(lastDayOfMonth).padStart(2, '0')}`;
+  const monthStartUtc = parseIsoDayUtc(monthStart);
+  const monthEndUtc = parseIsoDayUtc(monthEnd);
+
+  const normalizedCycles = normalizeBuildingRentCycles(building.rentCycles).filter(
+    (c) => Boolean(c.startDate || c.endDate || c.rentAmount > 0)
+  );
+
+  if (normalizedCycles.length > 0) {
+    let bestCycle: BuildingRentCycle | null = null;
+    let bestOverlapDays = -1;
+    let bestActiveAtEnd = false;
+
+    for (const cycle of normalizedCycles) {
+      const cStart =
+        cycle.startDate && /^\d{4}-\d{2}-\d{2}$/.test(cycle.startDate)
+          ? cycle.startDate
+          : '';
+      const cEnd =
+        cycle.endDate && /^\d{4}-\d{2}-\d{2}$/.test(cycle.endDate)
+          ? cycle.endDate
+          : '';
+
+      if (cStart && cStart > monthEnd) continue;
+      if (cEnd && cEnd < monthStart) continue;
+
+      const overlapStartUtc = cStart ? Math.max(parseIsoDayUtc(cStart), monthStartUtc) : monthStartUtc;
+      const overlapEndUtc = cEnd ? Math.min(parseIsoDayUtc(cEnd), monthEndUtc) : monthEndUtc;
+      const overlapDays = overlapEndUtc - overlapStartUtc + 1;
+      if (overlapDays <= 0) continue;
+
+      const activeAtEnd = (!cStart || cStart <= monthEnd) && (!cEnd || cEnd >= monthEnd);
+
+      const isBetter =
+        overlapDays > bestOverlapDays ||
+        (overlapDays === bestOverlapDays && activeAtEnd && !bestActiveAtEnd) ||
+        (overlapDays === bestOverlapDays &&
+          activeAtEnd === bestActiveAtEnd &&
+          cStart > (bestCycle?.startDate || ''));
+
+      if (isBetter) {
+        bestCycle = cycle;
+        bestOverlapDays = overlapDays;
+        bestActiveAtEnd = activeAtEnd;
+      }
+    }
+
+    if (!bestCycle) {
+      return { amount: 0, cycle: null, note: '', isFallbackLegacy: false };
+    }
+
+    return {
+      amount: Math.max(0, Math.round(Number(bestCycle.rentAmount) || 0)),
+      cycle: bestCycle,
+      note: formatRentCycleNote(bestCycle),
+      isFallbackLegacy: false,
+    };
+  }
+
+  // Fallback for legacy buildings that do not have rentCycles configured yet
+  const legacyRent = Math.max(0, Math.round(Number(building.masterRent) || 0));
+  if (legacyRent > 0) {
+    const lStart =
+      building.leaseStart && /^\d{4}-\d{2}-\d{2}$/.test(building.leaseStart)
+        ? building.leaseStart
+        : '';
+    const lEnd =
+      building.leaseEnd && /^\d{4}-\d{2}-\d{2}$/.test(building.leaseEnd)
+        ? building.leaseEnd
+        : '';
+    if ((lStart && lStart > monthEnd) || (lEnd && lEnd < monthStart)) {
+      return { amount: 0, cycle: null, note: '', isFallbackLegacy: false };
+    }
+    const note =
+      lStart && lEnd
+        ? `Chu kỳ ${formatIsoDateVi(lStart)} – ${formatIsoDateVi(lEnd)}`
+        : 'Giá thuê hợp đồng cũ';
+    return { amount: legacyRent, cycle: null, note, isFallbackLegacy: true };
+  }
+
+  return { amount: 0, cycle: null, note: '', isFallbackLegacy: false };
 }
 
 export type BuildingLifecycleStatus = 'active' | 'archived';
@@ -356,11 +564,17 @@ export interface Expense {
   category: ExpenseCategory;
   amount: number;
   expenseDate: string;
+  entryType?: CashflowEntryType;
+  sourceType?: ExpenseSourceType;
   sourceReportId?: string;
+  maintenanceId?: string;
   monthKey?: string;
   materialCost?: number;
   laborCost?: number;
   roomCode?: string;
+  note?: string;
+  overrideRent?: boolean;
+  rentCycleLabel?: string;
 }
 
 export interface RoomInvoice {
@@ -666,12 +880,27 @@ export const ROOM_PAYMENT_META: Record<
 };
 
 export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
-  electricity_water: 'Điện / Nước tổng',
+  master_rent: 'Thuê nhà / Mặt bằng',
+  kitchen: 'Bếp',
   maintenance: 'Sửa chữa / Bảo trì',
+  electricity_water: 'Điện / Nước / Rác',
+  management: 'Vận hành',
+  rent_service: 'Tiền phòng / Dịch vụ',
+  surcharge: 'Phụ thu',
   internet_cleaning: 'Internet / Vệ sinh',
-  management: 'Quản lý / Vận hành',
-  other: 'Chi phí khác',
+  other: 'Khác',
 };
+
+export const CASHFLOW_CATEGORY_OPTIONS: { value: ExpenseCategory; label: string }[] = [
+  { value: 'master_rent', label: 'Thuê nhà / Mặt bằng' },
+  { value: 'kitchen', label: 'Bếp' },
+  { value: 'maintenance', label: 'Sửa chữa / Bảo trì' },
+  { value: 'electricity_water', label: 'Điện / Nước / Rác' },
+  { value: 'management', label: 'Vận hành' },
+  { value: 'rent_service', label: 'Tiền phòng / Dịch vụ' },
+  { value: 'surcharge', label: 'Phụ thu' },
+  { value: 'other', label: 'Khác' },
+];
 
 export const RESIDENCE_STATUS_LABELS: Record<ResidenceStatus, string> = {
   unregistered: 'Chưa đăng ký',
@@ -684,6 +913,16 @@ export const ASSET_CONDITION_LABELS: Record<AssetCondition, string> = {
   maintenance: 'Cần bảo trì',
   broken: 'Hư hỏng',
 };
+
+export const ASSET_CATEGORIES = [
+  'Điện lạnh',
+  'Thiết bị chung',
+  'Nội thất',
+  'Bếp',
+  'An ninh',
+  'Thiết bị vệ sinh',
+  'Khác',
+] as const;
 
 export const HCMC_DISTRICTS = [
   'Quận 1',
@@ -1949,6 +2188,18 @@ export interface MaintenanceReport {
 export function buildMaintenanceExpenseId(reportId: string): string {
   const safeId = reportId.replace(/[^a-zA-Z0-9_-]/g, '_');
   return `exp_mr_${safeId}`;
+}
+
+export function buildElectricityIncomeId(buildingId: string, monthKey: string): string {
+  const safeBld = buildingId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeMonth = monthKey.replace(/[^0-9-]/g, '');
+  return `inc_elec_${safeBld}_${safeMonth}`;
+}
+
+export function buildMasterRentExpenseId(buildingId: string, monthKey: string): string {
+  const safeBld = buildingId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeMonth = monthKey.replace(/[^0-9-]/g, '');
+  return `exp_rent_${safeBld}_${safeMonth}`;
 }
 
 function parseHistorySortTimestamp(value?: string): number {

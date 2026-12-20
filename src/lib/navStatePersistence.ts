@@ -80,6 +80,7 @@ const VALID_TABS: readonly NavTab[] = [
   'assets',
   'documents',
   'seo_portal',
+  'cashflow_report',
   'shareholders',
   'accounts',
   'profile',

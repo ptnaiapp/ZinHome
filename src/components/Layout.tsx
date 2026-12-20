@@ -24,6 +24,7 @@ import {
   TableProperties,
   UserCircle2,
   Users,
+  Wallet,
   Wrench,
   X,
   Zap,
@@ -63,6 +64,7 @@ const SIDEBAR_ITEMS: {
   { id: 'assets', label: 'Tài sản thiết bị', icon: Package },
   { id: 'documents', label: 'Lưu trữ hồ sơ', icon: FolderArchive },
   { id: 'seo_portal', label: 'Thông tin SEO', icon: Megaphone },
+  { id: 'cashflow_report', label: 'Thu – Chi & Lãi/Lỗ', icon: Wallet },
   { id: 'shareholders', label: 'Cổ đông & Góp vốn', icon: PieChart },
   { id: 'accounts', label: 'Quản lý tài khoản', icon: ShieldCheck },
   { id: 'profile', label: 'Tài khoản của tôi', icon: UserCircle2 },
@@ -149,6 +151,12 @@ export function Layout({
           activeAccount.role === 'seo' ||
           activeAccount.role === 'viewer' ||
           (activePermissions.seo?.view ?? activeAccount.role !== 'accountant')
+        );
+      case 'cashflow_report':
+        if (isTenantAccount(activeAccount)) return false;
+        return (
+          isAdminOrSuperAdmin(activeAccount) ||
+          activePermissions.overview.viewProfitAndExpenses
         );
       case 'shareholders':
         return canAccessShareholders;
@@ -927,6 +935,33 @@ export function Layout({
                 </button>
               )}
 
+              {canViewTab('assets') && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigateFromDrawer('assets')}
+                  className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                    activeTab === 'assets'
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                      : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-[#0F292E]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
+                      <Package className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#0F292E] truncate">
+                        Tài sản tòa nhà & Phòng
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        Theo dõi thiết bị chung, nội thất và tài sản từng phòng
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
+
               {canViewTab('utility_closing') && (
                 <button
                   type="button"
@@ -1019,6 +1054,33 @@ export function Layout({
                     )}
                     <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                   </div>
+                </button>
+              )}
+
+              {canViewTab('cashflow_report') && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigateFromDrawer('cashflow_report')}
+                  className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                    activeTab === 'cashflow_report'
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                      : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-[#0F292E]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
+                      <Wallet className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#0F292E] truncate">
+                        Thu – Chi & Lãi/Lỗ
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        Tổng hợp theo tháng, tự động điện & liên thông bảo trì
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
                 </button>
               )}
 
