@@ -201,6 +201,52 @@ export interface Building {
   totalCapital?: number;
   shareholders?: BuildingShareholder[];
   shareholderUserIds?: string[];
+  status?: BuildingLifecycleStatus;
+  archivedSummary?: BuildingArchivedSummary;
+}
+
+export type BuildingLifecycleStatus = 'active' | 'archived';
+
+export interface ArchivedShareholderSummary {
+  userId: string;
+  fullName: string;
+  percentage: number;
+  contributedAmount: number;
+  shareProfit: number;
+  roiPercent: number | null;
+  estimatedDepositReturn: number;
+}
+
+export interface ArchivedMonthlyRow {
+  monthKey: string;
+  revenue: number;
+  expenses: number;
+  profit: number;
+}
+
+export interface BuildingArchivedSummary {
+  startDate: string;
+  endDate: string;
+  archivedAt: string;
+  archivedBy?: string;
+  totalCapital: number;
+  masterDeposit: number;
+  totalRevenue: number;
+  totalExpenses: number;
+  cumulativeProfit: number;
+  roiPercent: number | null;
+  totalMonths: number;
+  roomCount: number;
+  deletedTenantAccountsCount: number;
+  shareholders: ArchivedShareholderSummary[];
+  monthlyBreakdown?: ArchivedMonthlyRow[];
+  note?: string;
+}
+
+export function isBuildingArchived(
+  building?: Pick<Building, 'status'> | null
+): boolean {
+  return building?.status === 'archived';
 }
 
 export interface Room {

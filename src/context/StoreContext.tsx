@@ -74,6 +74,7 @@ import {
   hasTenantAccountMarkers,
   inferHcmcDistrict,
   isAdminOrSuperAdmin,
+  isBuildingArchived,
   isSeoRestrictedAccount,
   isSuperAdminAccount,
   isTenantAccount,
@@ -86,6 +87,10 @@ import {
   normalizeRoomWaterBillingMode,
   planTenantAccountsSync,
 } from '../types';
+import {
+  ArchivedBuildingDetails,
+  computeBuildingArchivedSummary,
+} from '../lib/buildingArchive';
 import {
   FIRESTORE_COLLECTIONS,
   MAX_FIRESTORE_DOC_BYTES,
@@ -263,6 +268,14 @@ interface StoreContextValue extends WorkspaceData {
   isSuperAdmin: boolean;
   shareholderBuildings: Building[];
   shareholderBuildingIds: string[];
+  shareholderArchivedBuildings: Building[];
+  archivedBuildings: Building[];
+  archivedDetailsByBuildingId: Record<string, ArchivedBuildingDetails>;
+  loadingArchivedBuildingId: string | null;
+  loadArchivedBuildingDetails: (
+    buildingId: string,
+    force?: boolean
+  ) => Promise<ArchivedBuildingDetails | null>;
   canAccessShareholders: boolean;
   shareholderInvoices: RoomInvoice[];
   shareholderRooms: Room[];
@@ -660,6 +673,8 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
       );
       return { totalCapital, shareholders, shareholderUserIds };
     })(),
+    status: b.status === 'archived' || fallback?.status === 'archived' ? 'archived' : 'active',
+    archivedSummary: b.archivedSummary ?? fallback?.archivedSummary,
   };
 }
 
@@ -1402,6 +1417,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [listenerNonce, setListenerNonce] = useState(0);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [buildingsSnapshotReady, setBuildingsSnapshotReady] = useState(false);
+  const [archivedDetailsByBuildingId, setArchivedDetailsByBuildingId] = useState<
+    Record<string, ArchivedBuildingDetails>
+  >({});
+  const [loadingArchivedBuildingId, setLoadingArchivedBuildingId] = useState<string | null>(null);
 
   const [data, setData] = useState<WorkspaceData>(() => loadLocalWorkspace());
   const [activeAccountId, setActiveAccountId] = useState<string>(() =>
@@ -1628,105 +1648,49 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     };
   }, [isAuthenticated, activeAccountId, localSessionId]);
 
-  // Real-time Firestore listeners on all top-level collections
+  // Real-time Firestore listeners for lightweight global collections (buildings, users, documents)
+  // Always load buildings so both active and archived summary cards appear instantly without extra reads.
   useEffect(() => {
     let active = true;
     setLoadingData(true);
+    setBuildingsSnapshotReady(false);
     setCloudStatus('connecting');
     setCloudError(null);
-    setShareholderCloudError(null);
 
     const sampleSeed = getInitialSampleData(DEFAULT_OWNER_ID);
     const sampleBuildingsById = new Map(sampleSeed.buildings.map((b) => [b.id, b]));
-    const sampleRoomsById = new Map(sampleSeed.rooms.map((r) => [r.id, r]));
     const sampleAccountsById = new Map(sampleSeed.accounts.map((a) => [a.id, a]));
 
-    const loadedCols = new Set<CloudColKey>();
-    const cloudCache: Record<CloudColKey, Record<string, unknown>[]> = {
+    const globalKeys: CloudColKey[] = ['buildings', 'users', 'documents'];
+    const loadedGlobal = new Set<CloudColKey>();
+    const globalCache: Record<'buildings' | 'users' | 'documents', Record<string, unknown>[]> = {
       buildings: [],
-      rooms: [],
-      expenses: [],
-      invoices: [],
-      residents: [],
-      assets: [],
       users: [],
-      room_histories: [],
       documents: [],
-      shareholder_reports: [],
-      maintenance_reports: [],
     };
 
-    const allKeys: CloudColKey[] = [
-      'buildings',
-      'rooms',
-      'expenses',
-      'invoices',
-      'residents',
-      'assets',
-      'users',
-      'room_histories',
-      'documents',
-      'shareholder_reports',
-      'maintenance_reports',
-    ];
-
-    const applyCloudSnapshot = () => {
+    const applyGlobal = () => {
       if (!active) return;
-      if (loadedCols.size < allKeys.length) return;
+      if (loadedGlobal.size < globalKeys.length) return;
 
-      const totalDocs = allKeys.reduce((sum, k) => sum + cloudCache[k].length, 0);
-      setLoadingData(false);
+      setBuildingsSnapshotReady(true);
       setLastSyncedAt(new Date().toISOString());
 
-      if (totalDocs === 0) {
-        setIsCloudEmpty(true);
-        setCloudStatus('empty');
-        return;
-      }
-
-      setIsCloudEmpty(false);
-      setCloudError(null);
-      setCloudStatus('connected');
-
-      const buildings = cloudCache.buildings.map((raw) =>
+      const buildings = globalCache.buildings.map((raw) =>
         normalizeBuildingRecord(
           raw as Partial<Building> & { id: string },
           sampleBuildingsById.get(String(raw.id || ''))
         )
       );
 
-      const rooms = cloudCache.rooms.map((raw) =>
-        normalizeRoomRecord(
-          raw as Partial<Room> & { id: string },
-          sampleRoomsById.get(String(raw.id || ''))
-        )
-      );
-
-      const expenses = cloudCache.expenses as unknown as Expense[];
-      const invoices = cloudCache.invoices as unknown as RoomInvoice[];
-      const residences = cloudCache.residents.map((raw) =>
-        normalizeResidenceRecord(raw as Partial<ResidenceRecord> & { id: string })
-      );
-      const assets = cloudCache.assets as unknown as AssetItem[];
-      const roomHistories = cloudCache.room_histories as unknown as RoomHistoryRecord[];
-      const documents = (cloudCache.documents as unknown as ArchiveDocument[]).sort((a, b) =>
+      const documents = (globalCache.documents as unknown as ArchiveDocument[]).sort((a, b) =>
         (b.createdAt || '').localeCompare(a.createdAt || '')
       );
-      const shareholderReports = cloudCache.shareholder_reports.map((raw) =>
-        normalizeShareholderReportRecord(
-          raw as Partial<ShareholderMonthlyReport> & { id?: string }
-        )
-      );
-      const maintenanceReports = (
-        cloudCache.maintenance_reports as unknown as MaintenanceReport[]
-      )
-        .filter((r) => r && r.id && r.roomId)
-        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
       const repairedIds = new Set<string>();
       const accounts =
-        cloudCache.users.length > 0
-          ? cloudCache.users.map((raw) => {
+        globalCache.users.length > 0
+          ? globalCache.users.map((raw) => {
               const typedRaw = raw as Partial<StaffAccount> & { id: string };
               const normalized = normalizeAccountRecord(
                 typedRaw,
@@ -1749,53 +1713,43 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             : getDefaultSampleAccounts(DEFAULT_OWNER_ID);
       tenantRoleRepairIdsRef.current = repairedIds;
 
-      setData({
+      const totalGlobalDocs =
+        globalCache.buildings.length + globalCache.users.length + globalCache.documents.length;
+      if (totalGlobalDocs === 0 && buildings.length === 0) {
+        setIsCloudEmpty(true);
+        setCloudStatus('empty');
+        setLoadingData(false);
+      } else {
+        setIsCloudEmpty(false);
+        setCloudError(null);
+        setCloudStatus('connected');
+      }
+
+      setData((prev) => ({
+        ...prev,
         buildings,
-        rooms,
-        expenses,
-        invoices,
-        residences,
-        assets,
         accounts,
-        roomHistories,
         documents,
-        shareholderReports,
-        maintenanceReports,
-      });
+      }));
     };
 
-    const unsubscribers = allKeys.map((key) => {
+    const unsubscribers = globalKeys.map((key) => {
       const colName = FIRESTORE_COLLECTIONS[key];
       return onSnapshot(
         collection(db, colName),
         (snapshot) => {
           if (!active) return;
-          if (key === 'shareholder_reports') {
-            setShareholderCloudError(null);
-          }
-          cloudCache[key] = snapshot.docs.map((d) => ({
+          globalCache[key as 'buildings' | 'users' | 'documents'] = snapshot.docs.map((d) => ({
             ...(d.data() as Record<string, unknown>),
             id: (d.data().id as string) || d.id,
           }));
-          loadedCols.add(key);
-          applyCloudSnapshot();
+          loadedGlobal.add(key);
+          applyGlobal();
         },
         (error) => {
           if (!active) return;
-          const msg = formatFirestoreErrorMessage(error);
-          if (key === 'shareholder_reports') {
-            setShareholderCloudError(msg);
-            loadedCols.add(key);
-            applyCloudSnapshot();
-            return;
-          }
-          if (key === 'maintenance_reports') {
-            loadedCols.add(key);
-            applyCloudSnapshot();
-            return;
-          }
           setLoadingData(false);
-          setCloudError(msg);
+          setCloudError(formatFirestoreErrorMessage(error));
           setCloudStatus('error');
         }
       );
@@ -1806,6 +1760,233 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       unsubscribers.forEach((unsub) => unsub());
     };
   }, [listenerNonce]);
+
+  const hasArchivedBuildings = useMemo(
+    () => data.buildings.some((b) => isBuildingArchived(b)),
+    [data.buildings]
+  );
+
+  const activeBuildingIdsKey = useMemo(
+    () =>
+      data.buildings
+        .filter((b) => !isBuildingArchived(b))
+        .map((b) => b.id)
+        .sort()
+        .join('|'),
+    [data.buildings]
+  );
+
+  // Real-time Firestore listeners for heavy per-building detail collections.
+  // When any building is archived, query ONLY active building IDs (chunks of 30) so ZERO Firestore
+  // read units are spent on archived buildings' detail documents during daily operation.
+  useEffect(() => {
+    if (!buildingsSnapshotReady) return;
+
+    let active = true;
+    setShareholderCloudError(null);
+
+    const sampleSeed = getInitialSampleData(DEFAULT_OWNER_ID);
+    const sampleRoomsById = new Map(sampleSeed.rooms.map((r) => [r.id, r]));
+
+    const detailKeys: Exclude<CloudColKey, 'buildings' | 'users' | 'documents'>[] = [
+      'rooms',
+      'expenses',
+      'invoices',
+      'residents',
+      'assets',
+      'room_histories',
+      'shareholder_reports',
+      'maintenance_reports',
+    ];
+
+    const activeIds = activeBuildingIdsKey ? activeBuildingIdsKey.split('|').filter(Boolean) : [];
+
+    // All buildings are archived -> do not read any archived detail documents on daily load!
+    if (hasArchivedBuildings && activeIds.length === 0) {
+      setLoadingData(false);
+      setIsCloudEmpty(false);
+      setCloudStatus('connected');
+      setData((prev) => ({
+        ...prev,
+        rooms: [],
+        expenses: [],
+        invoices: [],
+        residences: [],
+        assets: [],
+        roomHistories: [],
+        shareholderReports: [],
+        maintenanceReports: [],
+      }));
+      return;
+    }
+
+    const loadedCols = new Set<string>();
+    const cloudCache: Record<string, Record<string, unknown>[]> = {};
+    detailKeys.forEach((k) => {
+      cloudCache[k] = [];
+    });
+
+    const applyDetailSnapshot = () => {
+      if (!active) return;
+      if (loadedCols.size < detailKeys.length) return;
+
+      const rooms = cloudCache.rooms.map((raw) =>
+        normalizeRoomRecord(
+          raw as Partial<Room> & { id: string },
+          sampleRoomsById.get(String(raw.id || ''))
+        )
+      );
+      const expenses = cloudCache.expenses as unknown as Expense[];
+      const invoices = cloudCache.invoices as unknown as RoomInvoice[];
+      const residences = cloudCache.residents.map((raw) =>
+        normalizeResidenceRecord(raw as Partial<ResidenceRecord> & { id: string })
+      );
+      const assets = cloudCache.assets as unknown as AssetItem[];
+      const roomHistories = cloudCache.room_histories as unknown as RoomHistoryRecord[];
+      const shareholderReports = cloudCache.shareholder_reports.map((raw) =>
+        normalizeShareholderReportRecord(
+          raw as Partial<ShareholderMonthlyReport> & { id?: string }
+        )
+      );
+      const maintenanceReports = (
+        cloudCache.maintenance_reports as unknown as MaintenanceReport[]
+      )
+        .filter((r) => r && r.id && r.roomId)
+        .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+      const totalDetailDocs = detailKeys.reduce((sum, k) => sum + cloudCache[k].length, 0);
+      setLoadingData(false);
+      setLastSyncedAt(new Date().toISOString());
+      if (totalDetailDocs > 0 || dataRef.current.buildings.length > 0) {
+        setIsCloudEmpty(false);
+        setCloudError(null);
+        setCloudStatus('connected');
+      }
+
+      setData((prev) => ({
+        ...prev,
+        rooms,
+        expenses,
+        invoices,
+        residences,
+        assets,
+        roomHistories,
+        shareholderReports,
+        maintenanceReports,
+      }));
+    };
+
+    const unsubscribers: Array<() => void> = [];
+
+    if (!hasArchivedBuildings) {
+      // No archived buildings yet -> standard single-collection listener
+      for (const key of detailKeys) {
+        const colName = FIRESTORE_COLLECTIONS[key];
+        unsubscribers.push(
+          onSnapshot(
+            collection(db, colName),
+            (snapshot) => {
+              if (!active) return;
+              if (key === 'shareholder_reports') setShareholderCloudError(null);
+              cloudCache[key] = snapshot.docs.map((d) => ({
+                ...(d.data() as Record<string, unknown>),
+                id: (d.data().id as string) || d.id,
+              }));
+              loadedCols.add(key);
+              applyDetailSnapshot();
+            },
+            (error) => {
+              if (!active) return;
+              const msg = formatFirestoreErrorMessage(error);
+              if (key === 'shareholder_reports') {
+                setShareholderCloudError(msg);
+                loadedCols.add(key);
+                applyDetailSnapshot();
+                return;
+              }
+              if (key === 'maintenance_reports') {
+                loadedCols.add(key);
+                applyDetailSnapshot();
+                return;
+              }
+              setLoadingData(false);
+              setCloudError(msg);
+              setCloudStatus('error');
+            }
+          )
+        );
+      }
+    } else {
+      // Archived buildings exist -> strictly scope reads to active building IDs (chunks of 30)
+      const CHUNK_SIZE = 30;
+      const idChunks: string[][] = [];
+      for (let i = 0; i < activeIds.length; i += CHUNK_SIZE) {
+        idChunks.push(activeIds.slice(i, i + CHUNK_SIZE));
+      }
+
+      for (const key of detailKeys) {
+        const colName = FIRESTORE_COLLECTIONS[key];
+        const chunkDocs: Record<string, unknown>[][] = idChunks.map(() => []);
+        const loadedChunks = new Set<number>();
+
+        idChunks.forEach((chunk, chunkIdx) => {
+          const q = query(collection(db, colName), where('buildingId', 'in', chunk));
+          unsubscribers.push(
+            onSnapshot(
+              q,
+              (snapshot) => {
+                if (!active) return;
+                if (key === 'shareholder_reports') setShareholderCloudError(null);
+                chunkDocs[chunkIdx] = snapshot.docs.map((d) => ({
+                  ...(d.data() as Record<string, unknown>),
+                  id: (d.data().id as string) || d.id,
+                }));
+                loadedChunks.add(chunkIdx);
+                if (loadedChunks.size >= idChunks.length) {
+                  const merged = new Map<string, Record<string, unknown>>();
+                  chunkDocs.forEach((list) =>
+                    list.forEach((item) => merged.set(String(item.id || ''), item))
+                  );
+                  cloudCache[key] = Array.from(merged.values());
+                  loadedCols.add(key);
+                  applyDetailSnapshot();
+                }
+              },
+              (error) => {
+                if (!active) return;
+                const msg = formatFirestoreErrorMessage(error);
+                if (key === 'shareholder_reports') {
+                  setShareholderCloudError(msg);
+                  loadedChunks.add(chunkIdx);
+                  if (loadedChunks.size >= idChunks.length) {
+                    loadedCols.add(key);
+                    applyDetailSnapshot();
+                  }
+                  return;
+                }
+                if (key === 'maintenance_reports') {
+                  loadedChunks.add(chunkIdx);
+                  if (loadedChunks.size >= idChunks.length) {
+                    loadedCols.add(key);
+                    applyDetailSnapshot();
+                  }
+                  return;
+                }
+                setLoadingData(false);
+                setCloudError(msg);
+                setCloudStatus('error');
+              }
+            )
+          );
+        });
+      }
+    }
+
+    return () => {
+      active = false;
+      unsubscribers.forEach((unsub) => unsub());
+    };
+  }, [listenerNonce, buildingsSnapshotReady, hasArchivedBuildings, activeBuildingIdsKey]);
 
   const retryCloudConnection = useCallback(() => {
     setListenerNonce((n) => n + 1);
@@ -2059,32 +2240,68 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    const activeOnlyBuildings = data.buildings.filter((b) => !isBuildingArchived(b));
+    const archivedIds = new Set(
+      data.buildings.filter((b) => isBuildingArchived(b)).map((b) => b.id)
+    );
+    const activeOnlyRooms = data.rooms.filter((r) => !archivedIds.has(r.buildingId));
+    const activeOnlyExpenses = data.expenses.filter((e) => !archivedIds.has(e.buildingId));
+    const activeOnlyInvoices = data.invoices.filter((inv) => !archivedIds.has(inv.buildingId));
+    const activeOnlyResidences = data.residences.filter((res) => !archivedIds.has(res.buildingId));
+    const activeOnlyAssets = data.assets.filter((a) => !archivedIds.has(a.buildingId));
+    const activeOnlyRoomHistories = data.roomHistories.filter(
+      (h) => !archivedIds.has(h.buildingId)
+    );
+    const activeOnlyDocuments = data.documents.filter(
+      (d) => !d.buildingId || !archivedIds.has(d.buildingId)
+    );
+    const activeOnlyMaintenance = data.maintenanceReports.filter(
+      (mr) => !archivedIds.has(mr.buildingId)
+    );
+
     if (allowedSet === null) {
       return {
-        buildings: data.buildings,
-        rooms: data.rooms,
-        expenses: data.expenses,
-        invoices: data.invoices,
-        residences: data.residences,
-        assets: data.assets,
-        roomHistories: data.roomHistories,
-        documents: data.documents,
-        maintenanceReports: data.maintenanceReports,
+        buildings: activeOnlyBuildings,
+        rooms: activeOnlyRooms,
+        expenses: activeOnlyExpenses,
+        invoices: activeOnlyInvoices,
+        residences: activeOnlyResidences,
+        assets: activeOnlyAssets,
+        roomHistories: activeOnlyRoomHistories,
+        documents: activeOnlyDocuments,
+        maintenanceReports: activeOnlyMaintenance,
       };
     }
 
     return {
-      buildings: data.buildings.filter((b) => allowedSet!.has(b.id)),
-      rooms: data.rooms.filter((r) => allowedSet!.has(r.buildingId)),
-      expenses: data.expenses.filter((e) => allowedSet!.has(e.buildingId)),
-      invoices: data.invoices.filter((inv) => allowedSet!.has(inv.buildingId)),
-      residences: data.residences.filter((res) => allowedSet!.has(res.buildingId)),
-      assets: data.assets.filter((a) => allowedSet!.has(a.buildingId)),
-      roomHistories: data.roomHistories.filter((h) => allowedSet!.has(h.buildingId)),
-      documents: data.documents.filter((d) => !d.buildingId || allowedSet!.has(d.buildingId)),
-      maintenanceReports: data.maintenanceReports.filter((mr) => allowedSet!.has(mr.buildingId)),
+      buildings: activeOnlyBuildings.filter((b) => allowedSet!.has(b.id)),
+      rooms: activeOnlyRooms.filter((r) => allowedSet!.has(r.buildingId)),
+      expenses: activeOnlyExpenses.filter((e) => allowedSet!.has(e.buildingId)),
+      invoices: activeOnlyInvoices.filter((inv) => allowedSet!.has(inv.buildingId)),
+      residences: activeOnlyResidences.filter((res) => allowedSet!.has(res.buildingId)),
+      assets: activeOnlyAssets.filter((a) => allowedSet!.has(a.buildingId)),
+      roomHistories: activeOnlyRoomHistories.filter((h) => allowedSet!.has(h.buildingId)),
+      documents: activeOnlyDocuments.filter(
+        (d) => !d.buildingId || allowedSet!.has(d.buildingId)
+      ),
+      maintenanceReports: activeOnlyMaintenance.filter((mr) => allowedSet!.has(mr.buildingId)),
     };
   }, [data, activeAccount]);
+
+  const activeAllBuildings = useMemo(
+    () => data.buildings.filter((b) => !isBuildingArchived(b)),
+    [data.buildings]
+  );
+
+  const archivedBuildings = useMemo<Building[]>(() => {
+    const allArchived = data.buildings.filter((b) => isBuildingArchived(b));
+    if (isTenantAccount(activeAccount)) return [];
+    if (isAdminOrSuperAdmin(activeAccount) || activeAccount.buildingScope === 'all') {
+      return allArchived;
+    }
+    const allowedSet = new Set(activeAccount.allowedBuildingIds);
+    return allArchived.filter((b) => allowedSet.has(b.id));
+  }, [data.buildings, activeAccount]);
 
   const exposedAccounts = useMemo<StaffAccount[]>(() => {
     if (isTenantAccount(activeAccount)) {
@@ -2109,24 +2326,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [data.accounts, activeAccount.id, activeAccount.role, activeAccount.seoTeamId]);
 
   const shareholderScope = useMemo(() => {
+    const activeBuildings = data.buildings.filter((b) => !isBuildingArchived(b));
+    const archivedAll = data.buildings.filter((b) => isBuildingArchived(b));
+
     if (isSuperAdmin) {
+      const activeIds = new Set(activeBuildings.map((b) => b.id));
       return {
-        buildings: data.buildings,
-        buildingIds: data.buildings.map((b) => b.id),
-        reports: data.shareholderReports,
-        invoices: data.invoices,
-        rooms: data.rooms,
-        expenses: data.expenses,
+        buildings: activeBuildings,
+        buildingIds: activeBuildings.map((b) => b.id),
+        archivedBuildings: archivedAll,
+        reports: data.shareholderReports.filter((r) => activeIds.has(r.buildingId)),
+        invoices: data.invoices.filter((inv) => activeIds.has(inv.buildingId)),
+        rooms: data.rooms.filter((r) => activeIds.has(r.buildingId)),
+        expenses: data.expenses.filter((e) => activeIds.has(e.buildingId)),
       };
     }
-    const allowedBuildings = data.buildings.filter((b) =>
+    const allowedActiveBuildings = activeBuildings.filter((b) =>
       isUserBuildingShareholder(b, activeAccount.id)
     );
-    const allowedSet = new Set(allowedBuildings.map((b) => b.id));
+    const allowedArchivedBuildings = archivedAll.filter((b) =>
+      isUserBuildingShareholder(b, activeAccount.id)
+    );
+    const allowedSet = new Set(allowedActiveBuildings.map((b) => b.id));
     if (allowedSet.size === 0) {
       return {
         buildings: [] as Building[],
         buildingIds: [] as string[],
+        archivedBuildings: allowedArchivedBuildings,
         reports: [] as ShareholderMonthlyReport[],
         invoices: [] as RoomInvoice[],
         rooms: [] as Room[],
@@ -2134,8 +2360,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
     }
     return {
-      buildings: allowedBuildings,
+      buildings: allowedActiveBuildings,
       buildingIds: Array.from(allowedSet),
+      archivedBuildings: allowedArchivedBuildings,
       reports: data.shareholderReports.filter((r) => allowedSet.has(r.buildingId)),
       invoices: data.invoices.filter((inv) => allowedSet.has(inv.buildingId)),
       rooms: data.rooms.filter((r) => allowedSet.has(r.buildingId)),
@@ -2153,7 +2380,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const canAccessShareholders =
     !isTenantAccount(activeAccount) &&
-    (isSuperAdmin || shareholderScope.buildings.length > 0);
+    (isSuperAdmin ||
+      shareholderScope.buildings.length > 0 ||
+      shareholderScope.archivedBuildings.length > 0);
 
   const ensureAdminAccountSeeded = useCallback(async () => {
     const defaultAdmin = getDefaultSampleAccounts(DEFAULT_OWNER_ID)[0];
@@ -3198,6 +3427,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         totalCapital: existingBuilding?.totalCapital ?? 0,
         shareholders: existingBuilding?.shareholders ?? [],
         shareholderUserIds: existingBuilding?.shareholderUserIds ?? [],
+        status: existingBuilding?.status ?? building.status ?? 'active',
+        archivedSummary: existingBuilding?.archivedSummary ?? building.archivedSummary,
       });
 
       if (!checkPayloadSize(clean)) {
@@ -3388,6 +3619,253 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       endWrite,
       showToast,
     ]
+  );
+
+  const loadArchivedBuildingDetails = useCallback(
+    async (
+      buildingId: string,
+      force = false
+    ): Promise<ArchivedBuildingDetails | null> => {
+      if (!buildingId) return null;
+      if (!force && archivedDetailsByBuildingId[buildingId]) {
+        return archivedDetailsByBuildingId[buildingId];
+      }
+
+      setLoadingArchivedBuildingId(buildingId);
+      try {
+        const [roomsSnap, invoicesSnap, expensesSnap, reportsSnap, historiesSnap, maintSnap] =
+          await Promise.all([
+            getDocs(
+              query(collection(db, FIRESTORE_COLLECTIONS.rooms), where('buildingId', '==', buildingId))
+            ),
+            getDocs(
+              query(
+                collection(db, FIRESTORE_COLLECTIONS.invoices),
+                where('buildingId', '==', buildingId)
+              )
+            ),
+            getDocs(
+              query(
+                collection(db, FIRESTORE_COLLECTIONS.expenses),
+                where('buildingId', '==', buildingId)
+              )
+            ),
+            getDocs(
+              query(
+                collection(db, FIRESTORE_COLLECTIONS.shareholder_reports),
+                where('buildingId', '==', buildingId)
+              )
+            ),
+            getDocs(
+              query(
+                collection(db, FIRESTORE_COLLECTIONS.room_histories),
+                where('buildingId', '==', buildingId)
+              )
+            ),
+            getDocs(
+              query(
+                collection(db, FIRESTORE_COLLECTIONS.maintenance_reports),
+                where('buildingId', '==', buildingId)
+              )
+            ),
+          ]);
+
+        const sampleSeed = getInitialSampleData(DEFAULT_OWNER_ID);
+        const sampleRoomsById = new Map(sampleSeed.rooms.map((r) => [r.id, r]));
+
+        const details: ArchivedBuildingDetails = {
+          buildingId,
+          rooms: roomsSnap.docs.map((d) =>
+            normalizeRoomRecord(
+              { ...(d.data() as Partial<Room> & { id: string }), id: (d.data().id as string) || d.id },
+              sampleRoomsById.get(d.id)
+            )
+          ),
+          invoices: invoicesSnap.docs.map((d) => ({
+            ...(d.data() as unknown as RoomInvoice),
+            id: (d.data().id as string) || d.id,
+          })),
+          expenses: expensesSnap.docs.map((d) => ({
+            ...(d.data() as unknown as Expense),
+            id: (d.data().id as string) || d.id,
+          })),
+          shareholderReports: reportsSnap.docs.map((d) =>
+            normalizeShareholderReportRecord({
+              ...(d.data() as Partial<ShareholderMonthlyReport> & { id?: string }),
+              id: (d.data().id as string) || d.id,
+            })
+          ),
+          roomHistories: historiesSnap.docs.map((d) => ({
+            ...(d.data() as unknown as RoomHistoryRecord),
+            id: (d.data().id as string) || d.id,
+          })),
+          maintenanceReports: maintSnap.docs
+            .map((d) => ({
+              ...(d.data() as unknown as MaintenanceReport),
+              id: (d.data().id as string) || d.id,
+            }))
+            .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')),
+          loadedAt: new Date().toISOString(),
+        };
+
+        setArchivedDetailsByBuildingId((prev) => ({
+          ...prev,
+          [buildingId]: details,
+        }));
+        return details;
+      } catch (err) {
+        showToast(formatFirestoreErrorMessage(err));
+        return null;
+      } finally {
+        setLoadingArchivedBuildingId((prev) => (prev === buildingId ? null : prev));
+      }
+    },
+    [archivedDetailsByBuildingId, showToast]
+  );
+
+  const archiveBuilding = useCallback(
+    async (
+      buildingId: string,
+      options: { endDate: string; note?: string }
+    ): Promise<{ ok: boolean; deletedTenantAccountsCount: number; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        const msg = 'Chỉ Admin hoặc Super Admin mới có quyền kết thúc hợp đồng / trả nhà.';
+        showToast(msg);
+        return { ok: false, deletedTenantAccountsCount: 0, error: msg };
+      }
+
+      const targetBuilding = dataRef.current.buildings.find((b) => b.id === buildingId);
+      if (!targetBuilding) {
+        return { ok: false, deletedTenantAccountsCount: 0, error: 'Không tìm thấy tòa nhà.' };
+      }
+      if (isBuildingArchived(targetBuilding)) {
+        return { ok: false, deletedTenantAccountsCount: 0, error: 'Tòa nhà này đã được lưu trữ.' };
+      }
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const endDate = /^\d{4}-\d{2}-\d{2}$/.test(options.endDate || '')
+        ? options.endDate
+        : todayStr;
+
+      // Gather complete data for this building so lifetime totals are 100% accurate
+      const bRoomsLocal = dataRef.current.rooms.filter((r) => r.buildingId === buildingId);
+      const bInvoicesLocal = dataRef.current.invoices.filter((i) => i.buildingId === buildingId);
+      const bExpensesLocal = dataRef.current.expenses.filter((e) => e.buildingId === buildingId);
+      const bReportsLocal = dataRef.current.shareholderReports.filter(
+        (r) => r.buildingId === buildingId
+      );
+
+      // Identify ONLY Người thuê accounts belonging to this building — strictly protect all internal & superadmin accounts
+      const roomIdSet = new Set(bRoomsLocal.map((r) => r.id));
+      const tenantAccountsToDelete = dataRef.current.accounts.filter((acc) => {
+        if (isSuperAdminAccount(acc)) return false;
+        if (acc.username.toLowerCase() === 'admin') return false;
+        if (acc.role !== 'tenant' && !hasTenantAccountMarkers(acc)) return false;
+        if (acc.role !== 'tenant') return false; // Extra safeguard: never delete non-tenant roles
+        if (acc.linkedBuildingId === buildingId) return true;
+        if (acc.linkedRoomId && roomIdSet.has(acc.linkedRoomId)) return true;
+        if (
+          acc.buildingScope === 'specific' &&
+          acc.allowedBuildingIds.length === 1 &&
+          acc.allowedBuildingIds[0] === buildingId
+        ) {
+          return true;
+        }
+        return false;
+      });
+      const tenantAccountIdsToDelete = new Set(tenantAccountsToDelete.map((a) => a.id));
+
+      const rawSummary = computeBuildingArchivedSummary({
+        building: targetBuilding,
+        rooms: bRoomsLocal,
+        invoices: bInvoicesLocal,
+        expenses: bExpensesLocal,
+        shareholderReports: bReportsLocal,
+        endDate,
+        archivedBy: activeAccount.fullName || activeAccount.username,
+        deletedTenantAccountsCount: tenantAccountsToDelete.length,
+        note: options.note,
+      });
+
+      const updatedBuilding: Building = stripUndefined({
+        ...targetBuilding,
+        leaseEnd: endDate,
+        status: 'archived',
+        archivedSummary: rawSummary,
+      });
+
+      if (!checkPayloadSize(updatedBuilding)) {
+        // Fallback: drop monthlyBreakdown if doc is extraordinarily close to 1MB limit
+        updatedBuilding.archivedSummary = stripUndefined({
+          ...rawSummary,
+          monthlyBreakdown: undefined,
+        });
+        if (!checkPayloadSize(updatedBuilding)) {
+          return {
+            ok: false,
+            deletedTenantAccountsCount: 0,
+            error: 'Dữ liệu tòa nhà vượt quá giới hạn 1MB của Cloud Firestore.',
+          };
+        }
+      }
+
+      beginWrite();
+      try {
+        // 1. Update building doc to archived with compact summary
+        const buildingPayload = stripUndefined({ ...updatedBuilding });
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.buildings, buildingId),
+          {
+            ...buildingPayload,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+
+        // 2. Delete ONLY Người thuê login accounts of this building (history text snapshots stay intact!)
+        if (tenantAccountsToDelete.length > 0) {
+          const CHUNK_SIZE = 400;
+          for (let i = 0; i < tenantAccountsToDelete.length; i += CHUNK_SIZE) {
+            const batch = writeBatch(db);
+            tenantAccountsToDelete.slice(i, i + CHUNK_SIZE).forEach((acc) => {
+              batch.delete(doc(db, FIRESTORE_COLLECTIONS.users, acc.id));
+            });
+            await batch.commit();
+          }
+        }
+
+        // Update local state immediately
+        setData((prev) => ({
+          ...prev,
+          buildings: prev.buildings.map((b) => (b.id === buildingId ? updatedBuilding : b)),
+          accounts: prev.accounts.filter((a) => !tenantAccountIdsToDelete.has(a.id)),
+          rooms: prev.rooms.filter((r) => r.buildingId !== buildingId),
+          expenses: prev.expenses.filter((e) => e.buildingId !== buildingId),
+          invoices: prev.invoices.filter((inv) => inv.buildingId !== buildingId),
+          residences: prev.residences.filter((res) => res.buildingId !== buildingId),
+          assets: prev.assets.filter((a) => a.buildingId !== buildingId),
+          roomHistories: prev.roomHistories.filter((h) => h.buildingId !== buildingId),
+          shareholderReports: prev.shareholderReports.filter((r) => r.buildingId !== buildingId),
+          maintenanceReports: prev.maintenanceReports.filter((m) => m.buildingId !== buildingId),
+        }));
+
+        endWrite();
+        const extraMsg =
+          tenantAccountsToDelete.length > 0
+            ? ` · Đã xóa ${tenantAccountsToDelete.length} TK người thuê`
+            : '';
+        showToast(`Đã kết thúc HĐ & lưu trữ "${targetBuilding.name}"${extraMsg}`);
+        return {
+          ok: true,
+          deletedTenantAccountsCount: tenantAccountsToDelete.length,
+        };
+      } catch (err) {
+        endWrite(err);
+        const msg = formatFirestoreErrorMessage(err);
+        return { ok: false, deletedTenantAccountsCount: 0, error: msg };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, checkPayloadSize, showToast]
   );
 
   const saveRoom = useCallback(
@@ -7597,12 +8075,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         maintenanceReports: scopedWorkspace.maintenanceReports,
         shareholderReports: shareholderScope.reports,
         accounts: exposedAccounts,
-        allBuildings: isTenantAccount(activeAccount) ? scopedWorkspace.buildings : data.buildings,
+        allBuildings: isTenantAccount(activeAccount)
+          ? scopedWorkspace.buildings
+          : activeAllBuildings,
         activeAccount,
         activePermissions,
         isSuperAdmin,
         shareholderBuildings: shareholderScope.buildings,
         shareholderBuildingIds: shareholderScope.buildingIds,
+        shareholderArchivedBuildings: shareholderScope.archivedBuildings,
+        archivedBuildings,
+        archivedDetailsByBuildingId,
+        loadingArchivedBuildingId,
+        loadArchivedBuildingDetails,
         canAccessShareholders,
         shareholderInvoices: shareholderScope.invoices,
         shareholderRooms: shareholderScope.rooms,
@@ -7638,6 +8123,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateBuildingSeoCommission,
         saveBuildingFloors,
         deleteBuilding,
+        archiveBuilding,
         saveRoom,
         updateRoomStatus,
         quickToggleRoomSeo,
