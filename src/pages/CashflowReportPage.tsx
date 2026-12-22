@@ -10,6 +10,7 @@ import {
   FileText,
   Home,
   Layers,
+  Lock,
   Plus,
   RotateCcw,
   Save,
@@ -24,6 +25,7 @@ import {
   Building,
   CASHFLOW_CATEGORY_OPTIONS,
   CashflowEntryType,
+  DEFAULT_MIN_REPORT_MONTH,
   EXPENSE_CATEGORY_LABELS,
   Expense,
   ExpenseCategory,
@@ -31,6 +33,7 @@ import {
   createSafeId,
   formatVND,
   getActiveRentCycleForDate,
+  getBuildingEffectiveFromMonth,
   resolveRentForMonth,
 } from '../types';
 import {
@@ -87,6 +90,11 @@ interface BuildingRowSummary {
   masterRentAmount: number;
   maintenanceAmount: number;
   rows: Expense[];
+  isBeforeEffectiveMonth: boolean;
+  isPeriodLocked: boolean;
+  lockedLabel: string;
+  unlockDisplayVi: string;
+  effectiveFromMonth: string;
 }
 
 export function CashflowReportPage() {
@@ -100,7 +108,6 @@ export function CashflowReportPage() {
     addExpense,
     updateExpense,
     deleteExpense,
-    syncBuildingMasterRentExpenseDocs,
     saveMasterRentOverride,
     resetMasterRentToContract,
     saveElectricityOverride,
@@ -109,17 +116,28 @@ export function CashflowReportPage() {
     saveAutoIncomeOverride,
     resetAutoIncomeToFormula,
     saveEndOfMonthExpense,
+    cleanupPre2027CashflowData,
+    unlockBuildingPeriodsEarly,
     showToast,
   } = useStore();
   const { requestConfirm } = useConfirmDelete();
 
   const canEdit = canEditFinance(activeAccount);
 
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => getCurrentMonthKey());
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+    const raw = getCurrentMonthKey();
+    const earliest = buildings
+      .map((b) => getBuildingEffectiveFromMonth(b))
+      .filter((mk) => mk >= DEFAULT_MIN_REPORT_MONTH)
+      .sort()[0];
+    if (raw >= DEFAULT_MIN_REPORT_MONTH) return raw;
+    return earliest || DEFAULT_MIN_REPORT_MONTH;
+  });
+  const [cleaningPre2027, setCleaningPre2027] = useState(false);
+  const [unlockingEarly, setUnlockingEarly] = useState(false);
   const [isAllMonths, setIsAllMonths] = useState(false);
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>('all');
   const [detailBuildingId, setDetailBuildingId] = useState<string | null>(null);
-  const syncedRentSigRef = useRef<Set<string>>(new Set());
   const addFormContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Add / Edit form state inside detail modal
@@ -178,10 +196,61 @@ export function CashflowReportPage() {
     [expenses, invoices, shareholderReports]
   );
 
+  const pre2027Stats = useMemo(() => {
+    const expenseCount = expenses.filter((e) => {
+      const mk = getLedgerMonthKey(e);
+      return /^\d{4}-\d{2}$/.test(mk) && mk < DEFAULT_MIN_REPORT_MONTH;
+    }).length;
+    const reportCount = shareholderReports.filter(
+      (r) => /^\d{4}-\d{2}$/.test(r.monthKey) && r.monthKey < DEFAULT_MIN_REPORT_MONTH
+    ).length;
+    return { expenseCount, reportCount, total: expenseCount + reportCount };
+  }, [expenses, shareholderReports]);
+
+  const handleCleanupPre2027 = () => {
+    if (!canEdit || cleaningPre2027) return;
+    requestConfirm({
+      title: 'Dọn dữ liệu Thu – Chi trước năm 2027',
+      subtitle: `${pre2027Stats.expenseCount} bản ghi Thu – Chi · ${pre2027Stats.reportCount} kỳ chốt`,
+      tone: 'amber',
+      confirmLabel: 'Xóa dữ liệu cũ',
+      description:
+        pre2027Stats.total > 0
+          ? `Hệ thống sẽ xóa vĩnh viễn toàn bộ ${pre2027Stats.expenseCount} bản ghi Thu – Chi / ghi đè tháng và ${pre2027Stats.reportCount} bản ghi chốt kỳ cổ đông có tháng trước 01/2027 trên Cloud Firestore. Dữ liệu từ 01/2027 trở đi được giữ nguyên.`
+          : 'Hiện không có bản ghi Thu – Chi hay chốt kỳ nào trước 01/2027 cần dọn.',
+      onConfirm: async () => {
+        if (pre2027Stats.total === 0) return;
+        setCleaningPre2027(true);
+        await cleanupPre2027CashflowData();
+        setCleaningPre2027(false);
+        if (selectedMonth < DEFAULT_MIN_REPORT_MONTH) {
+          setSelectedMonth(DEFAULT_MIN_REPORT_MONTH);
+        }
+      },
+    });
+  };
+
   const visibleBuildings = useMemo(() => {
     if (selectedBuildingId === 'all') return buildings;
     return buildings.filter((b) => b.id === selectedBuildingId);
   }, [buildings, selectedBuildingId]);
+
+  const handleUnlockEarly = (targetBuildingIds: string[], targetLabel: string, unlockDisplayVi: string) => {
+    if (!canEdit || unlockingEarly || targetBuildingIds.length === 0) return;
+    const shortMk = `${selectedMonth.slice(5, 7)}/${selectedMonth.slice(0, 4)}`;
+    requestConfirm({
+      title: `Mở sớm kỳ ${shortMk}`,
+      subtitle: `${targetLabel} · Lịch mở tự động: ${unlockDisplayVi || 'ngày 25 tháng trước'}`,
+      tone: 'amber',
+      confirmLabel: 'Xác nhận mở kỳ',
+      description: `Kỳ ${shortMk} chưa đến ngày mở kỳ theo quy tắc ngày 25. Khi xác nhận, hệ thống sẽ cho phép tính toán và ghi nhận Thu – Chi / Cổ đông cho kỳ ${shortMk} của ${targetLabel} trên Cloud Firestore.`,
+      onConfirm: async () => {
+        setUnlockingEarly(true);
+        await unlockBuildingPeriodsEarly(targetBuildingIds, selectedMonth);
+        setUnlockingEarly(false);
+      },
+    });
+  };
 
   // Compute row summaries per active building
   const buildingRows = useMemo<BuildingRowSummary[]>(() => {
@@ -192,7 +261,8 @@ export function CashflowReportPage() {
           bld,
           invoices,
           selectedMonth,
-          rooms
+          rooms,
+          shareholderReports
         );
         return {
           building: bld,
@@ -204,16 +274,22 @@ export function CashflowReportPage() {
           masterRentAmount: s.autoMasterRentAmount,
           maintenanceAmount: s.maintenanceTotal,
           rows: s.allRows,
+          isBeforeEffectiveMonth: s.isBeforeEffectiveMonth,
+          isPeriodLocked: s.isPeriodLocked,
+          lockedLabel: s.lockedLabel,
+          unlockDisplayVi: s.unlockDisplayVi,
+          effectiveFromMonth: s.effectiveFromMonth,
         };
       }
 
-      // Lifetime mode ("Tất cả") — aggregate across every month that has data for this building
+      // Lifetime mode ("Tất cả") — aggregate across every effective month >= effectiveFromMonth
+      const effFrom = getBuildingEffectiveFromMonth(bld);
       const bldMonths = getAllCashflowMonthKeys(
         expenses,
         invoices,
         shareholderReports,
         bld.id
-      );
+      ).filter((mk) => mk >= effFrom);
       let totalIncome = 0;
       let totalExpense = 0;
       let autoElecAmount = 0;
@@ -222,7 +298,15 @@ export function CashflowReportPage() {
       const combinedRows: Expense[] = [];
 
       for (const mk of bldMonths) {
-        const s = getBuildingMonthCashflowSummary(expenses, bld, invoices, mk, rooms);
+        const s = getBuildingMonthCashflowSummary(
+          expenses,
+          bld,
+          invoices,
+          mk,
+          rooms,
+          shareholderReports
+        );
+        if (s.isBeforeEffectiveMonth || s.isPeriodLocked) continue;
         totalIncome += s.totalIncome;
         totalExpense += s.totalExpense;
         autoElecAmount += s.autoElectricityAmount;
@@ -242,12 +326,14 @@ export function CashflowReportPage() {
       }
 
       if (combinedRows.length === 0) {
+        const fallbackMk = getCurrentMonthKey() >= effFrom ? getCurrentMonthKey() : effFrom;
         const fallbackMonth = getBuildingMonthCashflowSummary(
           expenses,
           bld,
           invoices,
-          getCurrentMonthKey(),
-          rooms
+          fallbackMk,
+          rooms,
+          shareholderReports
         );
         if (fallbackMonth.autoMasterRent.entry) {
           combinedRows.push(fallbackMonth.autoMasterRent.entry);
@@ -271,48 +357,36 @@ export function CashflowReportPage() {
         masterRentAmount,
         maintenanceAmount,
         rows: combinedRows,
+        isBeforeEffectiveMonth: false,
+        isPeriodLocked: false,
+        lockedLabel: '',
+        unlockDisplayVi: '',
+        effectiveFromMonth: effFrom,
       };
     });
   }, [visibleBuildings, isAllMonths, selectedMonth, expenses, invoices, shareholderReports, rooms]);
 
-  // Silently persist non-overridden master_rent_auto docs to Cloud Firestore once per signature
-  useEffect(() => {
-    if (!canEdit || visibleBuildings.length === 0) return;
-    const monthsToCheck = isAllMonths ? allMonthKeys : [selectedMonth];
-    for (const bld of visibleBuildings) {
-      const pendingMonths: string[] = [];
-      for (const mk of monthsToCheck) {
-        if (!/^\d{4}-\d{2}$/.test(mk)) continue;
-        const resolved = resolveRentForMonth(bld, mk);
-        const sig = `${bld.id}|${mk}|${resolved.amount}|${resolved.note}`;
-        if (syncedRentSigRef.current.has(sig)) continue;
-        syncedRentSigRef.current.add(sig);
-        if (resolved.amount > 0) {
-          pendingMonths.push(mk);
-        }
-      }
-      if (pendingMonths.length > 0) {
-        void syncBuildingMasterRentExpenseDocs(bld, pendingMonths);
-      }
-    }
-  }, [
-    canEdit,
-    visibleBuildings,
-    isAllMonths,
-    allMonthKeys,
-    selectedMonth,
-    syncBuildingMasterRentExpenseDocs,
-  ]);
+  // Period navigation (<, >, month selector) is strictly read-only:
+  // never auto-create Firestore documents or initialize future periods on month switch.
+
+  const lockedVisibleRows = useMemo(
+    () => (isAllMonths ? [] : buildingRows.filter((r) => r.isPeriodLocked)),
+    [buildingRows, isAllMonths]
+  );
 
   const grandTotals = useMemo(() => {
     return buildingRows.reduce(
-      (acc, row) => ({
-        totalIncome: acc.totalIncome + row.totalIncome,
-        totalExpense: acc.totalExpense + row.totalExpense,
-        netProfit: acc.netProfit + row.netProfit,
-        rowCount: acc.rowCount + row.rowCount,
-      }),
-      { totalIncome: 0, totalExpense: 0, netProfit: 0, rowCount: 0 }
+      (acc, row) => {
+        if (row.isBeforeEffectiveMonth || row.isPeriodLocked) return acc;
+        return {
+          totalIncome: acc.totalIncome + row.totalIncome,
+          totalExpense: acc.totalExpense + row.totalExpense,
+          netProfit: acc.netProfit + row.netProfit,
+          rowCount: acc.rowCount + row.rowCount,
+          activeBuildingsCount: acc.activeBuildingsCount + 1,
+        };
+      },
+      { totalIncome: 0, totalExpense: 0, netProfit: 0, rowCount: 0, activeBuildingsCount: 0 }
     );
   }, [buildingRows]);
 
@@ -329,7 +403,8 @@ export function CashflowReportPage() {
         bld,
         invoices,
         selectedMonth,
-        rooms
+        rooms,
+        shareholderReports
       );
       return {
         building: bld,
@@ -341,15 +416,21 @@ export function CashflowReportPage() {
         masterRentAmount: s.autoMasterRentAmount,
         maintenanceAmount: s.maintenanceTotal,
         rows: s.allRows,
+        isBeforeEffectiveMonth: s.isBeforeEffectiveMonth,
+        isPeriodLocked: s.isPeriodLocked,
+        lockedLabel: s.lockedLabel,
+        unlockDisplayVi: s.unlockDisplayVi,
+        effectiveFromMonth: s.effectiveFromMonth,
       };
     }
 
+    const effFrom = getBuildingEffectiveFromMonth(bld);
     const bldMonths = getAllCashflowMonthKeys(
       expenses,
       invoices,
       shareholderReports,
       bld.id
-    );
+    ).filter((mk) => mk >= effFrom);
     let totalIncome = 0;
     let totalExpense = 0;
     let autoElecAmount = 0;
@@ -358,7 +439,15 @@ export function CashflowReportPage() {
     const combinedRows: Expense[] = [];
 
     for (const mk of bldMonths) {
-      const s = getBuildingMonthCashflowSummary(expenses, bld, invoices, mk, rooms);
+      const s = getBuildingMonthCashflowSummary(
+        expenses,
+        bld,
+        invoices,
+        mk,
+        rooms,
+        shareholderReports
+      );
+      if (s.isBeforeEffectiveMonth || s.isPeriodLocked) continue;
       totalIncome += s.totalIncome;
       totalExpense += s.totalExpense;
       autoElecAmount += s.autoElectricityAmount;
@@ -378,12 +467,14 @@ export function CashflowReportPage() {
     }
 
     if (combinedRows.length === 0) {
+      const fallbackMk = getCurrentMonthKey() >= effFrom ? getCurrentMonthKey() : effFrom;
       const fallbackMonth = getBuildingMonthCashflowSummary(
         expenses,
         bld,
         invoices,
-        getCurrentMonthKey(),
-        rooms
+        fallbackMk,
+        rooms,
+        shareholderReports
       );
       if (fallbackMonth.autoMasterRent.entry) {
         combinedRows.push(fallbackMonth.autoMasterRent.entry);
@@ -407,6 +498,11 @@ export function CashflowReportPage() {
       masterRentAmount,
       maintenanceAmount,
       rows: combinedRows,
+      isBeforeEffectiveMonth: false,
+      isPeriodLocked: false,
+      lockedLabel: '',
+      unlockDisplayVi: '',
+      effectiveFromMonth: effFrom,
     };
   }, [
     detailBuildingId,
@@ -1500,7 +1596,60 @@ export function CashflowReportPage() {
                 </div>
               </div>
 
-              {canEdit && showAddForm && (
+              {activeDetail.isBeforeEffectiveMonth && (
+                <div className="rounded-xl border border-[#F59E0B]/45 bg-[#FEF3C7]/60 px-3 py-2.5 text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong className="font-bold">Chưa đến kỳ thu.</strong> Tòa nhà bắt đầu áp dụng
+                    Thu – Chi từ <strong>{formatMonthKeyVi(activeDetail.effectiveFromMonth)}</strong>{' '}
+                    (kỳ này hiển thị 0 ₫ và không cộng vào Tổng cộng / Cổ đông).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAllMonths(false);
+                      setSelectedMonth(activeDetail.effectiveFromMonth);
+                    }}
+                    className="min-h-[30px] px-2.5 rounded-lg bg-white border border-[#F59E0B]/50 text-[#92400E] font-bold hover:bg-amber-50 whitespace-nowrap"
+                  >
+                    Tới {formatMonthKeyVi(activeDetail.effectiveFromMonth)}
+                  </button>
+                </div>
+              )}
+
+              {activeDetail.isPeriodLocked && (
+                <div className="rounded-xl border border-[#F59E0B]/50 bg-[#FEF3C7]/75 px-3 py-2.5 text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <Lock className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="font-bold">{activeDetail.lockedLabel}</p>
+                      <p className="text-[11px] text-[#92400E]/90 mt-0.5">
+                        Hệ thống không tự tạo dữ liệu hoặc tính lãi/lỗ cho kỳ tương lai chưa mở (hiển thị 0 ₫).
+                      </p>
+                    </div>
+                  </div>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      disabled={unlockingEarly}
+                      onClick={() =>
+                        handleUnlockEarly(
+                          [activeDetail.building.id],
+                          activeDetail.building.name,
+                          activeDetail.unlockDisplayVi
+                        )
+                      }
+                      className="min-h-[32px] px-3 rounded-lg bg-white border border-[#F59E0B]/60 text-[#92400E] font-bold hover:bg-amber-50 whitespace-nowrap shrink-0 disabled:opacity-60"
+                    >
+                      {unlockingEarly ? 'Đang mở...' : 'Mở kỳ sớm (có xác nhận)'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {canEdit &&
+                showAddForm &&
+                !activeDetail.isBeforeEffectiveMonth &&
+                !activeDetail.isPeriodLocked && (
                 <div ref={addFormContainerRef} className="min-w-0">
                   {renderInlineForm(false)}
                 </div>
@@ -1548,7 +1697,10 @@ export function CashflowReportPage() {
                 )}
               </div>
 
-              {canEdit && !showAddForm && (
+              {canEdit &&
+                !showAddForm &&
+                !activeDetail.isBeforeEffectiveMonth &&
+                !activeDetail.isPeriodLocked && (
                 <div className="flex justify-end pt-2 border-t border-slate-100">
                   <button
                     type="button"
@@ -1571,14 +1723,37 @@ export function CashflowReportPage() {
   return (
     <div className="space-y-4 min-w-0 max-w-full">
       {/* Page Header */}
-      <div className="min-w-0">
-        <h1 className="text-xl sm:text-[26px] font-bold tracking-tight text-[#0F292E] flex items-center gap-2">
-          <Wallet className="w-6 h-6 text-[#0FA9B3] shrink-0" />
-          <span className="truncate">Báo cáo Thu – Chi & Lãi/Lỗ</span>
-        </h1>
-        <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-          Tự động tính Thu tiền phòng, Thu điện, Phí dịch vụ, Phí xe, Thu nước, Phí thuê mặt bằng và liên thông bảo trì, Chi điện & Phí quản lý hộ.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 min-w-0">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-[26px] font-bold tracking-tight text-[#0F292E] flex items-center gap-2">
+            <Wallet className="w-6 h-6 text-[#0FA9B3] shrink-0" />
+            <span className="truncate">Báo cáo Thu – Chi & Lãi/Lỗ</span>
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Tự động tính Thu tiền phòng, Thu điện, Phí dịch vụ, Phí xe, Thu nước, Phí thuê mặt bằng và liên thông bảo trì, Chi điện & Phí quản lý hộ.
+          </p>
+        </div>
+        {canEdit && (
+          <button
+            type="button"
+            disabled={cleaningPre2027}
+            onClick={handleCleanupPre2027}
+            className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 self-start shrink-0 transition-colors ${
+              pre2027Stats.total > 0
+                ? 'bg-[#FEF3C7] border-[#F59E0B]/55 text-[#92400E] hover:bg-amber-100'
+                : 'bg-white border-[#D9EFF1] text-slate-500 hover:bg-[#F4FAFB]'
+            }`}
+          >
+            <Trash2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="tabular-nums">
+              {cleaningPre2027
+                ? 'Đang dọn...'
+                : pre2027Stats.total > 0
+                  ? `Dọn dữ liệu < 2027 (${pre2027Stats.total})`
+                  : 'Dọn dữ liệu < 2027'}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Compact 1-row Filter Bar */}
@@ -1669,6 +1844,42 @@ export function CashflowReportPage() {
         </span>
       </div>
 
+      {/* Locked Future Period Banner */}
+      {lockedVisibleRows.length > 0 && (
+        <div className="rounded-xl border border-[#F59E0B]/50 bg-[#FEF3C7]/75 px-3.5 py-2.5 text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <div className="flex items-start gap-2 min-w-0">
+            <Lock className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <p className="font-bold">
+                {lockedVisibleRows[0].lockedLabel}
+              </p>
+              <p className="text-[11px] text-[#92400E]/90 mt-0.5">
+                Đổi tháng chỉ để xem — hệ thống đã chặn tự khởi tạo kỳ mới cho{' '}
+                <strong>{lockedVisibleRows.length} tòa</strong> (hiển thị 0 ₫ và không cộng vào Tổng cộng / Cổ đông).
+              </p>
+            </div>
+          </div>
+          {canEdit && (
+            <button
+              type="button"
+              disabled={unlockingEarly}
+              onClick={() =>
+                handleUnlockEarly(
+                  lockedVisibleRows.map((r) => r.building.id),
+                  lockedVisibleRows.length === 1
+                    ? lockedVisibleRows[0].building.name
+                    : `${lockedVisibleRows.length} tòa nhà đang khóa`,
+                  lockedVisibleRows[0].unlockDisplayVi
+                )
+              }
+              className="min-h-[34px] px-3 rounded-lg bg-white border border-[#F59E0B]/60 text-[#92400E] font-bold hover:bg-amber-50 whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              {unlockingEarly ? 'Đang mở...' : 'Mở kỳ sớm (có xác nhận)'}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Row-based Building Cashflow Table */}
       <div className="zin-card overflow-hidden min-w-0">
         {/* Desktop Header */}
@@ -1692,12 +1903,17 @@ export function CashflowReportPage() {
           <div className="divide-y divide-slate-100">
             {buildingRows.map((row) => {
               const isPositive = row.netProfit >= 0;
+              const isPreEff = row.isBeforeEffectiveMonth;
+              const isLocked = row.isPeriodLocked;
+              const isMuted = isPreEff || isLocked;
               return (
                 <button
                   key={row.building.id}
                   type="button"
                   onClick={() => openBuildingDetail(row.building.id)}
-                  className="w-full px-3.5 sm:px-4 py-3 text-left hover:bg-[#F4FAFB]/85 active:bg-[#E6F7F8]/60 transition-colors min-w-0"
+                  className={`w-full px-3.5 sm:px-4 py-3 text-left hover:bg-[#F4FAFB]/85 active:bg-[#E6F7F8]/60 transition-colors min-w-0 ${
+                    isMuted ? 'opacity-75 bg-slate-50/50' : ''
+                  }`}
                 >
                   {/* Desktop 1-line row */}
                   <div className="hidden sm:grid sm:grid-cols-[minmax(0,1.5fr)_minmax(115px,0.9fr)_minmax(115px,0.9fr)_minmax(125px,0.95fr)_24px] gap-2 items-center min-w-0">
@@ -1705,10 +1921,27 @@ export function CashflowReportPage() {
                       <span className="text-sm font-bold text-[#0F292E] truncate">
                         {row.building.name}
                       </span>
-                      <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded-md tabular-nums shrink-0">
-                        {row.rowCount} khoản
-                      </span>
-                      {row.autoElecAmount > 0 && (
+                      {isPreEff ? (
+                        <span
+                          title={`Áp dụng từ ${formatMonthKeyVi(row.effectiveFromMonth)}`}
+                          className="text-[10px] font-bold text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 px-1.5 py-0.5 rounded-md whitespace-nowrap shrink-0"
+                        >
+                          Chưa đến kỳ thu
+                        </span>
+                      ) : isLocked ? (
+                        <span
+                          title={row.lockedLabel}
+                          className="inline-flex items-center gap-1 text-[10px] font-bold text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 px-1.5 py-0.5 rounded-md whitespace-nowrap shrink-0"
+                        >
+                          <Lock className="w-2.5 h-2.5 shrink-0" />
+                          {row.lockedLabel}
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded-md tabular-nums shrink-0">
+                          {row.rowCount} khoản
+                        </span>
+                      )}
+                      {!isMuted && row.autoElecAmount > 0 && (
                         <span
                           title="Có dòng Thu tiền điện tự động"
                           className="w-5 h-5 rounded-md bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0"
@@ -1716,7 +1949,7 @@ export function CashflowReportPage() {
                           <Zap className="w-3 h-3" />
                         </span>
                       )}
-                      {row.masterRentAmount > 0 && (
+                      {!isMuted && row.masterRentAmount > 0 && (
                         <span
                           title="Có chi phí thuê nhà theo HĐ"
                           className="w-5 h-5 rounded-md bg-slate-100 text-[#0F292E] border border-[#B2E5E8] flex items-center justify-center shrink-0"
@@ -1724,7 +1957,7 @@ export function CashflowReportPage() {
                           <FileText className="w-3 h-3 text-[#0FA9B3]" />
                         </span>
                       )}
-                      {row.maintenanceAmount > 0 && (
+                      {!isMuted && row.maintenanceAmount > 0 && (
                         <span
                           title="Có chi phí bảo trì tự động"
                           className="w-5 h-5 rounded-md bg-amber-50 text-[#F59E0B] flex items-center justify-center shrink-0"
@@ -1734,20 +1967,32 @@ export function CashflowReportPage() {
                       )}
                     </div>
 
-                    <span className="text-right text-sm font-bold text-[#0FA9B3] tabular-nums truncate">
+                    <span
+                      className={`text-right text-sm font-bold tabular-nums truncate ${
+                        isMuted ? 'text-slate-400' : 'text-[#0FA9B3]'
+                      }`}
+                    >
                       {formatVND(row.totalIncome)}
                     </span>
 
-                    <span className="text-right text-sm font-semibold text-slate-700 tabular-nums truncate">
+                    <span
+                      className={`text-right text-sm font-semibold tabular-nums truncate ${
+                        isMuted ? 'text-slate-400' : 'text-slate-700'
+                      }`}
+                    >
                       {formatVND(row.totalExpense)}
                     </span>
 
                     <span
                       className={`text-right text-sm font-extrabold tabular-nums truncate ${
-                        isPositive ? 'text-emerald-700' : 'text-rose-600'
+                        isMuted
+                          ? 'text-slate-400'
+                          : isPositive
+                            ? 'text-emerald-700'
+                            : 'text-rose-600'
                       }`}
                     >
-                      {isPositive && row.netProfit > 0 ? '+' : ''}
+                      {!isMuted && isPositive && row.netProfit > 0 ? '+' : ''}
                       {formatVND(row.netProfit)}
                     </span>
 
@@ -1761,16 +2006,27 @@ export function CashflowReportPage() {
                         <span className="text-sm font-bold text-[#0F292E] truncate">
                           {row.building.name}
                         </span>
-                        <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded-md tabular-nums shrink-0">
-                          {row.rowCount}
-                        </span>
-                        {row.autoElecAmount > 0 && (
+                        {isPreEff ? (
+                          <span className="text-[10px] font-bold text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 px-1.5 py-0.5 rounded-md whitespace-nowrap shrink-0">
+                            Chưa đến kỳ thu
+                          </span>
+                        ) : isLocked ? (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#92400E] bg-[#FEF3C7] border border-[#F59E0B]/40 px-1.5 py-0.5 rounded-md whitespace-nowrap shrink-0">
+                            <Lock className="w-2.5 h-2.5 shrink-0" />
+                            Chưa mở kỳ
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded-md tabular-nums shrink-0">
+                            {row.rowCount}
+                          </span>
+                        )}
+                        {!isMuted && row.autoElecAmount > 0 && (
                           <Zap className="w-3 h-3 text-[#0FA9B3] shrink-0" />
                         )}
-                        {row.masterRentAmount > 0 && (
+                        {!isMuted && row.masterRentAmount > 0 && (
                           <FileText className="w-3 h-3 text-[#0F292E] shrink-0" />
                         )}
-                        {row.maintenanceAmount > 0 && (
+                        {!isMuted && row.maintenanceAmount > 0 && (
                           <Wrench className="w-3 h-3 text-[#F59E0B] shrink-0" />
                         )}
                       </div>
@@ -1780,13 +2036,21 @@ export function CashflowReportPage() {
                     <div className="grid grid-cols-3 gap-1.5 text-[11px] min-w-0">
                       <div className="min-w-0">
                         <span className="block text-[10px] text-slate-400">Tổng thu</span>
-                        <span className="block font-bold text-[#0FA9B3] tabular-nums truncate">
+                        <span
+                          className={`block font-bold tabular-nums truncate ${
+                            isMuted ? 'text-slate-400' : 'text-[#0FA9B3]'
+                          }`}
+                        >
                           {formatVND(row.totalIncome)}
                         </span>
                       </div>
                       <div className="min-w-0">
                         <span className="block text-[10px] text-slate-400">Tổng chi</span>
-                        <span className="block font-semibold text-slate-700 tabular-nums truncate">
+                        <span
+                          className={`block font-semibold tabular-nums truncate ${
+                            isMuted ? 'text-slate-400' : 'text-slate-700'
+                          }`}
+                        >
                           {formatVND(row.totalExpense)}
                         </span>
                       </div>
@@ -1794,10 +2058,14 @@ export function CashflowReportPage() {
                         <span className="block text-[10px] text-slate-400">Lãi / Lỗ</span>
                         <span
                           className={`block font-extrabold tabular-nums truncate ${
-                            isPositive ? 'text-emerald-700' : 'text-rose-600'
+                            isMuted
+                              ? 'text-slate-400'
+                              : isPositive
+                                ? 'text-emerald-700'
+                                : 'text-rose-600'
                           }`}
                         >
-                          {isPositive && row.netProfit > 0 ? '+' : ''}
+                          {!isMuted && isPositive && row.netProfit > 0 ? '+' : ''}
                           {formatVND(row.netProfit)}
                         </span>
                       </div>
@@ -1818,7 +2086,7 @@ export function CashflowReportPage() {
                   TỔNG CỘNG
                 </span>
                 <span className="text-[11px] font-semibold text-[#0B8A93] bg-white border border-[#B2E5E8] px-1.5 py-0.5 rounded-md tabular-nums">
-                  {buildingRows.length} tòa · {grandTotals.rowCount} khoản
+                  {grandTotals.activeBuildingsCount} tòa đến kỳ · {grandTotals.rowCount} khoản
                 </span>
               </div>
               <span className="text-right text-sm font-extrabold text-[#0FA9B3] tabular-nums">
@@ -1841,7 +2109,7 @@ export function CashflowReportPage() {
             <div className="sm:hidden space-y-1.5 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wide text-[#0F292E]">
-                  TỔNG CỘNG ({buildingRows.length} tòa)
+                  TỔNG CỘNG ({grandTotals.activeBuildingsCount} tòa)
                 </span>
                 <span className="text-[10px] font-semibold text-[#0B8A93] tabular-nums">
                   {grandTotals.rowCount} khoản

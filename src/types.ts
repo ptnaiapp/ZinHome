@@ -214,6 +214,9 @@ export interface Building {
   district?: string;
   totalFloors: number;
   defaultBillingDay?: number;
+  effectiveFromMonth?: string;
+  periodUnlockDay?: number;
+  unlockedMonths?: string[];
   floors?: BuildingFloorConfig[];
   operationNote: string;
   defaultElecPrice: number;
@@ -774,6 +777,177 @@ export function createEmptyShareholderExpenses(): ShareholderExpenseBreakdown {
   };
 }
 
+export const DEFAULT_MIN_REPORT_MONTH = '2027-01';
+export const DEFAULT_PERIOD_UNLOCK_DAY = 25;
+
+export function normalizeMonthKey(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+export function normalizePeriodUnlockDay(raw: unknown): number {
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n) || n < 1) return DEFAULT_PERIOD_UNLOCK_DAY;
+  return Math.min(28, n);
+}
+
+export function normalizeUnlockedMonths(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const set = new Set<string>();
+  for (const item of raw) {
+    const mk = normalizeMonthKey(item);
+    if (mk && mk >= DEFAULT_MIN_REPORT_MONTH) set.add(mk);
+  }
+  return Array.from(set).sort();
+}
+
+export function getBuildingEffectiveFromMonth(
+  building?: Pick<Building, 'effectiveFromMonth'> | null
+): string {
+  const valid = normalizeMonthKey(building?.effectiveFromMonth);
+  return valid || DEFAULT_MIN_REPORT_MONTH;
+}
+
+export function getLocalTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export interface PeriodUnlockInfo {
+  monthKey: string;
+  monthLabelShort: string;
+  unlockDay: number;
+  unlockDateIso: string;
+  unlockDisplayVi: string;
+  isUnlockDayReached: boolean;
+}
+
+/**
+ * Rule: period YYYY-(MM+1) unlocks on day `periodUnlockDay` (default 25) of previous month YYYY-MM.
+ * Example: '2027-02' with unlockDay=25 unlocks on '2027-01-25' ('25/01/2027').
+ */
+export function getPeriodUnlockInfo(
+  monthKey: string,
+  unlockDayRaw?: unknown,
+  todayIsoRaw?: string
+): PeriodUnlockInfo {
+  const unlockDay = normalizePeriodUnlockDay(unlockDayRaw);
+  const todayIso = todayIsoRaw && /^\d{4}-\d{2}-\d{2}$/.test(todayIsoRaw)
+    ? todayIsoRaw
+    : getLocalTodayIso();
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) {
+    return {
+      monthKey,
+      monthLabelShort: monthKey,
+      unlockDay,
+      unlockDateIso: '',
+      unlockDisplayVi: '',
+      isUnlockDayReached: false,
+    };
+  }
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const prevDate = new Date(y, m - 2, 1);
+  const prevYear = prevDate.getFullYear();
+  const prevMonth = prevDate.getMonth() + 1;
+  const maxDayInPrev = new Date(prevYear, prevMonth, 0).getDate();
+  const clampedDay = Math.min(unlockDay, maxDayInPrev);
+  const dd = String(clampedDay).padStart(2, '0');
+  const mmPrev = String(prevMonth).padStart(2, '0');
+  const unlockDateIso = `${prevYear}-${mmPrev}-${dd}`;
+  const unlockDisplayVi = `${dd}/${mmPrev}/${prevYear}`;
+  const monthLabelShort = `${match[2]}/${match[1]}`;
+  return {
+    monthKey,
+    monthLabelShort,
+    unlockDay: clampedDay,
+    unlockDateIso,
+    unlockDisplayVi,
+    isUnlockDayReached: todayIso >= unlockDateIso,
+  };
+}
+
+export interface BuildingPeriodLockStatus {
+  effectiveFromMonth: string;
+  isBeforeEffectiveMonth: boolean;
+  isEarlyUnlocked: boolean;
+  isPeriodLocked: boolean;
+  hasRecordedDocs: boolean;
+  unlockDay: number;
+  unlockDateIso: string;
+  unlockDisplayVi: string;
+  monthLabelShort: string;
+  lockedLabel: string;
+}
+
+export function getBuildingPeriodLockStatus(
+  building: Pick<Building, 'id' | 'effectiveFromMonth' | 'periodUnlockDay' | 'unlockedMonths'>,
+  monthKey: string,
+  hasRecordedDocs: boolean,
+  todayIsoRaw?: string
+): BuildingPeriodLockStatus {
+  const effectiveFromMonth = getBuildingEffectiveFromMonth(building);
+  const isValidMonth = /^\d{4}-\d{2}$/.test(monthKey);
+  const unlockInfo = getPeriodUnlockInfo(monthKey, building.periodUnlockDay, todayIsoRaw);
+  const isEarlyUnlocked = Boolean(
+    isValidMonth && Array.isArray(building.unlockedMonths) && building.unlockedMonths.includes(monthKey)
+  );
+  if (!isValidMonth) {
+    return {
+      effectiveFromMonth,
+      isBeforeEffectiveMonth: false,
+      isEarlyUnlocked: false,
+      isPeriodLocked: false,
+      hasRecordedDocs,
+      unlockDay: unlockInfo.unlockDay,
+      unlockDateIso: unlockInfo.unlockDateIso,
+      unlockDisplayVi: unlockInfo.unlockDisplayVi,
+      monthLabelShort: unlockInfo.monthLabelShort,
+      lockedLabel: '',
+    };
+  }
+  if (monthKey < effectiveFromMonth) {
+    return {
+      effectiveFromMonth,
+      isBeforeEffectiveMonth: true,
+      isEarlyUnlocked: false,
+      isPeriodLocked: false,
+      hasRecordedDocs,
+      unlockDay: unlockInfo.unlockDay,
+      unlockDateIso: unlockInfo.unlockDateIso,
+      unlockDisplayVi: unlockInfo.unlockDisplayVi,
+      monthLabelShort: unlockInfo.monthLabelShort,
+      lockedLabel: 'Chưa đến kỳ thu',
+    };
+  }
+  // Baseline opening month ('2027-01') stays readable/active for buildings effective on '2027-01'
+  const isBaselineMonth = monthKey === DEFAULT_MIN_REPORT_MONTH;
+  const isPeriodLocked =
+    !isBaselineMonth &&
+    !hasRecordedDocs &&
+    !isEarlyUnlocked &&
+    !unlockInfo.isUnlockDayReached;
+  return {
+    effectiveFromMonth,
+    isBeforeEffectiveMonth: false,
+    isEarlyUnlocked,
+    isPeriodLocked,
+    hasRecordedDocs,
+    unlockDay: unlockInfo.unlockDay,
+    unlockDateIso: unlockInfo.unlockDateIso,
+    unlockDisplayVi: unlockInfo.unlockDisplayVi,
+    monthLabelShort: unlockInfo.monthLabelShort,
+    lockedLabel: isPeriodLocked
+      ? `Chưa mở kỳ ${unlockInfo.monthLabelShort} (mở từ ${unlockInfo.unlockDisplayVi})`
+      : '',
+  };
+}
+
 export interface BuildingShareholder {
   id: string;
   userId: string;
@@ -781,8 +955,29 @@ export interface BuildingShareholder {
   username: string;
   contributedAmount: number;
   percentage: number;
+  startMonth?: string;
+  endMonth?: string;
   note?: string;
   addedAt: string;
+}
+
+export function getShareholderStartMonth(
+  sh?: Pick<BuildingShareholder, 'startMonth'> | null
+): string {
+  return normalizeMonthKey(sh?.startMonth) || DEFAULT_MIN_REPORT_MONTH;
+}
+
+export function isShareholderActiveInMonth(
+  sh: Pick<BuildingShareholder, 'startMonth' | 'endMonth'>,
+  monthKey: string
+): boolean {
+  const mk = normalizeMonthKey(monthKey);
+  if (!mk) return false;
+  const start = getShareholderStartMonth(sh);
+  if (mk < start) return false;
+  const end = normalizeMonthKey(sh.endMonth);
+  if (end && mk > end) return false;
+  return true;
 }
 
 export type ShareholderPayoutStatus = 'paid' | 'unpaid';

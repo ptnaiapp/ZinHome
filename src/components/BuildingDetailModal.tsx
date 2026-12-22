@@ -34,6 +34,7 @@ import {
   formatVND,
   getActiveRentCycleForDate,
   getBuildingAlerts,
+  getBuildingEffectiveFromMonth,
   getDaysUntil,
   getDefaultFloorLabel,
   getEffectiveBuildingDistrict,
@@ -48,6 +49,8 @@ import {
   normalizeBillingDay,
   normalizeBuildingFloors,
   normalizeBuildingRentCycles,
+  normalizeMonthKey,
+  normalizePeriodUnlockDay,
 } from '../types';
 import { useStore } from '../context/StoreContext';
 import {
@@ -204,6 +207,8 @@ export function BuildingDetailModal({
   const [draft, setDraft] = useState<Building>(() => ({
     ...building,
     district: getEffectiveBuildingDistrict(building),
+    effectiveFromMonth: getBuildingEffectiveFromMonth(building),
+    periodUnlockDay: normalizePeriodUnlockDay(building.periodUnlockDay),
     freeVehiclesPerRoom: building.freeVehiclesPerRoom ?? 0,
     vehicleFee: building.vehicleFee ?? building.defaultParkingFee ?? 0,
   }));
@@ -240,14 +245,17 @@ export function BuildingDetailModal({
       floors: liveBuilding.floors ?? null,
       totalFloors: liveBuilding.totalFloors,
       defaultBillingDay: normalizeBillingDay(liveBuilding.defaultBillingDay ?? 5),
+      effectiveFromMonth: getBuildingEffectiveFromMonth(liveBuilding),
     })
   );
   useEffect(() => {
     const incomingBillingDay = normalizeBillingDay(liveBuilding.defaultBillingDay ?? 5);
+    const incomingEffectiveMonth = getBuildingEffectiveFromMonth(liveBuilding);
     const incomingSig = JSON.stringify({
       floors: liveBuilding.floors ?? null,
       totalFloors: liveBuilding.totalFloors,
       defaultBillingDay: incomingBillingDay,
+      effectiveFromMonth: incomingEffectiveMonth,
     });
     if (incomingSig === lastSyncedStructureRef.current) return;
     lastSyncedStructureRef.current = incomingSig;
@@ -256,6 +264,7 @@ export function BuildingDetailModal({
       floors: liveBuilding.floors,
       totalFloors: liveBuilding.totalFloors,
       defaultBillingDay: incomingBillingDay,
+      effectiveFromMonth: incomingEffectiveMonth,
       freeVehiclesPerRoom: liveBuilding.freeVehiclesPerRoom ?? prev.freeVehiclesPerRoom,
       vehicleFee: liveBuilding.vehicleFee ?? liveBuilding.defaultParkingFee ?? prev.vehicleFee,
       defaultParkingFee: liveBuilding.defaultParkingFee,
@@ -268,6 +277,7 @@ export function BuildingDetailModal({
     liveBuilding.floors,
     liveBuilding.totalFloors,
     liveBuilding.defaultBillingDay,
+    liveBuilding.effectiveFromMonth,
     liveBuilding.freeVehiclesPerRoom,
     liveBuilding.vehicleFee,
     liveBuilding.defaultParkingFee,
@@ -515,6 +525,9 @@ export function BuildingDetailModal({
               ...draft,
               totalFloors: parsedFloors,
               defaultBillingDay: parsedBillingDay,
+              effectiveFromMonth:
+                normalizeMonthKey(draft.effectiveFromMonth) || getBuildingEffectiveFromMonth(draft),
+              periodUnlockDay: normalizePeriodUnlockDay(draft.periodUnlockDay),
               floors: nextFloors,
               district: nextDistrict,
               floorPlanImage: cleanFloorPlanImage,
@@ -543,6 +556,9 @@ export function BuildingDetailModal({
         ...draft,
         totalFloors: parsedFloors,
         defaultBillingDay: parsedBillingDay,
+        effectiveFromMonth:
+          normalizeMonthKey(draft.effectiveFromMonth) || getBuildingEffectiveFromMonth(draft),
+        periodUnlockDay: normalizePeriodUnlockDay(draft.periodUnlockDay),
         floors: nextFloors,
         district: nextDistrict,
         floorPlanImage: cleanFloorPlanImage,
@@ -1493,6 +1509,62 @@ export function BuildingDetailModal({
                       </label>
                     );
                   })()}
+                </div>
+                <div className="sm:col-span-2 min-w-0">
+                  <div className="rounded-xl border border-[#D9EFF1] bg-[#F6FBFB] px-3 py-2.5 space-y-2 min-w-0">
+                    <div className="grid grid-cols-2 gap-2 min-w-0">
+                      <div className="min-w-0">
+                        <label
+                          htmlFor="bld-effective-from-month"
+                          className="block text-xs font-semibold text-slate-700 mb-1 truncate"
+                        >
+                          Áp dụng Thu – Chi từ kỳ
+                        </label>
+                        <input
+                          id="bld-effective-from-month"
+                          type="month"
+                          disabled={!canEdit}
+                          value={getBuildingEffectiveFromMonth(draft)}
+                          onChange={(e) => {
+                            const mk = normalizeMonthKey(e.target.value);
+                            if (mk) {
+                              setDraft((prev) => ({ ...prev, effectiveFromMonth: mk }));
+                            }
+                          }}
+                          className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#B2E5E8] bg-white text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums disabled:bg-slate-100 focus:outline-none focus:border-[#0FA9B3]"
+                        />
+                      </div>
+                      <div className="min-w-0">
+                        <label
+                          htmlFor="bld-period-unlock-day"
+                          className="block text-xs font-semibold text-slate-700 mb-1 truncate"
+                        >
+                          Ngày mở kỳ kế tiếp
+                        </label>
+                        <input
+                          id="bld-period-unlock-day"
+                          type="number"
+                          min={1}
+                          max={28}
+                          disabled={!canEdit}
+                          value={normalizePeriodUnlockDay(draft.periodUnlockDay)}
+                          onChange={(e) => {
+                            setDraft((prev) => ({
+                              ...prev,
+                              periodUnlockDay: normalizePeriodUnlockDay(e.target.value),
+                            }));
+                          }}
+                          className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#B2E5E8] bg-white text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums disabled:bg-slate-100 focus:outline-none focus:border-[#0FA9B3]"
+                        />
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug min-w-0">
+                      Trước mốc hiệu lực hiển thị <strong>0 ₫</strong> (
+                      <span className="font-semibold text-[#92400E]">Chưa đến kỳ thu</span>). Kỳ
+                      kế tiếp chỉ tự mở từ <strong>ngày {normalizePeriodUnlockDay(draft.periodUnlockDay)}</strong>{' '}
+                      của tháng trước; bấm đổi tháng không tự tạo dữ liệu mới.
+                    </p>
+                  </div>
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">

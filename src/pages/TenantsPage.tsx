@@ -1,11 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bike,
   Building2,
   Check,
+  Columns3,
   Copy,
   FileCheck2,
   IdCard,
+  Lock,
   Phone,
   Plus,
   Search,
@@ -72,6 +74,50 @@ type RoomWithLegacyTenants = Room & {
 type TenantsViewMode = 'cards' | 'table';
 
 const TENANTS_VIEW_STORAGE_KEY = 'zinhome_tenants_view_v2';
+
+type TenantColumnKey = 'roomBuilding' | 'phone' | 'vehicle' | 'residence' | 'actions';
+
+interface TenantColumnDef {
+  key: TenantColumnKey;
+  label: string;
+  minWidthPx: number;
+  colClass: string;
+}
+
+const TENANT_COLUMNS: TenantColumnDef[] = [
+  { key: 'roomBuilding', label: 'Phòng / Tòa', minWidthPx: 120, colClass: 'w-[120px]' },
+  { key: 'phone', label: 'SĐT', minWidthPx: 138, colClass: 'w-[138px]' },
+  { key: 'vehicle', label: 'Xe', minWidthPx: 128, colClass: 'w-[128px]' },
+  { key: 'residence', label: 'Tạm trú', minWidthPx: 128, colClass: 'w-[128px]' },
+  { key: 'actions', label: 'Thao tác', minWidthPx: 132, colClass: 'w-[132px]' },
+];
+
+const ALL_TENANT_COL_KEYS: TenantColumnKey[] = TENANT_COLUMNS.map((c) => c.key);
+const COMPACT_TENANT_COL_KEYS: TenantColumnKey[] = ['roomBuilding', 'phone'];
+
+function getTenantColsStorageKey(accountIdOrName?: string): string {
+  const safe = (accountIdOrName || 'default')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  return `zinhome_tenants_cols_${safe}`;
+}
+
+function loadVisibleTenantCols(storageKey: string): TenantColumnKey[] {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return ALL_TENANT_COL_KEYS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return ALL_TENANT_COL_KEYS;
+    const allowed = new Set<TenantColumnKey>(ALL_TENANT_COL_KEYS);
+    const valid = parsed.filter(
+      (k): k is TenantColumnKey => typeof k === 'string' && allowed.has(k as TenantColumnKey)
+    );
+    return ALL_TENANT_COL_KEYS.filter((k) => valid.includes(k));
+  } catch {
+    return ALL_TENANT_COL_KEYS;
+  }
+}
 
 const RESIDENCE_TEXT_CLASS: Record<ResidenceStatus | 'none', string> = {
   registered: 'text-[#0B8A93]',
@@ -338,9 +384,82 @@ export function TenantsPage({
   onOpenRoom,
   onOpenResidence,
 }: TenantsPageProps) {
-  const { buildings, rooms, residences, activePermissions, showToast } = useStore();
+  const { activeAccount, buildings, rooms, residences, activePermissions, showToast } = useStore();
 
   const canEditMembers = activePermissions.rooms.editMembers;
+
+  const colStorageKey = useMemo(
+    () => getTenantColsStorageKey(activeAccount?.id || activeAccount?.username),
+    [activeAccount?.id, activeAccount?.username]
+  );
+
+  const [visibleCols, setVisibleCols] = useState<TenantColumnKey[]>(() =>
+    loadVisibleTenantCols(colStorageKey)
+  );
+  const [showColPicker, setShowColPicker] = useState(false);
+  const colPickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setVisibleCols(loadVisibleTenantCols(colStorageKey));
+  }, [colStorageKey]);
+
+  useEffect(() => {
+    if (!showColPicker) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (colPickerRef.current && !colPickerRef.current.contains(event.target as Node)) {
+        setShowColPicker(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowColPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showColPicker]);
+
+  const applyVisibleCols = (next: TenantColumnKey[]) => {
+    const normalized = ALL_TENANT_COL_KEYS.filter((k) => next.includes(k));
+    setVisibleCols(normalized);
+    try {
+      window.localStorage.setItem(colStorageKey, JSON.stringify(normalized));
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  };
+
+  const toggleTenantCol = (key: TenantColumnKey) => {
+    if (visibleCols.includes(key)) {
+      applyVisibleCols(visibleCols.filter((k) => k !== key));
+    } else {
+      applyVisibleCols([...visibleCols, key]);
+    }
+  };
+
+  const visibleColsSet = useMemo(() => new Set<TenantColumnKey>(visibleCols), [visibleCols]);
+  const isAllColsVisible = visibleCols.length === ALL_TENANT_COL_KEYS.length;
+  const isCompactPresetActive =
+    visibleCols.length === COMPACT_TENANT_COL_KEYS.length &&
+    COMPACT_TENANT_COL_KEYS.every((k) => visibleColsSet.has(k));
+
+  const tableMinWidthClass = useMemo(() => {
+    const total =
+      132 +
+      TENANT_COLUMNS.reduce(
+        (sum, col) => (visibleColsSet.has(col.key) ? sum + col.minWidthPx : sum),
+        0
+      );
+    if (total <= 260) return 'min-w-[260px]';
+    if (total <= 390) return 'min-w-[390px] sm:min-w-[422px]';
+    if (total <= 520) return 'min-w-[520px] sm:min-w-[552px]';
+    if (total <= 650) return 'min-w-[650px] sm:min-w-[682px]';
+    return 'min-w-[778px] sm:min-w-[810px]';
+  }, [visibleColsSet]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedDistrict, setSelectedDistrict] = useState('all');
@@ -650,13 +769,134 @@ export function TenantsPage({
               </span>
             )}
           </div>
-          <ViewModeIconToggle
-            value={viewMode}
-            onChange={(next) => handleChangeViewMode(next)}
-            cardsLabel="Dạng thẻ"
-            tableLabel="Dạng bảng"
-            ariaLabel="Chế độ hiển thị danh sách người thuê"
-          />
+          <div className="flex items-center gap-1.5 shrink-0">
+            {viewMode === 'table' && (
+              <div ref={colPickerRef} className="relative">
+                <button
+                  type="button"
+                  aria-expanded={showColPicker}
+                  aria-label="Ẩn hoặc hiện cột bảng danh sách người thuê"
+                  onClick={() => setShowColPicker((prev) => !prev)}
+                  className={`h-[34px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                    showColPicker || !isAllColsVisible
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                      : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700'
+                  }`}
+                >
+                  <Columns3 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
+                  <span>Ẩn/hiện cột</span>
+                  {!isAllColsVisible && (
+                    <span className="px-1.5 py-0.5 rounded-md bg-[#F59E0B]/15 text-[#92400E] text-[10px] font-bold tabular-nums leading-none">
+                      {visibleCols.length}/{ALL_TENANT_COL_KEYS.length}
+                    </span>
+                  )}
+                </button>
+
+                {showColPicker && (
+                  <div
+                    role="dialog"
+                    aria-label="Chọn cột hiển thị"
+                    className="absolute right-0 top-full mt-1.5 z-40 w-[min(300px,calc(100vw-2rem))] rounded-xl border border-[#B2E5E8] bg-white shadow-lg p-3 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-bold text-[#0F292E] truncate">
+                          Cột hiển thị
+                        </span>
+                        <span className="text-[11px] font-semibold text-[#0B8A93] tabular-nums shrink-0">
+                          ({visibleCols.length}/{ALL_TENANT_COL_KEYS.length})
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowColPicker(false)}
+                        aria-label="Đóng bảng chọn cột"
+                        className="w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Quick presets */}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => applyVisibleCols(COMPACT_TENANT_COL_KEYS)}
+                        className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors leading-tight ${
+                          isCompactPresetActive
+                            ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
+                            : 'bg-amber-50/50 border-amber-200 hover:bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        Xem gọn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyVisibleCols(ALL_TENANT_COL_KEYS)}
+                        className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors leading-tight ${
+                          isAllColsVisible
+                            ? 'bg-[#0FA9B3] border-[#0B8A93] text-white'
+                            : 'bg-[#E6F7F8]/60 border-[#B2E5E8] hover:bg-[#E6F7F8] text-[#0B8A93]'
+                        }`}
+                      >
+                        Hiện tất cả
+                      </button>
+                    </div>
+
+                    {/* Pinned column notice */}
+                    <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F4FAFB] border border-[#D9EFF1] text-[11px] text-slate-600">
+                      <Lock className="w-3 h-3 text-[#0FA9B3] shrink-0" />
+                      <span className="font-semibold text-[#0F292E]">Họ tên</span>
+                      <span>luôn hiển thị & ghim trái</span>
+                    </div>
+
+                    {/* Column toggles */}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {TENANT_COLUMNS.map((col) => {
+                        const active = visibleColsSet.has(col.key);
+                        return (
+                          <button
+                            key={col.key}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => toggleTenantCol(col.key)}
+                            className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 text-left transition-colors min-w-0 ${
+                              active
+                                ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                                : 'bg-white border-slate-200 text-slate-400 hover:border-slate-300 hover:text-slate-600'
+                            }`}
+                          >
+                            <span
+                              className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
+                                active
+                                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                                  : 'bg-white border-slate-300'
+                              }`}
+                            >
+                              {active && <Check className="w-2.5 h-2.5" />}
+                            </span>
+                            <span className="truncate">{col.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <p className="text-[10px] text-slate-400 leading-snug pt-1 border-t border-[#E6F2F3]">
+                      Tự động lưu theo tài khoản trên thiết bị này.
+                    </p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <ViewModeIconToggle
+              value={viewMode}
+              onChange={(next) => handleChangeViewMode(next)}
+              cardsLabel="Dạng thẻ"
+              tableLabel="Dạng bảng"
+              ariaLabel="Chế độ hiển thị danh sách người thuê"
+            />
+          </div>
         </div>
       </div>
 
@@ -895,48 +1135,66 @@ export function TenantsPage({
           })}
         </div>
       ) : (
-        /* Dạng lưới: Excel-style bordered table inside internal horizontal scroll wrapper */
+        /* Dạng lưới: Excel-style compact bordered table with sticky left Họ tên + customizable columns */
         <div className="zin-card overflow-hidden min-w-0 max-w-full">
           <div className="w-full max-w-full overflow-x-auto max-h-[70vh] overflow-y-auto">
-            <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+            <table className={`w-full table-fixed border-collapse text-left text-xs ${tableMinWidthClass}`}>
+              <colgroup>
+                <col className="w-[132px] sm:w-[164px]" />
+                {TENANT_COLUMNS.map((col) =>
+                  visibleColsSet.has(col.key) ? (
+                    <col key={col.key} className={col.colClass} />
+                  ) : null
+                )}
+              </colgroup>
               <thead>
-                <tr className="bg-[#E6F7F8] text-[#0F292E]">
+                <tr className="bg-[#E6F7F8] text-[#0F292E] text-[11px]">
                   <th
                     scope="col"
-                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
+                    className="sticky left-0 top-0 z-30 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.10)] px-1.5 sm:px-2 py-2 font-bold whitespace-nowrap"
                   >
                     Họ tên
                   </th>
-                  <th
-                    scope="col"
-                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
-                  >
-                    Phòng · Tòa
-                  </th>
-                  <th
-                    scope="col"
-                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
-                  >
-                    SĐT
-                  </th>
-                  <th
-                    scope="col"
-                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
-                  >
-                    Xe
-                  </th>
-                  <th
-                    scope="col"
-                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap"
-                  >
-                    Tạm trú
-                  </th>
-                  <th
-                    scope="col"
-                    className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-2.5 py-2 font-bold whitespace-nowrap text-right"
-                  >
-                    Thao tác
-                  </th>
+                  {visibleColsSet.has('roomBuilding') && (
+                    <th
+                      scope="col"
+                      className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-1.5 py-2 font-bold whitespace-nowrap"
+                    >
+                      Phòng / Tòa
+                    </th>
+                  )}
+                  {visibleColsSet.has('phone') && (
+                    <th
+                      scope="col"
+                      className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-1.5 py-2 font-bold whitespace-nowrap"
+                    >
+                      SĐT
+                    </th>
+                  )}
+                  {visibleColsSet.has('vehicle') && (
+                    <th
+                      scope="col"
+                      className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-1.5 py-2 font-bold whitespace-nowrap"
+                    >
+                      Xe
+                    </th>
+                  )}
+                  {visibleColsSet.has('residence') && (
+                    <th
+                      scope="col"
+                      className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-1.5 py-2 font-bold whitespace-nowrap"
+                    >
+                      Tạm trú
+                    </th>
+                  )}
+                  {visibleColsSet.has('actions') && (
+                    <th
+                      scope="col"
+                      className="sticky top-0 z-10 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[inset_0_-1px_0_0_#C6E6EA] px-1.5 py-2 font-bold whitespace-nowrap text-right"
+                    >
+                      Thao tác
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -946,138 +1204,177 @@ export function TenantsPage({
                     tenant.residenceStatus === 'none'
                       ? 'Chưa khai báo tạm trú'
                       : RESIDENCE_STATUS_LABELS[tenant.residenceStatus];
+                  const resLabelCompact =
+                    tenant.residenceStatus === 'none' || tenant.residenceStatus === 'unregistered'
+                      ? 'Chưa khai báo'
+                      : RESIDENCE_STATUS_LABELS[tenant.residenceStatus];
 
                   return (
                     <tr
                       key={tenant.id}
                       onClick={() => onOpenRoom(tenant.room.id, 'members')}
-                      className="odd:bg-white even:bg-[#F9FCFD] hover:bg-[#EDF8F9] transition-colors cursor-pointer"
+                      className="group odd:bg-white even:bg-[#F9FCFD] hover:bg-[#EDF8F9] transition-colors cursor-pointer"
                     >
-                      {/* Họ tên + Đại diện */}
-                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <span className="font-bold text-[#0F292E]">{tenant.fullName}</span>
+                      {/* Họ tên + Đại diện (Always visible & sticky left) */}
+                      <td className="sticky left-0 z-10 bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9] border border-[#D9EFF1] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.06)] px-1.5 sm:px-2 py-1.5 align-middle min-w-0">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-1 min-w-0">
+                          <span
+                            title={tenant.fullName}
+                            className="font-bold text-[#0F292E] truncate min-w-0 leading-tight"
+                          >
+                            {tenant.fullName}
+                          </span>
                           {tenant.isRepresentative && (
                             <span
                               title="Người đại diện hợp đồng"
-                              className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#0B8A93]"
+                              className="inline-flex items-center gap-0.5 text-[9.5px] font-semibold text-[#0B8A93] whitespace-nowrap shrink-0 leading-tight"
                             >
-                              <UserCheck className="w-3 h-3 shrink-0" />
+                              <UserCheck className="w-2.5 h-2.5 shrink-0" />
                               <span>Đại diện</span>
                             </span>
                           )}
                         </div>
                       </td>
 
-                      {/* Phòng · Tòa */}
-                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap text-slate-600">
-                        <span className="font-bold text-[#0F292E]">P.{tenant.room.code}</span>
-                        <span aria-hidden="true" className="mx-1 text-slate-400">
-                          ·
-                        </span>
-                        <span>{shortBuilding}</span>
-                      </td>
+                      {/* Phòng / Tòa */}
+                      {visibleColsSet.has('roomBuilding') && (
+                        <td className="border border-[#D9EFF1] px-1.5 py-1.5 align-middle text-slate-600 min-w-0">
+                          <div
+                            title={`P.${tenant.room.code} · ${shortBuilding}`}
+                            className="flex items-center gap-1 min-w-0 truncate leading-tight"
+                          >
+                            <span className="font-bold text-[#0F292E] shrink-0">
+                              P.{tenant.room.code}
+                            </span>
+                            <span aria-hidden="true" className="text-slate-400 shrink-0">
+                              ·
+                            </span>
+                            <span className="truncate">{shortBuilding}</span>
+                          </div>
+                        </td>
+                      )}
 
                       {/* SĐT */}
-                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap">
-                        {tenant.phone ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <span className="font-semibold text-[#0F292E] tabular-nums">
-                              {tenant.phone}
+                      {visibleColsSet.has('phone') && (
+                        <td className="border border-[#D9EFF1] px-1.5 py-1.5 align-middle min-w-0">
+                          {tenant.phone ? (
+                            <div className="flex items-center justify-between gap-1 min-w-0">
+                              <span
+                                title={tenant.phone}
+                                className="font-semibold text-[#0F292E] tabular-nums text-[11px] truncate min-w-0"
+                              >
+                                {tenant.phone}
+                              </span>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <a
+                                  href={`tel:${tenant.phone.replace(/\s+/g, '')}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  aria-label={`Gọi ${tenant.fullName}`}
+                                  title="Gọi điện"
+                                  className="w-6 h-6 rounded border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0FA9B3] inline-flex items-center justify-center transition-colors shrink-0"
+                                >
+                                  <Phone className="w-3 h-3" />
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={(e) => handleCopyPhone(e, tenant)}
+                                  aria-label={`Sao chép SĐT ${tenant.fullName}`}
+                                  title="Copy SĐT / Zalo"
+                                  className="w-6 h-6 rounded border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-600 inline-flex items-center justify-center transition-colors shrink-0"
+                                >
+                                  {copiedPhoneId === tenant.id ? (
+                                    <Check className="w-3 h-3 text-[#0FA9B3]" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400 truncate block">
+                              Chưa có SĐT
                             </span>
-                            <a
-                              href={`tel:${tenant.phone.replace(/\s+/g, '')}`}
-                              onClick={(e) => e.stopPropagation()}
-                              aria-label={`Gọi ${tenant.fullName}`}
-                              title="Gọi điện"
-                              className="w-6 h-6 rounded border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0FA9B3] inline-flex items-center justify-center transition-colors shrink-0"
-                            >
-                              <Phone className="w-3 h-3" />
-                            </a>
-                            <button
-                              type="button"
-                              onClick={(e) => handleCopyPhone(e, tenant)}
-                              aria-label={`Sao chép SĐT ${tenant.fullName}`}
-                              title="Copy SĐT / Zalo"
-                              className="w-6 h-6 rounded border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-600 inline-flex items-center justify-center transition-colors shrink-0"
-                            >
-                              {copiedPhoneId === tenant.id ? (
-                                <Check className="w-3 h-3 text-[#0FA9B3]" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
-                              )}
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-slate-400">Chưa có SĐT</span>
-                        )}
-                      </td>
+                          )}
+                        </td>
+                      )}
 
                       {/* Xe */}
-                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap">
-                        {tenant.hasVehicle ? (
-                          <div className="inline-flex items-center gap-1 font-medium text-[#0F292E] tabular-nums">
-                            <Bike className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
-                            <span>
-                              {tenant.vehicleType}
-                              {tenant.licensePlate ? ` · ${tenant.licensePlate}` : ''}
+                      {visibleColsSet.has('vehicle') && (
+                        <td className="border border-[#D9EFF1] px-1.5 py-1.5 align-middle min-w-0">
+                          {tenant.hasVehicle ? (
+                            <div
+                              title={`${tenant.vehicleType}${tenant.licensePlate ? ` · ${tenant.licensePlate}` : ''}`}
+                              className="flex items-center gap-1 font-medium text-[#0F292E] tabular-nums min-w-0"
+                            >
+                              <Bike className="w-3 h-3 text-[#F59E0B] shrink-0" />
+                              <span className="truncate text-[11px]">
+                                {tenant.licensePlate
+                                  ? tenant.licensePlate
+                                  : tenant.vehicleType}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-slate-400 truncate block">
+                              Không có xe
                             </span>
-                          </div>
-                        ) : (
-                          <span className="text-slate-400">Không có xe</span>
-                        )}
-                      </td>
+                          )}
+                        </td>
+                      )}
 
                       {/* Tạm trú */}
-                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <FileCheck2
-                            className={`w-3.5 h-3.5 shrink-0 ${RESIDENCE_TEXT_CLASS[tenant.residenceStatus]}`}
-                          />
-                          <span
-                            className={`font-semibold ${RESIDENCE_TEXT_CLASS[tenant.residenceStatus]}`}
-                          >
-                            {resLabel}
-                          </span>
-                        </div>
-                      </td>
+                      {visibleColsSet.has('residence') && (
+                        <td className="border border-[#D9EFF1] px-1.5 py-1.5 align-middle min-w-0">
+                          <div title={resLabel} className="flex items-center gap-1 min-w-0">
+                            <FileCheck2
+                              className={`w-3 h-3 shrink-0 ${RESIDENCE_TEXT_CLASS[tenant.residenceStatus]}`}
+                            />
+                            <span
+                              className={`font-semibold text-[11px] truncate ${RESIDENCE_TEXT_CLASS[tenant.residenceStatus]}`}
+                            >
+                              {resLabelCompact}
+                            </span>
+                          </div>
+                        </td>
+                      )}
 
                       {/* Thao tác */}
-                      <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle whitespace-nowrap text-right">
-                        <div className="inline-flex items-center justify-end gap-2">
-                          {onOpenResidence && activePermissions.residence.view && (
+                      {visibleColsSet.has('actions') && (
+                        <td className="border border-[#D9EFF1] px-1.5 py-1.5 align-middle text-right min-w-0">
+                          <div className="flex items-center justify-end gap-1 flex-nowrap">
+                            {onOpenResidence && activePermissions.residence.view && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenResidence({
+                                    residenceId: tenant.residenceId || null,
+                                    buildingId: tenant.buildingId,
+                                    roomId: tenant.room.id,
+                                    memberId: tenant.memberId || null,
+                                    tenantName: tenant.fullName,
+                                    phone: tenant.phone,
+                                    cccdNumber: tenant.cccdNumber,
+                                  });
+                                }}
+                                className="h-[26px] px-1.5 rounded border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0B8A93] text-[10.5px] font-semibold inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
+                              >
+                                <IdCard className="w-3 h-3 shrink-0" />
+                                <span>Tạm trú</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onOpenResidence({
-                                  residenceId: tenant.residenceId || null,
-                                  buildingId: tenant.buildingId,
-                                  roomId: tenant.room.id,
-                                  memberId: tenant.memberId || null,
-                                  tenantName: tenant.fullName,
-                                  phone: tenant.phone,
-                                  cccdNumber: tenant.cccdNumber,
-                                });
+                                onOpenRoom(tenant.room.id, 'members');
                               }}
-                              className="min-h-[28px] px-2 py-0.5 rounded-md border border-[#D9EFF1] bg-[#F4FAFB] hover:border-[#0FA9B3] text-[#0B8A93] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                              className="h-[26px] px-1 text-[10.5px] font-semibold text-[#0FA9B3] hover:text-[#0B8A93] whitespace-nowrap shrink-0"
                             >
-                              <IdCard className="w-3 h-3 shrink-0" />
-                              <span>Tạm trú</span>
+                              Phòng →
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onOpenRoom(tenant.room.id, 'members');
-                            }}
-                            className="min-h-[28px] px-1.5 py-0.5 text-xs font-semibold text-[#0FA9B3] hover:text-[#0B8A93] whitespace-nowrap"
-                          >
-                            Phòng -&gt;
-                          </button>
-                        </div>
-                      </td>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

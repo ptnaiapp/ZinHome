@@ -93,10 +93,17 @@ import {
   normalizeAccountPermissions,
   normalizeBillingDay,
   normalizeBuildingFloors,
+  DEFAULT_MIN_REPORT_MONTH,
+  getBuildingEffectiveFromMonth,
+  getBuildingPeriodLockStatus,
+  getShareholderStartMonth,
   normalizeBuildingRentCycles,
   normalizeBuildingWaterMode,
   normalizeHcmcDistrict,
+  normalizeMonthKey,
+  normalizePeriodUnlockDay,
   normalizeRoomWaterBillingMode,
+  normalizeUnlockedMonths,
   planTenantAccountsSync,
   resolveRentForMonth,
 } from '../types';
@@ -110,6 +117,7 @@ import {
   computeBuildingRoomRentAuto,
   computeBuildingServiceFeeAuto,
   computeBuildingWaterFeeAuto,
+  getLedgerMonthKey,
 } from '../lib/cashflowLedger';
 import {
   FIRESTORE_COLLECTIONS,
@@ -535,6 +543,13 @@ interface StoreContextValue extends WorkspaceData {
     note: string
   ) => Promise<void>;
   deleteAsset: (assetId: string) => Promise<void>;
+  copyRoomAssetsBatch: (input: {
+    targetRoomIds: string[];
+    sourceItems: Array<
+      Pick<AssetItem, 'name' | 'category' | 'quantity' | 'condition' | 'note'>
+    >;
+    mode: 'append' | 'overwrite';
+  }) => Promise<boolean>;
 
   saveArchiveDocument: (docItem: ArchiveDocument, isNew?: boolean) => Promise<boolean>;
   saveArchiveDocumentsBatch: (docItems: ArchiveDocument[]) => Promise<boolean>;
@@ -593,6 +608,13 @@ interface StoreContextValue extends WorkspaceData {
     shareholderId: string,
     nextStatus: ShareholderPayoutStatus
   ) => Promise<boolean>;
+  cleanupPre2027CashflowData: () => Promise<{
+    ok: boolean;
+    deletedExpenses: number;
+    deletedReports: number;
+    error?: string;
+  }>;
+  unlockBuildingPeriodsEarly: (buildingIds: string[], monthKey: string) => Promise<boolean>;
 }
 
 export interface BatchRoomBillingUpdate {
@@ -653,6 +675,14 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
     district: rawDistrict,
     totalFloors: Math.max(1, Number(b.totalFloors) || fallback?.totalFloors || 3),
     defaultBillingDay: normalizeBillingDay(b.defaultBillingDay ?? fallback?.defaultBillingDay ?? 5),
+    effectiveFromMonth:
+      normalizeMonthKey(b.effectiveFromMonth) ??
+      normalizeMonthKey(fallback?.effectiveFromMonth) ??
+      DEFAULT_MIN_REPORT_MONTH,
+    periodUnlockDay: normalizePeriodUnlockDay(b.periodUnlockDay ?? fallback?.periodUnlockDay),
+    unlockedMonths: normalizeUnlockedMonths(
+      Array.isArray(b.unlockedMonths) ? b.unlockedMonths : fallback?.unlockedMonths
+    ),
     floors: normalizeBuildingFloors(
       Array.isArray(b.floors) ? b.floors : fallback?.floors
     ),
@@ -746,6 +776,8 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
           username: String(item.username || '').trim().toLowerCase(),
           contributedAmount,
           percentage,
+          startMonth: getShareholderStartMonth(item),
+          endMonth: normalizeMonthKey(item.endMonth),
           note: typeof item.note === 'string' && item.note.trim() ? item.note.trim() : undefined,
           addedAt:
             typeof item.addedAt === 'string' && item.addedAt.trim()
@@ -3562,8 +3594,26 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       monthKeys: string[],
       options?: { forceResetOverride?: boolean }
     ) => {
+      const effectiveFromMonth = getBuildingEffectiveFromMonth(targetBuilding);
       const uniqueMonths = Array.from(
-        new Set(monthKeys.filter((mk) => /^\d{4}-\d{2}$/.test(mk)))
+        new Set(
+          monthKeys.filter((mk) => {
+            if (!/^\d{4}-\d{2}$/.test(mk)) return false;
+            if (mk < DEFAULT_MIN_REPORT_MONTH || mk < effectiveFromMonth) return false;
+            const hasDocs =
+              dataRef.current.expenses.some(
+                (e) => e.buildingId === targetBuilding.id && getLedgerMonthKey(e) === mk
+              ) ||
+              dataRef.current.invoices.some(
+                (inv) => inv.buildingId === targetBuilding.id && inv.monthKey === mk
+              ) ||
+              dataRef.current.shareholderReports.some(
+                (r) => r.buildingId === targetBuilding.id && r.monthKey === mk
+              );
+            const st = getBuildingPeriodLockStatus(targetBuilding, mk, hasDocs);
+            return !st.isBeforeEffectiveMonth && !st.isPeriodLocked;
+          })
+        )
       );
       if (uniqueMonths.length === 0) return;
 
@@ -4324,6 +4374,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         defaultBillingDay: normalizeBillingDay(
           building.defaultBillingDay ?? existingBuilding?.defaultBillingDay ?? 5
         ),
+        effectiveFromMonth:
+          normalizeMonthKey(building.effectiveFromMonth) ??
+          normalizeMonthKey(existingBuilding?.effectiveFromMonth) ??
+          DEFAULT_MIN_REPORT_MONTH,
+        periodUnlockDay: normalizePeriodUnlockDay(
+          building.periodUnlockDay ?? existingBuilding?.periodUnlockDay
+        ),
+        unlockedMonths: normalizeUnlockedMonths(
+          Array.isArray(building.unlockedMonths)
+            ? building.unlockedMonths
+            : existingBuilding?.unlockedMonths
+        ),
         floors: cleanFloors,
         operationNote: clampStr((building.operationNote || '').trim(), LIMITS.OP_NOTE_MAX),
         defaultElecPrice: Math.max(0, Number(building.defaultElecPrice) || 0),
@@ -4539,22 +4601,41 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             prevCyclesSig !== nextCyclesSig ||
             (existingBuilding.leaseStart || '') !== (clean.leaseStart || '') ||
             (existingBuilding.leaseEnd || '') !== (clean.leaseEnd || '') ||
+            (existingBuilding.effectiveFromMonth || '') !== (clean.effectiveFromMonth || '') ||
             Number(existingBuilding.masterRent || 0) !== Number(clean.masterRent || 0)
           ) {
-            const monthSet = new Set<string>([buildCurrentMonthKey()]);
+            const effFrom = getBuildingEffectiveFromMonth(clean);
+            const curMk = buildCurrentMonthKey();
+            const monthSet = new Set<string>();
+            if (curMk >= effFrom && curMk >= DEFAULT_MIN_REPORT_MONTH) {
+              const curStatus = getBuildingPeriodLockStatus(clean, curMk, false);
+              if (!curStatus.isPeriodLocked) monthSet.add(curMk);
+            }
             dataRef.current.expenses
               .filter((e) => e.buildingId === clean.id)
               .forEach((e) => {
                 const mk = e.monthKey || (e.expenseDate || '').slice(0, 7);
-                if (/^\d{4}-\d{2}$/.test(mk)) monthSet.add(mk);
+                if (/^\d{4}-\d{2}$/.test(mk) && mk >= effFrom) monthSet.add(mk);
               });
             dataRef.current.invoices
-              .filter((inv) => inv.buildingId === clean.id && /^\d{4}-\d{2}$/.test(inv.monthKey))
+              .filter(
+                (inv) =>
+                  inv.buildingId === clean.id &&
+                  /^\d{4}-\d{2}$/.test(inv.monthKey) &&
+                  inv.monthKey >= effFrom
+              )
               .forEach((inv) => monthSet.add(inv.monthKey));
             dataRef.current.shareholderReports
-              .filter((r) => r.buildingId === clean.id && /^\d{4}-\d{2}$/.test(r.monthKey))
+              .filter(
+                (r) =>
+                  r.buildingId === clean.id &&
+                  /^\d{4}-\d{2}$/.test(r.monthKey) &&
+                  r.monthKey >= effFrom
+              )
               .forEach((r) => monthSet.add(r.monthKey));
-            void syncBuildingMasterRentExpenseDocs(clean, Array.from(monthSet));
+            if (monthSet.size > 0) {
+              void syncBuildingMasterRentExpenseDocs(clean, Array.from(monthSet));
+            }
           }
         }
       } catch (err) {
@@ -5281,6 +5362,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         sortOrder: rawSortOrder,
         area: Math.max(1, Number(room.area) || 1),
         occupants: cleanOccupants,
+        waterQuota:
+          previousRoom && cleanOccupants !== previousRoom.occupants
+            ? cleanOccupants
+            : room.waterQuota !== undefined
+              ? Math.max(0, Math.round(Number(room.waterQuota) || 0))
+              : cleanOccupants,
         vehicleCount: cleanVehicles,
         rentPrice: Math.max(0, Number(room.rentPrice) || 0),
         promoStartDate: hasValidPromo ? cleanPromoStart || undefined : undefined,
@@ -8298,6 +8385,127 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [beginWrite, endWrite, showToast]
   );
 
+  const copyRoomAssetsBatch = useCallback(
+    async (input: {
+      targetRoomIds: string[];
+      sourceItems: Array<
+        Pick<AssetItem, 'name' | 'category' | 'quantity' | 'condition' | 'note'>
+      >;
+      mode: 'append' | 'overwrite';
+    }): Promise<boolean> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        showToast('Chỉ tài khoản quản trị mới được sao chép tài sản hàng loạt');
+        return false;
+      }
+
+      const cleanItems = input.sourceItems
+        .map((item) => ({
+          name: clampStr((item.name || '').trim(), LIMITS.NAME_MAX),
+          category: clampStr((item.category || '').trim(), LIMITS.CATEGORY_MAX),
+          quantity: Math.max(0, Math.floor(Number(item.quantity) || 0)),
+          condition: item.condition,
+          note: clampStr((item.note || '').trim(), LIMITS.NOTE_MAX),
+        }))
+        .filter((item) => item.name.length > 0);
+
+      if (cleanItems.length === 0) {
+        showToast('Chưa chọn món tài sản nào để sao chép');
+        return false;
+      }
+
+      const uniqueTargetIds = Array.from(new Set(input.targetRoomIds.filter(Boolean)));
+      const targetRooms = uniqueTargetIds
+        .map((id) => data.rooms.find((r) => r.id === id))
+        .filter((r): r is Room => Boolean(r));
+
+      if (targetRooms.length === 0) {
+        showToast('Vui lòng chọn ít nhất 1 phòng đích hợp lệ');
+        return false;
+      }
+
+      const targetIdSet = new Set(targetRooms.map((r) => r.id));
+      const deleteIds =
+        input.mode === 'overwrite'
+          ? data.assets
+              .filter((a) => a.scope === 'room' && targetIdSet.has(a.roomId))
+              .map((a) => a.id)
+          : [];
+
+      const createdAssets: AssetItem[] = [];
+      targetRooms.forEach((room) => {
+        cleanItems.forEach((item) => {
+          createdAssets.push(
+            stripUndefined({
+              id: createSafeId('ast'),
+              ownerId: DEFAULT_OWNER_ID,
+              buildingId: room.buildingId,
+              scope: 'room',
+              roomId: room.id,
+              roomCode: clampStr(room.code.trim(), LIMITS.CODE_MAX),
+              name: item.name,
+              category: item.category,
+              quantity: item.quantity,
+              condition: item.condition,
+              note: item.note,
+            }) as AssetItem
+          );
+        });
+      });
+
+      const deleteIdSet = new Set(deleteIds);
+      setData((prev) => ({
+        ...prev,
+        assets: [
+          ...createdAssets,
+          ...prev.assets.filter((a) => !deleteIdSet.has(a.id)),
+        ],
+      }));
+
+      beginWrite();
+      try {
+        type BatchOp =
+          | { kind: 'delete'; id: string }
+          | { kind: 'set'; asset: AssetItem };
+        const ops: BatchOp[] = [
+          ...deleteIds.map((id) => ({ kind: 'delete' as const, id })),
+          ...createdAssets.map((asset) => ({ kind: 'set' as const, asset })),
+        ];
+
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const chunk = ops.slice(i, i + CHUNK_SIZE);
+          const batch = writeBatch(db);
+          chunk.forEach((op) => {
+            if (op.kind === 'delete') {
+              batch.delete(doc(db, FIRESTORE_COLLECTIONS.assets, op.id));
+            } else {
+              batch.set(
+                doc(db, FIRESTORE_COLLECTIONS.assets, op.asset.id),
+                {
+                  ...op.asset,
+                  _updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+            }
+          });
+          await batch.commit();
+        }
+        endWrite();
+        showToast(
+          `Đã sao chép ${cleanItems.length} món sang ${targetRooms.length} phòng (${
+            input.mode === 'overwrite' ? 'ghi đè' : 'thêm vào'
+          })`
+        );
+        return true;
+      } catch (err) {
+        endWrite(err);
+        return false;
+      }
+    },
+    [activeAccount, data.rooms, data.assets, beginWrite, endWrite, showToast]
+  );
+
   const saveArchiveDocument = useCallback(
     async (docItem: ArchiveDocument, isNew = true): Promise<boolean> => {
       const clean: ArchiveDocument = stripUndefined({
@@ -8459,6 +8667,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             username: clampStr(String(item.username || '').trim().toLowerCase(), 80),
             contributedAmount,
             percentage: calculateShareholderPercentage(contributedAmount, cleanCapital),
+            startMonth: getShareholderStartMonth(item),
+            endMonth: (() => {
+              const s = getShareholderStartMonth(item);
+              const e = normalizeMonthKey(item.endMonth);
+              return e && e >= s ? e : undefined;
+            })(),
             note: item.note && item.note.trim() ? clampStr(item.note.trim(), LIMITS.NOTE_MAX) : undefined,
             addedAt:
               item.addedAt && item.addedAt.trim()
@@ -8504,6 +8718,127 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [activeAccount, beginWrite, endWrite, checkPayloadSize, showToast]
+  );
+
+  const cleanupPre2027CashflowData = useCallback(async () => {
+    if (!canEditFinance(activeAccount)) {
+      const error = 'Chỉ tài khoản Admin trở lên mới có quyền dọn dữ liệu trước năm 2027.';
+      showToast(error);
+      return { ok: false, deletedExpenses: 0, deletedReports: 0, error };
+    }
+
+    const oldExpenses = dataRef.current.expenses.filter((e) => {
+      const mk = getLedgerMonthKey(e);
+      return /^\d{4}-\d{2}$/.test(mk) && mk < DEFAULT_MIN_REPORT_MONTH;
+    });
+    const oldReports = dataRef.current.shareholderReports.filter(
+      (r) => /^\d{4}-\d{2}$/.test(r.monthKey) && r.monthKey < DEFAULT_MIN_REPORT_MONTH
+    );
+
+    if (oldExpenses.length === 0 && oldReports.length === 0) {
+      showToast('Không còn dữ liệu Thu – Chi hoặc chốt kỳ nào trước 01/2027.');
+      return { ok: true, deletedExpenses: 0, deletedReports: 0 };
+    }
+
+    const deleteTargets: Array<{ col: string; id: string }> = [
+      ...oldExpenses.map((e) => ({ col: FIRESTORE_COLLECTIONS.expenses, id: e.id })),
+      ...oldReports.map((r) => ({ col: FIRESTORE_COLLECTIONS.shareholder_reports, id: r.id })),
+    ];
+    const oldExpenseIds = new Set(oldExpenses.map((e) => e.id));
+    const oldReportIds = new Set(oldReports.map((r) => r.id));
+
+    beginWrite();
+    try {
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < deleteTargets.length; i += CHUNK_SIZE) {
+        const chunk = deleteTargets.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const t of chunk) {
+          batch.delete(doc(db, t.col, t.id));
+        }
+        await batch.commit();
+      }
+      setData((prev) => ({
+        ...prev,
+        expenses: prev.expenses.filter((e) => !oldExpenseIds.has(e.id)),
+        shareholderReports: prev.shareholderReports.filter((r) => !oldReportIds.has(r.id)),
+      }));
+      endWrite();
+      showToast(
+        `Đã xóa ${oldExpenses.length} bản ghi Thu – Chi và ${oldReports.length} kỳ chốt trước 01/2027.`
+      );
+      return {
+        ok: true,
+        deletedExpenses: oldExpenses.length,
+        deletedReports: oldReports.length,
+      };
+    } catch (err) {
+      endWrite(err);
+      return {
+        ok: false,
+        deletedExpenses: 0,
+        deletedReports: 0,
+        error: formatFirestoreErrorMessage(err),
+      };
+    }
+  }, [activeAccount, beginWrite, endWrite, showToast]);
+
+  const unlockBuildingPeriodsEarly = useCallback(
+    async (buildingIds: string[], monthKey: string): Promise<boolean> => {
+      if (!canEditFinance(activeAccount)) {
+        showToast('Chỉ tài khoản Admin trở lên mới có quyền mở kỳ sớm.');
+        return false;
+      }
+      const cleanMk = normalizeMonthKey(monthKey);
+      if (!cleanMk || cleanMk < DEFAULT_MIN_REPORT_MONTH) {
+        showToast('Kỳ báo cáo không hợp lệ (chỉ mở được từ 01/2027 trở đi).');
+        return false;
+      }
+      const targetBuildings = dataRef.current.buildings.filter((b) => {
+        if (!buildingIds.includes(b.id)) return false;
+        const effFrom = getBuildingEffectiveFromMonth(b);
+        return cleanMk >= effFrom;
+      });
+      if (targetBuildings.length === 0) {
+        showToast('Không có tòa nhà nào đủ điều kiện mở kỳ này.');
+        return false;
+      }
+
+      const updatedById = new Map<string, string[]>();
+      for (const b of targetBuildings) {
+        const nextMonths = normalizeUnlockedMonths([...(b.unlockedMonths || []), cleanMk]);
+        updatedById.set(b.id, nextMonths);
+      }
+
+      setData((prev) => ({
+        ...prev,
+        buildings: prev.buildings.map((b) => {
+          const next = updatedById.get(b.id);
+          return next ? { ...b, unlockedMonths: next } : b;
+        }),
+      }));
+
+      beginWrite();
+      try {
+        const batch = writeBatch(db);
+        for (const [bId, nextMonths] of updatedById.entries()) {
+          batch.update(doc(db, FIRESTORE_COLLECTIONS.buildings, bId), {
+            unlockedMonths: nextMonths,
+            _updatedAt: serverTimestamp(),
+          });
+        }
+        await batch.commit();
+        endWrite();
+        showToast(
+          `Đã mở kỳ ${cleanMk.slice(5, 7)}/${cleanMk.slice(0, 4)} cho ${targetBuildings.length} tòa nhà.`
+        );
+        return true;
+      } catch (err) {
+        endWrite(err);
+        return false;
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
   );
 
   const saveShareholderMonthlyReport = useCallback(
@@ -9641,12 +9976,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         saveAssetsBatch,
         updateAssetCondition,
         deleteAsset,
+        copyRoomAssetsBatch,
         saveArchiveDocument,
         saveArchiveDocumentsBatch,
         deleteArchiveDocument,
         saveBuildingShareholders,
         saveShareholderMonthlyReport,
         toggleShareholderPayout,
+        cleanupPre2027CashflowData,
+        unlockBuildingPeriodsEarly,
         saveMaintenanceReport,
         updateMaintenanceReportStatus,
         deleteMaintenanceReport,

@@ -1,13 +1,16 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  Columns3,
   Copy,
   Droplets,
   Edit3,
   Lock,
+  RefreshCw,
   RotateCcw,
   Save,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -25,6 +28,7 @@ import {
   getEffectiveOccupants,
   getRoomBillingDueInfo,
   getRoomPaymentStatus,
+  normalizeBillingDay,
   normalizeBuildingWaterMode,
   normalizeRoomWaterBillingMode,
   resolveEffectiveRoomRent,
@@ -47,6 +51,70 @@ interface RoomsExcelTableProps {
 }
 
 type CellField = 'elecNew' | 'elecOld' | 'waterNew' | 'waterOld' | 'waterQuota';
+
+type UtilityColumnKey =
+  | 'elecNew'
+  | 'elecOld'
+  | 'kwh'
+  | 'elecCost'
+  | 'waterNew'
+  | 'waterOld'
+  | 'waterQty'
+  | 'waterCost'
+  | 'roomService'
+  | 'total';
+
+interface UtilityColumnDef {
+  key: UtilityColumnKey;
+  label: string;
+  minWidthPx: number;
+  colClass: string;
+}
+
+const UTILITY_COLUMNS: UtilityColumnDef[] = [
+  { key: 'elecNew', label: '2. Điện mới', minWidthPx: 76, colClass: 'w-[76px]' },
+  { key: 'elecOld', label: '3. Điện cũ', minWidthPx: 76, colClass: 'w-[76px]' },
+  { key: 'kwh', label: '4. kWh', minWidthPx: 60, colClass: 'w-[60px]' },
+  { key: 'elecCost', label: '5. Tiền điện', minWidthPx: 96, colClass: 'w-[96px]' },
+  { key: 'waterNew', label: '6. Nước mới', minWidthPx: 116, colClass: 'w-[116px]' },
+  { key: 'waterOld', label: '7. Nước cũ', minWidthPx: 76, colClass: 'w-[76px]' },
+  { key: 'waterQty', label: '8. Nước (SL)', minWidthPx: 60, colClass: 'w-[60px]' },
+  { key: 'waterCost', label: '9. Tiền nước', minWidthPx: 96, colClass: 'w-[96px]' },
+  { key: 'roomService', label: '10. Phòng & DV', minWidthPx: 106, colClass: 'w-[106px]' },
+  { key: 'total', label: '11. Tổng cộng', minWidthPx: 102, colClass: 'w-[102px]' },
+];
+
+const ALL_UTILITY_COL_KEYS: UtilityColumnKey[] = UTILITY_COLUMNS.map((c) => c.key);
+const QUICK_FIELD_COL_KEYS: UtilityColumnKey[] = [
+  'elecNew',
+  'elecOld',
+  'waterNew',
+  'waterQty',
+];
+
+function getUtilityColsStorageKey(accountIdOrName?: string): string {
+  const safe = (accountIdOrName || 'default')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  return `zinhome_utility_cols_${safe}`;
+}
+
+function loadVisibleUtilityCols(storageKey: string): UtilityColumnKey[] {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return ALL_UTILITY_COL_KEYS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return ALL_UTILITY_COL_KEYS;
+    const allowed = new Set<UtilityColumnKey>(ALL_UTILITY_COL_KEYS);
+    const valid = parsed.filter(
+      (k): k is UtilityColumnKey => typeof k === 'string' && allowed.has(k as UtilityColumnKey)
+    );
+    return ALL_UTILITY_COL_KEYS.filter((k) => valid.includes(k));
+  } catch {
+    return ALL_UTILITY_COL_KEYS;
+  }
+}
 
 interface RowDraft {
   elecOldStr?: string;
@@ -74,6 +142,12 @@ interface RoomBaseline {
   serviceFeeBase: number;
   parkingFee: number;
   serviceTotal: number;
+  billingDay: number;
+  depositAmount: number;
+  paymentStatus: RoomPaymentStatus;
+  isLockedSnapshot: boolean;
+  hasProfileDrift: boolean;
+  syncedFromProfile: boolean;
   sourceLabel: string;
 }
 
@@ -97,17 +171,19 @@ function parseNonNegInt(raw: string, fallback = 0): number {
 
 function getRoomBaselineForMonth(
   room: Room,
-  waterMode: WaterMode,
+  building: Building,
   parkingFeePolicy: number,
   billingMonth: string,
   currentMonthKey: string,
   invoices: RoomInvoice[],
   roomHistories: RoomHistoryRecord[]
 ): RoomBaseline {
-  const roomOccupants =
-    room.waterQuota !== undefined ? room.waterQuota : getEffectiveOccupants(room);
+  const liveOccupants = getEffectiveOccupants(room);
   const currentServiceBase = Math.max(0, room.serviceFee || 0);
   const currentServiceTotal = currentServiceBase + parkingFeePolicy;
+  const liveRentInfo = resolveEffectiveRoomRent(room, billingMonth);
+  const liveBillingDay = normalizeBillingDay(room.billingDay ?? building.defaultBillingDay ?? 5);
+  const liveDepositAmount = Math.max(0, Math.round(Number(room.depositAmount) || 0));
 
   const roomInvoices = invoices.filter((inv) => inv.roomId === room.id);
   const roomInvoiceHistories = roomHistories.filter(
@@ -127,31 +203,18 @@ function getRoomBaselineForMonth(
     room.customWaterPrice >= 0
       ? Math.max(0, Number(room.customWaterPrice) || 0)
       : null;
+  const resolvedLiveWater = resolveRoomWaterConfig(room, building);
 
-  if (billingMonth === currentMonthKey) {
-    return {
-      elecOld: Math.max(0, room.elecOld || 0),
-      elecNew: Math.max(0, room.elecNew || 0),
-      elecCostOverride:
-        room.elecCostOverride !== undefined && room.elecCostOverride >= 0
-          ? room.elecCostOverride
-          : null,
-      waterBillingMode: currentWaterBillingMode,
-      customWaterPrice: currentCustomWaterPrice,
-      waterOld: Math.max(0, room.waterOld || 0),
-      waterNew: Math.max(0, room.waterNew || 0),
-      waterQuota: Math.max(0, roomOccupants),
-      waterCostOverride:
-        room.waterCostOverride !== undefined && room.waterCostOverride >= 0
-          ? room.waterCostOverride
-          : null,
-      rentPrice: resolveEffectiveRoomRent(room, billingMonth).effectiveRent,
-      serviceFeeBase: currentServiceBase,
-      parkingFee: parkingFeePolicy,
-      serviceTotal: Math.max(0, currentServiceTotal),
-      sourceLabel: exactInv || exactHist ? `Kỳ ${billingMonth}` : 'Kỳ hiện tại',
-    };
-  }
+  const periodPaymentStatus: RoomPaymentStatus =
+    billingMonth === currentMonthKey
+      ? getRoomPaymentStatus(room)
+      : (exactInv?.paymentStatus ?? exactHist?.paymentStatus ?? 'upcoming');
+
+  const isExactPaid =
+    exactInv?.paymentStatus === 'paid' || exactHist?.paymentStatus === 'paid';
+  const isLockedSnapshot =
+    Boolean(exactInv || exactHist) &&
+    (isExactPaid || (billingMonth === currentMonthKey && periodPaymentStatus === 'paid'));
 
   if (exactInv || exactHist) {
     const invParking =
@@ -181,40 +244,159 @@ function getRoomBaselineForMonth(
       rawExactCustomWater !== null &&
       rawExactCustomWater >= 0
         ? Math.max(0, Number(rawExactCustomWater) || 0)
-        : currentCustomWaterPrice;
+        : null;
+    const exactRent = Math.max(
+      0,
+      exactInv?.rentPrice ?? exactHist?.rentPrice ?? liveRentInfo.effectiveRent
+    );
+    const exactQuota = Math.max(
+      0,
+      exactInv?.waterQuota ??
+        exactHist?.waterQuota ??
+        exactInv?.occupants ??
+        exactHist?.occupants ??
+        liveOccupants
+    );
 
+    const hasProfileDrift =
+      exactWaterBillingMode !== currentWaterBillingMode ||
+      exactCustomWater !== currentCustomWaterPrice ||
+      exactRent !== liveRentInfo.effectiveRent ||
+      (resolvedLiveWater.mode === 'per_person' && exactQuota !== liveOccupants) ||
+      invServiceBase !== currentServiceBase ||
+      invParking !== parkingFeePolicy;
+
+    // Paid / locked periods NEVER silently overwrite saved snapshot values
+    if (isLockedSnapshot) {
+      return {
+        elecOld: Math.max(0, exactInv?.elecOld ?? exactHist?.elecOld ?? room.elecOld),
+        elecNew: Math.max(0, exactInv?.elecNew ?? exactHist?.elecNew ?? room.elecNew),
+        elecCostOverride:
+          exactInv?.elecCostOverride !== undefined && exactInv.elecCostOverride >= 0
+            ? exactInv.elecCostOverride
+            : exactHist?.elecCostOverride !== undefined && exactHist.elecCostOverride >= 0
+              ? exactHist.elecCostOverride
+              : null,
+        waterBillingMode: exactWaterBillingMode,
+        customWaterPrice: exactCustomWater,
+        waterOld: Math.max(0, exactInv?.waterOld ?? exactHist?.waterOld ?? room.waterOld),
+        waterNew: Math.max(0, exactInv?.waterNew ?? exactHist?.waterNew ?? room.waterNew),
+        waterQuota: exactQuota,
+        waterCostOverride:
+          exactInv?.waterCostOverride !== undefined && exactInv.waterCostOverride >= 0
+            ? exactInv.waterCostOverride
+            : exactHist?.waterCostOverride !== undefined && exactHist.waterCostOverride >= 0
+              ? exactHist.waterCostOverride
+              : null,
+        rentPrice: exactRent,
+        serviceFeeBase: invServiceBase,
+        parkingFee: invParking,
+        serviceTotal: Math.max(0, invServiceBase + invParking),
+        billingDay: liveBillingDay,
+        depositAmount: liveDepositAmount,
+        paymentStatus: periodPaymentStatus,
+        isLockedSnapshot: true,
+        hasProfileDrift,
+        syncedFromProfile: false,
+        sourceLabel: `Đã thu kỳ ${billingMonth}`,
+      };
+    }
+
+    // Open / unpaid periods automatically inherit live room profile while preserving manual meter readings
     return {
-      elecOld: Math.max(0, exactInv?.elecOld ?? exactHist?.elecOld ?? room.elecOld),
-      elecNew: Math.max(0, exactInv?.elecNew ?? exactHist?.elecNew ?? room.elecNew),
-      elecCostOverride:
-        exactInv?.elecCostOverride !== undefined && exactInv.elecCostOverride >= 0
-          ? exactInv.elecCostOverride
-          : exactHist?.elecCostOverride !== undefined && exactHist.elecCostOverride >= 0
-            ? exactHist.elecCostOverride
-            : null,
-      waterBillingMode: exactWaterBillingMode,
-      customWaterPrice: exactCustomWater,
-      waterOld: Math.max(0, exactInv?.waterOld ?? exactHist?.waterOld ?? room.waterOld),
-      waterNew: Math.max(0, exactInv?.waterNew ?? exactHist?.waterNew ?? room.waterNew),
-      waterQuota: Math.max(
+      elecOld: Math.max(
         0,
-        exactInv?.waterQuota ??
-          exactHist?.waterQuota ??
-          exactInv?.occupants ??
-          exactHist?.occupants ??
-          roomOccupants
+        billingMonth === currentMonthKey
+          ? room.elecOld
+          : (exactInv?.elecOld ?? exactHist?.elecOld ?? room.elecOld)
       ),
+      elecNew: Math.max(
+        0,
+        billingMonth === currentMonthKey
+          ? room.elecNew
+          : (exactInv?.elecNew ?? exactHist?.elecNew ?? room.elecNew)
+      ),
+      elecCostOverride:
+        billingMonth === currentMonthKey
+          ? room.elecCostOverride !== undefined && room.elecCostOverride >= 0
+            ? room.elecCostOverride
+            : null
+          : exactInv?.elecCostOverride !== undefined && exactInv.elecCostOverride >= 0
+            ? exactInv.elecCostOverride
+            : exactHist?.elecCostOverride !== undefined && exactHist.elecCostOverride >= 0
+              ? exactHist.elecCostOverride
+              : null,
+      waterBillingMode: currentWaterBillingMode,
+      customWaterPrice: currentCustomWaterPrice,
+      waterOld: Math.max(
+        0,
+        billingMonth === currentMonthKey
+          ? room.waterOld
+          : (exactInv?.waterOld ?? exactHist?.waterOld ?? room.waterOld)
+      ),
+      waterNew: Math.max(
+        0,
+        billingMonth === currentMonthKey
+          ? room.waterNew
+          : (exactInv?.waterNew ?? exactHist?.waterNew ?? room.waterNew)
+      ),
+      waterQuota: Math.max(0, liveOccupants),
       waterCostOverride:
-        exactInv?.waterCostOverride !== undefined && exactInv.waterCostOverride >= 0
-          ? exactInv.waterCostOverride
-          : exactHist?.waterCostOverride !== undefined && exactHist.waterCostOverride >= 0
-            ? exactHist.waterCostOverride
-            : null,
-      rentPrice: Math.max(0, exactInv?.rentPrice ?? exactHist?.rentPrice ?? room.rentPrice),
-      serviceFeeBase: invServiceBase,
-      parkingFee: invParking,
-      serviceTotal: Math.max(0, invServiceBase + invParking),
-      sourceLabel: `Đã lưu kỳ ${billingMonth}`,
+        billingMonth === currentMonthKey
+          ? room.waterCostOverride !== undefined && room.waterCostOverride >= 0
+            ? room.waterCostOverride
+            : null
+          : exactInv?.waterCostOverride !== undefined && exactInv.waterCostOverride >= 0
+            ? exactInv.waterCostOverride
+            : exactHist?.waterCostOverride !== undefined && exactHist.waterCostOverride >= 0
+              ? exactHist.waterCostOverride
+              : null,
+      rentPrice: liveRentInfo.effectiveRent,
+      serviceFeeBase: currentServiceBase,
+      parkingFee: parkingFeePolicy,
+      serviceTotal: Math.max(0, currentServiceTotal),
+      billingDay: liveBillingDay,
+      depositAmount: liveDepositAmount,
+      paymentStatus: periodPaymentStatus,
+      isLockedSnapshot: false,
+      hasProfileDrift: false,
+      syncedFromProfile: true,
+      sourceLabel: hasProfileDrift
+        ? 'Theo hồ sơ phòng'
+        : billingMonth === currentMonthKey
+          ? `Kỳ ${billingMonth}`
+          : `Đã lưu ${billingMonth}`,
+    };
+  }
+
+  if (billingMonth === currentMonthKey) {
+    return {
+      elecOld: Math.max(0, room.elecOld || 0),
+      elecNew: Math.max(0, room.elecNew || 0),
+      elecCostOverride:
+        room.elecCostOverride !== undefined && room.elecCostOverride >= 0
+          ? room.elecCostOverride
+          : null,
+      waterBillingMode: currentWaterBillingMode,
+      customWaterPrice: currentCustomWaterPrice,
+      waterOld: Math.max(0, room.waterOld || 0),
+      waterNew: Math.max(0, room.waterNew || 0),
+      waterQuota: Math.max(0, liveOccupants),
+      waterCostOverride:
+        room.waterCostOverride !== undefined && room.waterCostOverride >= 0
+          ? room.waterCostOverride
+          : null,
+      rentPrice: liveRentInfo.effectiveRent,
+      serviceFeeBase: currentServiceBase,
+      parkingFee: parkingFeePolicy,
+      serviceTotal: Math.max(0, currentServiceTotal),
+      billingDay: liveBillingDay,
+      depositAmount: liveDepositAmount,
+      paymentStatus: periodPaymentStatus,
+      isLockedSnapshot: false,
+      hasProfileDrift: false,
+      syncedFromProfile: true,
+      sourceLabel: 'Theo hồ sơ phòng',
     };
   }
 
@@ -222,10 +404,6 @@ function getRoomBaselineForMonth(
     monthKey: string;
     elecNew: number;
     waterNew: number;
-    waterQuota?: number;
-    occupants?: number;
-    rentPrice?: number;
-    serviceFee?: number;
   };
 
   const priorCandidates: PriorSnapshot[] = [];
@@ -235,10 +413,6 @@ function getRoomBaselineForMonth(
         monthKey: inv.monthKey,
         elecNew: inv.elecNew,
         waterNew: inv.waterNew,
-        waterQuota: inv.waterQuota,
-        occupants: inv.occupants,
-        rentPrice: inv.rentPrice,
-        serviceFee: inv.serviceFee,
       });
     }
   });
@@ -248,10 +422,6 @@ function getRoomBaselineForMonth(
         monthKey: h.monthKey,
         elecNew: h.elecNew ?? room.elecNew,
         waterNew: h.waterNew ?? room.waterNew,
-        waterQuota: h.waterQuota,
-        occupants: h.occupants,
-        rentPrice: h.rentPrice,
-        serviceFee: h.serviceFee,
       });
     }
   });
@@ -262,7 +432,7 @@ function getRoomBaselineForMonth(
   if (bestPrior) {
     const carriedElec = Math.max(0, bestPrior.elecNew);
     const carriedWater = Math.max(0, bestPrior.waterNew);
-    const priorBaseService = Math.max(0, bestPrior.serviceFee ?? room.serviceFee ?? 0);
+    const isRoomMeter = resolvedLiveWater.mode === 'meter';
 
     return {
       elecOld: carriedElec,
@@ -270,19 +440,20 @@ function getRoomBaselineForMonth(
       elecCostOverride: null,
       waterBillingMode: currentWaterBillingMode,
       customWaterPrice: currentCustomWaterPrice,
-      waterOld: waterMode === 'meter' ? carriedWater : Math.max(0, room.waterOld || 0),
-      waterNew: waterMode === 'meter' ? carriedWater : Math.max(0, room.waterNew || 0),
-      waterQuota: Math.max(
-        0,
-        bestPrior.waterQuota ?? bestPrior.occupants ?? roomOccupants
-      ),
+      waterOld: isRoomMeter ? carriedWater : Math.max(0, room.waterOld || 0),
+      waterNew: isRoomMeter ? carriedWater : Math.max(0, room.waterNew || 0),
+      waterQuota: Math.max(0, liveOccupants),
       waterCostOverride: null,
-      rentPrice: resolveEffectiveRoomRent(room, billingMonth).isPromoActive
-        ? resolveEffectiveRoomRent(room, billingMonth).effectiveRent
-        : Math.max(0, bestPrior.rentPrice ?? room.rentPrice),
-      serviceFeeBase: priorBaseService,
+      rentPrice: liveRentInfo.effectiveRent,
+      serviceFeeBase: currentServiceBase,
       parkingFee: parkingFeePolicy,
-      serviceTotal: Math.max(0, priorBaseService + parkingFeePolicy),
+      serviceTotal: Math.max(0, currentServiceTotal),
+      billingDay: liveBillingDay,
+      depositAmount: liveDepositAmount,
+      paymentStatus: periodPaymentStatus,
+      isLockedSnapshot: false,
+      hasProfileDrift: false,
+      syncedFromProfile: true,
       sourceLabel: `Từ kỳ ${bestPrior.monthKey}`,
     };
   }
@@ -296,18 +467,24 @@ function getRoomBaselineForMonth(
     customWaterPrice: currentCustomWaterPrice,
     waterOld: Math.max(0, carryForward ? room.waterNew : room.waterOld),
     waterNew: Math.max(0, room.waterNew || 0),
-    waterQuota: Math.max(0, roomOccupants),
+    waterQuota: Math.max(0, liveOccupants),
     waterCostOverride: null,
-    rentPrice: resolveEffectiveRoomRent(room, billingMonth).effectiveRent,
+    rentPrice: liveRentInfo.effectiveRent,
     serviceFeeBase: currentServiceBase,
     parkingFee: parkingFeePolicy,
     serviceTotal: Math.max(0, currentServiceTotal),
-    sourceLabel: carryForward ? 'Chuyển từ kỳ hiện tại' : 'Số liệu phòng',
+    billingDay: liveBillingDay,
+    depositAmount: liveDepositAmount,
+    paymentStatus: periodPaymentStatus,
+    isLockedSnapshot: false,
+    hasProfileDrift: false,
+    syncedFromProfile: true,
+    sourceLabel: carryForward ? 'Theo hồ sơ · kỳ mới' : 'Theo hồ sơ phòng',
   };
 }
 
 const INPUT_BASE_CLASS =
-  'w-full min-h-[38px] px-2 py-1 rounded-lg border text-xs sm:text-sm font-mono font-semibold tabular-nums text-right focus:outline-none focus:ring-2 transition-colors disabled:bg-slate-100 disabled:text-slate-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none';
+  'w-full min-w-0 min-h-[34px] px-1 py-0.5 rounded-md border text-xs font-mono font-semibold tabular-nums text-right focus:outline-none focus:ring-2 transition-colors disabled:bg-slate-100 disabled:text-slate-400 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none';
 
 export function RoomsExcelTable({
   rooms,
@@ -319,6 +496,8 @@ export function RoomsExcelTable({
   onChangeDisplayMode,
 }: RoomsExcelTableProps) {
   const {
+    activeAccount,
+    isSuperAdmin,
     activePermissions,
     invoices,
     roomHistories,
@@ -330,6 +509,91 @@ export function RoomsExcelTable({
 
   const canCalcBilling = activePermissions.rooms.calculateBilling;
   const canUpdatePayment = activePermissions.rooms.updatePayment;
+  const canForceSyncLocked = isSuperAdmin || activeAccount?.role === 'admin';
+
+  const colStorageKey = useMemo(
+    () => getUtilityColsStorageKey(activeAccount?.id || activeAccount?.username),
+    [activeAccount?.id, activeAccount?.username]
+  );
+
+  const [visibleCols, setVisibleCols] = useState<UtilityColumnKey[]>(() =>
+    loadVisibleUtilityCols(colStorageKey)
+  );
+  const [showColPicker, setShowColPicker] = useState(false);
+  const colPickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setVisibleCols(loadVisibleUtilityCols(colStorageKey));
+  }, [colStorageKey]);
+
+  useEffect(() => {
+    if (!showColPicker) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (colPickerRef.current && !colPickerRef.current.contains(event.target as Node)) {
+        setShowColPicker(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowColPicker(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showColPicker]);
+
+  const applyVisibleCols = (next: UtilityColumnKey[]) => {
+    const normalized = ALL_UTILITY_COL_KEYS.filter((k) => next.includes(k));
+    setVisibleCols(normalized);
+    try {
+      localStorage.setItem(colStorageKey, JSON.stringify(normalized));
+    } catch {
+      // Ignore storage errors (private mode / quota)
+    }
+  };
+
+  const toggleUtilityCol = (key: UtilityColumnKey) => {
+    if (visibleCols.includes(key)) {
+      applyVisibleCols(visibleCols.filter((k) => k !== key));
+    } else {
+      applyVisibleCols([...visibleCols, key]);
+    }
+  };
+
+  const visibleColsSet = useMemo(() => new Set<UtilityColumnKey>(visibleCols), [visibleCols]);
+
+  const isAllColsVisible = visibleCols.length === ALL_UTILITY_COL_KEYS.length;
+  const isQuickPresetActive =
+    visibleCols.length === QUICK_FIELD_COL_KEYS.length &&
+    QUICK_FIELD_COL_KEYS.every((k) => visibleColsSet.has(k));
+
+  const tableMinWidthClass = useMemo(() => {
+    const total =
+      124 +
+      174 +
+      UTILITY_COLUMNS.reduce(
+        (sum, col) => (visibleColsSet.has(col.key) ? sum + col.minWidthPx : sum),
+        0
+      );
+    if (total <= 340) return 'min-w-[340px]';
+    if (total <= 480) return 'min-w-[480px]';
+    if (total <= 626) return 'min-w-[626px] sm:min-w-[652px]';
+    if (total <= 760) return 'min-w-[760px]';
+    if (total <= 900) return 'min-w-[900px]';
+    if (total <= 1040) return 'min-w-[1040px]';
+    return 'min-w-[1162px] sm:min-w-[1188px]';
+  }, [visibleColsSet]);
+
+  const buildingDefaultTinyLabel = useMemo(() => {
+    const bMode = normalizeBuildingWaterMode(building.waterMode);
+    if (bMode === 'per_person') return 'ng';
+    if (bMode === 'per_room') return 'thg';
+    return 'm³';
+  }, [building.waterMode]);
 
   const currentMonthKey = useMemo(() => getDefaultMonthKey(), []);
   const [internalBillingMonth, setInternalBillingMonth] = useState<string>(currentMonthKey);
@@ -350,7 +614,61 @@ export function RoomsExcelTable({
   const [copiedZaloRoomId, setCopiedZaloRoomId] = useState<string | null>(null);
 
   const inputRefs = useRef<Map<string, HTMLInputElement>>(new Map());
+  const roomProfileSigsRef = useRef<Map<string, string>>(new Map());
   const currentDrafts = draftsByMonth[billingMonth] || {};
+
+  // Auto-clear stale profile-derived draft overrides (water mode/price/quota) when a room's profile changes
+  useEffect(() => {
+    const changedRoomIds: string[] = [];
+    const nextMap = new Map<string, string>();
+    rooms.forEach((r) => {
+      const sig = [
+        normalizeRoomWaterBillingMode(r.waterBillingType ?? r.waterBillingMode),
+        r.customWaterPrice ?? '',
+        r.rentPrice ?? 0,
+        r.promoStartDate ?? '',
+        r.promoEndDate ?? '',
+        r.promoRentAmount ?? '',
+        r.serviceFee ?? 0,
+        getEffectiveOccupants(r),
+        r.billingDay ?? '',
+        r.depositAmount ?? 0,
+        r.vehicleCount ?? 0,
+      ].join('|');
+      nextMap.set(r.id, sig);
+      const prevSig = roomProfileSigsRef.current.get(r.id);
+      if (prevSig !== undefined && prevSig !== sig) {
+        changedRoomIds.push(r.id);
+      }
+    });
+    roomProfileSigsRef.current = nextMap;
+
+    if (changedRoomIds.length > 0) {
+      setDraftsByMonth((prev) => {
+        const monthDrafts = prev[billingMonth];
+        if (!monthDrafts) return prev;
+        let touched = false;
+        const nextMonth = { ...monthDrafts };
+        changedRoomIds.forEach((roomId) => {
+          const existing = nextMonth[roomId];
+          if (!existing) return;
+          const cleaned: RowDraft = { ...existing };
+          delete cleaned.waterBillingMode;
+          delete cleaned.customWaterPriceStr;
+          delete cleaned.waterQuotaStr;
+          delete cleaned.waterCostOverrideStr;
+          touched = true;
+          if (Object.keys(cleaned).length === 0) {
+            delete nextMonth[roomId];
+          } else {
+            nextMonth[roomId] = cleaned;
+          }
+        });
+        if (!touched) return prev;
+        return { ...prev, [billingMonth]: nextMonth };
+      });
+    }
+  }, [rooms, billingMonth]);
 
   const buildingDefaultShortLabel = useMemo(() => {
     const bMode = normalizeBuildingWaterMode(building.waterMode);
@@ -364,11 +682,10 @@ export function RoomsExcelTable({
 
     return rooms.map((room) => {
       const parkingCalc = calculateRoomParkingFee(room, building);
-      const initialWaterConfig = resolveRoomWaterConfig(room, building);
 
       const baseline = getRoomBaselineForMonth(
         room,
-        initialWaterConfig.mode,
+        building,
         parkingCalc.parkingFee,
         billingMonth,
         currentMonthKey,
@@ -513,7 +830,7 @@ export function RoomsExcelTable({
               : false) ||
           activeWaterCostOverride !== baseline.waterCostOverride);
 
-      const paymentStatus = getRoomPaymentStatus(room);
+      const paymentStatus = baseline.paymentStatus;
       const dueInfo = getRoomBillingDueInfo(room, new Date(), building?.defaultBillingDay);
 
       return {
@@ -661,9 +978,13 @@ export function RoomsExcelTable({
     let invalidCount = 0;
     let totalBillable = 0;
     let firstInvalidKey: string | null = null;
+    let driftedLockedCount = 0;
 
     computedRows.forEach((row) => {
       if (row.isDirty) dirtyCount += 1;
+      if (row.baseline.isLockedSnapshot && row.baseline.hasProfileDrift) {
+        driftedLockedCount += 1;
+      }
       if (row.hasInvalid) {
         invalidCount += 1;
         if (!firstInvalidKey) {
@@ -676,14 +997,94 @@ export function RoomsExcelTable({
         row.room.status === 'occupied' ||
         row.room.status === 'expiring' ||
         row.isDirty ||
-        row.room.isPaidThisMonth
+        row.paymentStatus === 'paid'
       ) {
         totalBillable += row.calc.total;
       }
     });
 
-    return { dirtyCount, invalidCount, totalBillable, firstInvalidKey };
+    return { dirtyCount, invalidCount, totalBillable, firstInvalidKey, driftedLockedCount };
   }, [computedRows]);
+
+  const handleSyncLockedRowsFromProfile = (targetRows?: (typeof computedRows)[number][]) => {
+    if (!canForceSyncLocked || savingAll || syncing) return;
+    const rowsToSync = (
+      targetRows ||
+      computedRows.filter((r) => r.baseline.isLockedSnapshot && r.baseline.hasProfileDrift)
+    ).filter((r) => !r.hasInvalid);
+    if (rowsToSync.length === 0) return;
+
+    const buildProfilePayload = (r: (typeof computedRows)[number]): BatchRoomBillingUpdate => {
+      const liveMode = normalizeRoomWaterBillingMode(
+        r.room.waterBillingType ?? r.room.waterBillingMode
+      );
+      const liveCustomWater =
+        liveMode !== 'building_default' &&
+        r.room.customWaterPrice !== undefined &&
+        r.room.customWaterPrice !== null &&
+        r.room.customWaterPrice >= 0
+          ? Math.max(0, Number(r.room.customWaterPrice) || 0)
+          : null;
+      const liveWaterCfg = resolveRoomWaterConfig(r.room, building);
+      const liveOcc = getEffectiveOccupants(r.room);
+      const liveRent = resolveEffectiveRoomRent(r.room, billingMonth).effectiveRent;
+      const liveServiceTotal =
+        Math.max(0, r.room.serviceFee || 0) + r.parkingCalc.parkingFee;
+      return {
+        roomId: r.room.id,
+        elecOld: r.elecOld,
+        elecNew: r.elecNew,
+        elecCostOverride: r.activeElecCostOverride !== null ? r.activeElecCostOverride : null,
+        waterBillingMode: liveMode,
+        waterBillingType: liveMode,
+        customWaterPrice: liveCustomWater,
+        waterOld: liveWaterCfg.mode === 'meter' ? r.waterOld : undefined,
+        waterNew: liveWaterCfg.mode === 'meter' ? r.waterNew : undefined,
+        waterQuota: liveWaterCfg.mode === 'per_person' ? liveOcc : undefined,
+        waterCostOverride: null,
+        rentPrice: liveRent,
+        serviceTotal: liveServiceTotal,
+        paymentStatus: r.paymentStatus,
+      };
+    };
+
+    requestConfirm({
+      title: 'Cập nhật kỳ đã thu theo hồ sơ phòng',
+      subtitle: `${building.name.replace('Zin Home — ', '')} · Kỳ ${billingMonth}`,
+      targetName:
+        rowsToSync.length === 1
+          ? `Phòng ${rowsToSync[0].room.code}`
+          : `${rowsToSync.length} phòng đã thu/chốt có lệch hồ sơ`,
+      tone: 'amber',
+      changes: [
+        {
+          label: 'Dữ liệu áp dụng mới',
+          from: 'Bản chụp hóa đơn cũ',
+          to: 'Cách tính nước, giá thuê/giảm giá, số người & phí DV hiện tại',
+        },
+        {
+          label: 'Chỉ số điện/nước & trạng thái thu',
+          from: 'Giữ nguyên',
+          to: 'Không thay đổi',
+        },
+      ],
+      description: 'Chỉ áp dụng cho các phòng được chọn. Dữ liệu sẽ được tính lại và đồng bộ lên Cloud Firestore.',
+      confirmLabel: 'Cập nhật theo hồ sơ phòng',
+      onConfirm: async () => {
+        setSavingAll(true);
+        try {
+          await batchUpdateRoomBilling(
+            rowsToSync.map(buildProfilePayload),
+            billingMonth,
+            `Đã cập nhật ${rowsToSync.length} phòng kỳ ${billingMonth} theo hồ sơ phòng`
+          );
+          rowsToSync.forEach((r) => clearRoomDraft(r.room.id));
+        } finally {
+          setSavingAll(false);
+        }
+      },
+    });
+  };
 
   const updateRoomDraft = (roomId: string, patch: Partial<RowDraft>) => {
     setDraftsByMonth((prev) => {
@@ -1028,7 +1429,31 @@ export function RoomsExcelTable({
         </div>
       </div>
 
-      {/* Row above Table / Cards: Hint/Count on left + icon-only ViewModeIconToggle on right */}
+      {/* Drift guard banner for paid/locked periods */}
+      {summary.driftedLockedCount > 0 && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 min-w-0">
+          <div className="flex items-start gap-2 min-w-0 text-xs text-amber-900 leading-snug">
+            <AlertCircle className="w-4 h-4 text-[#F59E0B] shrink-0 mt-0.5" />
+            <p className="min-w-0">
+              Có <strong className="tabular-nums">{summary.driftedLockedCount}</strong> phòng{' '}
+              <strong>đã thu / chốt kỳ {formatMonthDisplay(billingMonth)}</strong> khác với hồ sơ phòng mới (cách tính nước, giá thuê, số người hoặc phí DV). Hệ thống giữ nguyên số đã chốt.
+            </p>
+          </div>
+          {canForceSyncLocked && (
+            <button
+              type="button"
+              disabled={savingAll || syncing}
+              onClick={() => handleSyncLockedRowsFromProfile()}
+              className="min-h-[34px] px-3 py-1 rounded-lg bg-[#F59E0B] hover:bg-amber-600 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+              <span>Cập nhật theo hồ sơ phòng</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Row above Table / Cards: Hint/Count on left + Column Picker + ViewModeIconToggle on right */}
       <div className="flex items-center justify-between gap-2 px-1 min-w-0">
         {displayMode === 'excel' ? (
           <p className="text-[11px] text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
@@ -1052,71 +1477,221 @@ export function RoomsExcelTable({
             Hiển thị <strong className="text-[#0F292E] tabular-nums">{rooms.length}</strong> phòng
           </span>
         )}
-        {onChangeDisplayMode && (
-          <ViewModeIconToggle
-            value={displayMode === 'excel' ? 'table' : 'cards'}
-            onChange={(next) =>
-              onChangeDisplayMode(next === 'table' ? 'excel' : 'cards')
-            }
-            cardsLabel="Dạng thẻ"
-            tableLabel="Dạng bảng"
-            ariaLabel="Chế độ hiển thị chốt điện nước"
-          />
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {displayMode === 'excel' && (
+            <div ref={colPickerRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={showColPicker}
+                aria-label="Ẩn hoặc hiện cột bảng chốt điện nước"
+                onClick={() => setShowColPicker((prev) => !prev)}
+                className={`h-[34px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  showColPicker || !isAllColsVisible
+                    ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                    : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700'
+                }`}
+              >
+                <Columns3 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
+                <span>Ẩn/hiện cột</span>
+                {!isAllColsVisible && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-[#F59E0B]/15 text-[#92400E] text-[10px] font-bold tabular-nums leading-none">
+                    {visibleCols.length}/{ALL_UTILITY_COL_KEYS.length}
+                  </span>
+                )}
+              </button>
+
+              {showColPicker && (
+                <div
+                  role="dialog"
+                  aria-label="Chọn cột hiển thị"
+                  className="absolute right-0 top-full mt-1.5 z-40 w-[min(320px,calc(100vw-2rem))] rounded-xl border border-[#B2E5E8] bg-white shadow-lg p-3 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-bold text-[#0F292E] truncate">
+                        Cột hiển thị
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#0B8A93] tabular-nums shrink-0">
+                        ({visibleCols.length}/{ALL_UTILITY_COL_KEYS.length})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowColPicker(false)}
+                      aria-label="Đóng bảng chọn cột"
+                      className="w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Quick presets */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyVisibleCols(QUICK_FIELD_COL_KEYS)}
+                      className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors leading-tight ${
+                        isQuickPresetActive
+                          ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
+                          : 'bg-amber-50/50 border-amber-200 hover:bg-amber-50 text-amber-800'
+                      }`}
+                    >
+                      Ghi điện nước nhanh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyVisibleCols(ALL_UTILITY_COL_KEYS)}
+                      className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors leading-tight ${
+                        isAllColsVisible
+                          ? 'bg-[#0FA9B3] border-[#0B8A93] text-white'
+                          : 'bg-[#E6F7F8]/60 border-[#B2E5E8] hover:bg-[#E6F7F8] text-[#0B8A93]'
+                      }`}
+                    >
+                      Hiện tất cả
+                    </button>
+                  </div>
+
+                  {/* Pinned column notice */}
+                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F4FAFB] border border-[#D9EFF1] text-[11px] text-slate-600">
+                    <Lock className="w-3 h-3 text-[#0FA9B3] shrink-0" />
+                    <span className="font-semibold text-[#0F292E]">1. Phòng</span>
+                    <span>luôn hiển thị & ghim trái</span>
+                  </div>
+
+                  {/* Column toggles 2..11 */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {UTILITY_COLUMNS.map((col) => {
+                      const active = visibleColsSet.has(col.key);
+                      return (
+                        <button
+                          key={col.key}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleUtilityCol(col.key)}
+                          className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 text-left transition-colors min-w-0 ${
+                            active
+                              ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                              : 'bg-white border-slate-200 text-slate-400 hover:border-slate-300 hover:text-slate-600'
+                          }`}
+                        >
+                          <span
+                            className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
+                              active
+                                ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                                : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {active && <Check className="w-2.5 h-2.5" />}
+                          </span>
+                          <span className="truncate">{col.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <p className="text-[10px] text-slate-400 leading-snug pt-1 border-t border-[#E6F2F3]">
+                    Tự động lưu theo tài khoản. Ẩn cột không ảnh hưởng tính tiền, Lưu tất cả hay đồng bộ Cloud.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {onChangeDisplayMode && (
+            <ViewModeIconToggle
+              value={displayMode === 'excel' ? 'table' : 'cards'}
+              onChange={(next) =>
+                onChangeDisplayMode(next === 'table' ? 'excel' : 'cards')
+              }
+              cardsLabel="Dạng thẻ"
+              tableLabel="Dạng bảng"
+              ariaLabel="Chế độ hiển thị chốt điện nước"
+            />
+          )}
+        </div>
       </div>
 
       {displayMode === 'excel' ? (
-        /* EXCEL-STYLE SPREADSHEET TABLE (12 EXACT COLUMNS: SỐ MỚI TRƯỚC - SỐ CŨ SAU) */
-        <div className="overflow-x-auto rounded-xl border border-[#D9EFF1] bg-white shadow-xs">
-          <table className="w-full border-collapse text-left min-w-[1440px]">
+        /* EXCEL-STYLE SPREADSHEET TABLE (COMPACT table-fixed + colgroup, SỐ MỚI TRƯỚC - SỐ CŨ SAU) */
+        <div className="overflow-x-auto rounded-xl border border-[#D9EFF1] bg-white shadow-xs min-w-0">
+          <table className={`w-full table-fixed border-collapse text-left ${tableMinWidthClass}`}>
+            <colgroup>
+              <col className="w-[124px] sm:w-[150px]" />
+              {UTILITY_COLUMNS.map((col) =>
+                visibleColsSet.has(col.key) ? (
+                  <col key={col.key} className={col.colClass} />
+                ) : null
+              )}
+              <col className="w-[174px]" />
+            </colgroup>
             <thead>
-              <tr className="bg-[#E6F7F8] text-[#0F292E] text-[11px] font-bold border-b border-[#B2E5E8]">
-                {/* 1. Phòng */}
-                <th className="sticky left-0 z-20 bg-[#E6F7F8] px-3 py-3 border-r border-[#B2E5E8] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.10)] min-w-[162px] sm:min-w-[186px]">
+              <tr className="bg-[#E6F7F8] text-[#0F292E] text-[10.5px] font-bold border-b border-[#B2E5E8]">
+                {/* 1. Phòng (Always visible & sticky left) */}
+                <th className="sticky left-0 z-20 bg-[#E6F7F8] px-1.5 sm:px-2 py-2 border-r border-[#B2E5E8] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.10)] whitespace-nowrap">
                   1. Phòng
                 </th>
                 {/* 2. Điện mới */}
-                <th className="px-2 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[112px] text-[#0B8A93]">
-                  2. Điện mới
-                </th>
+                {visibleColsSet.has('elecNew') && (
+                  <th className="px-1.5 py-2 border-r border-[#D9EFF1] text-right whitespace-nowrap text-[#0B8A93]">
+                    2. Điện mới
+                  </th>
+                )}
                 {/* 3. Điện cũ */}
-                <th className="px-2 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[94px]">
-                  3. Điện cũ
-                </th>
+                {visibleColsSet.has('elecOld') && (
+                  <th className="px-1.5 py-2 border-r border-[#D9EFF1] text-right whitespace-nowrap">
+                    3. Điện cũ
+                  </th>
+                )}
                 {/* 4. kWh */}
-                <th className="px-2 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[78px]">
-                  4. kWh
-                </th>
+                {visibleColsSet.has('kwh') && (
+                  <th className="px-1.5 py-2 border-r border-[#D9EFF1] text-right whitespace-nowrap">
+                    4. kWh
+                  </th>
+                )}
                 {/* 5. Tiền điện */}
-                <th className="px-2.5 py-3 border-r border-[#B2E5E8] text-right whitespace-nowrap w-[118px]">
-                  5. Tiền điện
-                </th>
+                {visibleColsSet.has('elecCost') && (
+                  <th className="px-1.5 py-2 border-r border-[#B2E5E8] text-right whitespace-nowrap">
+                    5. Tiền điện
+                  </th>
+                )}
                 {/* 6. Nước mới */}
-                <th className="px-2 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[124px] text-[#0B8A93]">
-                  6. Nước mới
-                </th>
+                {visibleColsSet.has('waterNew') && (
+                  <th className="px-1.5 py-2 border-r border-[#D9EFF1] text-right whitespace-nowrap text-[#0B8A93]">
+                    6. Nước mới
+                  </th>
+                )}
                 {/* 7. Nước cũ */}
-                <th className="px-2 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[94px]">
-                  7. Nước cũ
-                </th>
+                {visibleColsSet.has('waterOld') && (
+                  <th className="px-1.5 py-2 border-r border-[#D9EFF1] text-right whitespace-nowrap">
+                    7. Nước cũ
+                  </th>
+                )}
                 {/* 8. Nước (SL) */}
-                <th className="px-2 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[94px]">
-                  8. Nước (SL)
-                </th>
+                {visibleColsSet.has('waterQty') && (
+                  <th className="px-1.5 py-2 border-r border-[#D9EFF1] text-right whitespace-nowrap">
+                    8. SL nước
+                  </th>
+                )}
                 {/* 9. Tiền nước */}
-                <th className="px-2.5 py-3 border-r border-[#B2E5E8] text-right whitespace-nowrap w-[114px]">
-                  9. Tiền nước
-                </th>
+                {visibleColsSet.has('waterCost') && (
+                  <th className="px-1.5 py-2 border-r border-[#B2E5E8] text-right whitespace-nowrap">
+                    9. Tiền nước
+                  </th>
+                )}
                 {/* 10. Phòng & DV */}
-                <th className="px-2.5 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[166px]">
-                  10. Phòng & DV
-                </th>
+                {visibleColsSet.has('roomService') && (
+                  <th className="px-1.5 py-2 border-r border-[#D9EFF1] text-right whitespace-nowrap">
+                    10. Phòng & DV
+                  </th>
+                )}
                 {/* 11. Tổng cộng */}
-                <th className="px-3 py-3 border-r border-[#D9EFF1] text-right whitespace-nowrap w-[128px]">
-                  11. Tổng cộng
-                </th>
+                {visibleColsSet.has('total') && (
+                  <th className="px-1.5 py-2 border-r border-[#D9EFF1] text-right whitespace-nowrap">
+                    11. Tổng cộng
+                  </th>
+                )}
                 {/* 12. Thao tác */}
-                <th className="px-2.5 py-3 text-center whitespace-nowrap w-[206px]">
+                <th className="px-1.5 py-2 text-center whitespace-nowrap">
                   12. Thao tác
                 </th>
               </tr>
@@ -1186,367 +1761,438 @@ export function RoomsExcelTable({
                   <tr key={room.id} className={`transition-colors ${rowBgClass}`}>
                     {/* 1. Phòng (Sticky Left Column) */}
                     <td
-                      className={`sticky left-0 z-10 px-3 py-2.5 border-r border-[#B2E5E8] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.08)] align-middle ${stickyBgClass}`}
+                      className={`sticky left-0 z-10 px-1.5 sm:px-2 py-1.5 border-r border-[#B2E5E8] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.08)] align-middle min-w-0 ${stickyBgClass}`}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center justify-between gap-1 min-w-0">
                         <button
                           type="button"
                           onClick={() => onOpenRoomDetail(room.id)}
-                          className="font-bold text-[#0F292E] hover:text-[#0FA9B3] text-sm whitespace-nowrap text-left transition-colors"
+                          title={`Phòng ${room.code} · Thu ngày ${baseline.billingDay} · Cọc ${formatVND(baseline.depositAmount)}`}
+                          className="font-bold text-[#0F292E] hover:text-[#0FA9B3] text-xs whitespace-nowrap text-left truncate transition-colors min-w-0"
                         >
                           {room.code}
                         </button>
                         <span
-                          className={`text-[10px] font-bold whitespace-nowrap ${statusMeta.textColor}`}
+                          className={`text-[9px] font-bold whitespace-nowrap shrink-0 ${statusMeta.textColor}`}
                         >
                           {statusMeta.label}
                         </span>
                       </div>
-                      <p className="text-xs text-slate-600 truncate mt-0.5 max-w-[162px]">
-                        {room.tenantName || 'Chưa có khách thuê'}
+                      <p className="text-[10.5px] text-slate-600 truncate leading-tight mt-0.5">
+                        {room.tenantName || 'Chưa có khách'}
                       </p>
-                      <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                        <span className="text-[10px] text-slate-400 truncate">
-                          {baseline.sourceLabel}
+                      <div className="flex items-center justify-between gap-1 mt-0.5 min-w-0">
+                        <span
+                          title={
+                            baseline.isLockedSnapshot && baseline.hasProfileDrift
+                              ? 'Đã thu kỳ này nhưng hồ sơ phòng đã đổi (không tự ghi đè)'
+                              : `Thu ngày ${baseline.billingDay} · Cọc ${formatVND(baseline.depositAmount)}`
+                          }
+                          className={`text-[9px] truncate min-w-0 ${
+                            baseline.isLockedSnapshot && baseline.hasProfileDrift
+                              ? 'text-amber-700 font-bold'
+                              : baseline.syncedFromProfile
+                                ? 'text-[#0B8A93] font-semibold'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {baseline.isLockedSnapshot && baseline.hasProfileDrift
+                            ? 'Lệch hồ sơ'
+                            : baseline.sourceLabel}
                         </span>
-                        {isOccupiedLike && (
-                          <button
-                            type="button"
-                            tabIndex={-1}
-                            disabled={!canUpdatePayment}
-                            onClick={() => handleQuickTogglePayment(row)}
-                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded border transition-colors ${
-                              isPaid
-                                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                : paymentStatus === 'debt'
-                                  ? 'bg-rose-50 border-rose-200 text-rose-700'
-                                  : 'bg-amber-50 border-amber-200 text-amber-800'
-                            }`}
-                          >
-                            {isPaid ? 'Đã thu' : paymentStatus === 'debt' ? 'Nợ' : 'Chưa thu'}
-                          </button>
-                        )}
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {baseline.isLockedSnapshot &&
+                            baseline.hasProfileDrift &&
+                            canForceSyncLocked && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                disabled={savingAll || syncing}
+                                onClick={() => handleSyncLockedRowsFromProfile([row])}
+                                title="Cập nhật dòng này theo hồ sơ phòng"
+                                aria-label={`Cập nhật phòng ${room.code} theo hồ sơ phòng`}
+                                className="w-4 h-4 rounded bg-amber-100 hover:bg-amber-200 text-amber-800 inline-flex items-center justify-center shrink-0"
+                              >
+                                <RefreshCw className="w-2.5 h-2.5" />
+                              </button>
+                            )}
+                          {isOccupiedLike && (
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              disabled={!canUpdatePayment}
+                              onClick={() => handleQuickTogglePayment(row)}
+                              className={`text-[9px] font-bold px-1 py-px rounded border whitespace-nowrap shrink-0 leading-tight transition-colors ${
+                                isPaid
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                  : paymentStatus === 'debt'
+                                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                              }`}
+                            >
+                              {isPaid ? 'Đã thu' : paymentStatus === 'debt' ? 'Nợ' : 'Chưa thu'}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </td>
 
                     {/* 2. Điện mới (Prominent first numeric input) */}
-                    <td className="px-2 py-2 border-r border-[#D9EFF1] align-middle">
-                      <input
-                        ref={registerInputRef(`${room.id}:elecNew`)}
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        disabled={!canCalcBilling}
-                        value={elecNewStr}
-                        onWheel={(e) => e.currentTarget.blur()}
-                        onFocus={(e) => e.target.select()}
-                        onChange={(e) =>
-                          updateRoomDraft(room.id, {
-                            elecNewStr: e.target.value,
-                            elecCostOverrideStr: null,
-                          })
-                        }
-                        onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'elecNew')}
-                        aria-label={`Chỉ số điện mới phòng ${room.code}`}
-                        className={`${INPUT_BASE_CLASS} border-2 ${
-                          elecInvalid
-                            ? 'border-rose-500 bg-rose-50 text-rose-800 focus:ring-rose-300'
-                            : 'border-[#0FA9B3]/70 bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
-                        }`}
-                      />
-                      {elecInvalid && (
-                        <p className="text-[10px] font-bold text-rose-600 text-right mt-1 whitespace-nowrap">
-                          Mới &lt; cũ ({elecOld})
-                        </p>
-                      )}
-                    </td>
-
-                    {/* 3. Điện cũ (Right next to Điện mới for verification) */}
-                    <td className="px-2 py-2 border-r border-[#D9EFF1] align-middle">
-                      <input
-                        ref={registerInputRef(`${room.id}:elecOld`)}
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
-                        disabled={!canCalcBilling}
-                        value={elecOldStr}
-                        onWheel={(e) => e.currentTarget.blur()}
-                        onFocus={(e) => e.target.select()}
-                        onChange={(e) =>
-                          updateRoomDraft(room.id, {
-                            elecOldStr: e.target.value,
-                            elecCostOverrideStr: null,
-                          })
-                        }
-                        onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'elecOld')}
-                        aria-label={`Chỉ số điện cũ phòng ${room.code}`}
-                        className={`${INPUT_BASE_CLASS} ${
-                          elecInvalid
-                            ? 'border-rose-400 bg-rose-50/70 text-rose-800 focus:ring-rose-200'
-                            : 'border-[#D9EFF1] bg-[#F4FAFB] text-slate-600 focus:bg-white focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
-                        }`}
-                      />
-                    </td>
-
-                    {/* 4. kWh (Live difference) */}
-                    <td className="px-2 py-2 border-r border-[#D9EFF1] text-right align-middle tabular-nums">
-                      {elecInvalid ? (
-                        <span className="text-xs font-bold text-rose-600 whitespace-nowrap">
-                          Lỗi chỉ số
-                        </span>
-                      ) : (
-                        <span className="text-sm font-bold text-[#0F292E]">
-                          {calc.elecUsed}
-                        </span>
-                      )}
-                    </td>
-
-                    {/* 5. Tiền điện (Auto-calculated by building rate) */}
-                    <td className="px-2.5 py-2 border-r border-[#B2E5E8] text-right align-middle tabular-nums">
-                      <p className="text-xs sm:text-sm font-bold text-[#0F292E] whitespace-nowrap">
-                        {formatVND(calc.elecCost)}
-                      </p>
-                      <p className="text-[10px] text-slate-400 whitespace-nowrap">
-                        {formatVND(building.defaultElecPrice)}/kWh
-                      </p>
-                    </td>
-
-                    {/* 6. Nước mới (Số mới cho phòng đồng hồ; badge Khoán cho phòng khoán; kèm chuyển nhanh cách tính) */}
-                    <td className="px-2 py-2 border-r border-[#D9EFF1] align-middle">
-                      <div className="space-y-1">
-                        {isMeterWater ? (
-                          <>
-                            <input
-                              ref={registerInputRef(`${room.id}:waterNew`)}
-                              type="number"
-                              inputMode="numeric"
-                              min={0}
-                              disabled={!canCalcBilling}
-                              value={waterNewStr}
-                              onWheel={(e) => e.currentTarget.blur()}
-                              onFocus={(e) => e.target.select()}
-                              onChange={(e) =>
-                                updateRoomDraft(room.id, {
-                                  waterNewStr: e.target.value,
-                                  waterCostOverrideStr: null,
-                                })
-                              }
-                              onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterNew')}
-                              aria-label={`Chỉ số nước mới phòng ${room.code}`}
-                              className={`${INPUT_BASE_CLASS} border-2 ${
-                                waterInvalid
-                                  ? 'border-rose-500 bg-rose-50 text-rose-800 focus:ring-rose-300'
-                                  : 'border-[#0FA9B3]/70 bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
-                              }`}
-                            />
-                            {waterInvalid && (
-                              <p className="text-[10px] font-bold text-rose-600 text-right whitespace-nowrap">
-                                Mới &lt; cũ ({waterOld})
-                              </p>
-                            )}
-                          </>
-                        ) : isPerPersonWater ? (
-                          <div
-                            title="Phòng tính nước khoán theo đầu người"
-                            className="min-h-[34px] px-2 py-1 rounded-lg border border-[#D9EFF1] bg-[#E6F7F8]/60 text-[#0F292E] flex items-center justify-end gap-1 text-[11px] font-semibold"
-                          >
-                            <Lock className="w-3 h-3 text-[#0FA9B3] shrink-0" />
-                            <span className="truncate">Khoán · {waterQuota} ng</span>
-                          </div>
-                        ) : (
-                          <div
-                            title="Phòng tính nước khoán cố định theo tháng"
-                            className="min-h-[34px] px-2 py-1 rounded-lg border border-amber-200 bg-amber-50/70 text-amber-900 flex items-center justify-end gap-1 text-[11px] font-semibold"
-                          >
-                            <Lock className="w-3 h-3 text-[#F59E0B] shrink-0" />
-                            <span className="truncate">Khoán tháng</span>
-                          </div>
-                        )}
-
-                        {canCalcBilling && (
-                          <select
-                            tabIndex={-1}
-                            value={activeWaterBillingMode}
-                            aria-label={`Cách tính nước phòng ${room.code}`}
-                            onChange={(e) => {
-                              const nextMode = e.target.value as RoomWaterBillingMode;
-                              updateRoomDraft(room.id, {
-                                waterBillingMode: nextMode,
-                                customWaterPriceStr:
-                                  nextMode === 'building_default' ? null : undefined,
-                                waterCostOverrideStr: null,
-                              });
-                            }}
-                            className="w-full px-1.5 py-0.5 rounded-md border border-[#D9EFF1] bg-white text-[10px] font-semibold text-slate-600 focus:outline-none focus:border-[#0FA9B3] cursor-pointer"
-                          >
-                            <option value="building_default">
-                              Mặc định ({buildingDefaultShortLabel})
-                            </option>
-                            <option value="meter">Theo khối (m³)</option>
-                            <option value="per_person">Khoán người</option>
-                            <option value="fixed_monthly">Khoán tháng</option>
-                          </select>
-                        )}
-                      </div>
-                    </td>
-
-                    {/* 7. Nước cũ (Right next to Nước mới for verification) */}
-                    <td className="px-2 py-2 border-r border-[#D9EFF1] align-middle">
-                      {isMeterWater ? (
+                    {visibleColsSet.has('elecNew') && (
+                      <td className="px-1.5 py-1.5 border-r border-[#D9EFF1] align-middle min-w-0">
                         <input
-                          ref={registerInputRef(`${room.id}:waterOld`)}
+                          ref={registerInputRef(`${room.id}:elecNew`)}
                           type="number"
                           inputMode="numeric"
                           min={0}
                           disabled={!canCalcBilling}
-                          value={waterOldStr}
+                          value={elecNewStr}
                           onWheel={(e) => e.currentTarget.blur()}
                           onFocus={(e) => e.target.select()}
                           onChange={(e) =>
                             updateRoomDraft(room.id, {
-                              waterOldStr: e.target.value,
-                              waterCostOverrideStr: null,
+                              elecNewStr: e.target.value,
+                              elecCostOverrideStr: null,
                             })
                           }
-                          onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterOld')}
-                          aria-label={`Chỉ số nước cũ phòng ${room.code}`}
+                          onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'elecNew')}
+                          aria-label={`Chỉ số điện mới phòng ${room.code}`}
+                          className={`${INPUT_BASE_CLASS} border-2 ${
+                            elecInvalid
+                              ? 'border-rose-500 bg-rose-50 text-rose-800 focus:ring-rose-300'
+                              : 'border-[#0FA9B3]/70 bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
+                          }`}
+                        />
+                        {elecInvalid && (
+                          <p className="text-[9px] font-bold text-rose-600 text-right mt-0.5 truncate">
+                            &lt; {elecOld}
+                          </p>
+                        )}
+                      </td>
+                    )}
+
+                    {/* 3. Điện cũ (Right next to Điện mới for verification) */}
+                    {visibleColsSet.has('elecOld') && (
+                      <td className="px-1.5 py-1.5 border-r border-[#D9EFF1] align-middle min-w-0">
+                        <input
+                          ref={registerInputRef(`${room.id}:elecOld`)}
+                          type="number"
+                          inputMode="numeric"
+                          min={0}
+                          disabled={!canCalcBilling}
+                          value={elecOldStr}
+                          onWheel={(e) => e.currentTarget.blur()}
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) =>
+                            updateRoomDraft(room.id, {
+                              elecOldStr: e.target.value,
+                              elecCostOverrideStr: null,
+                            })
+                          }
+                          onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'elecOld')}
+                          aria-label={`Chỉ số điện cũ phòng ${room.code}`}
                           className={`${INPUT_BASE_CLASS} ${
-                            waterInvalid
+                            elecInvalid
                               ? 'border-rose-400 bg-rose-50/70 text-rose-800 focus:ring-rose-200'
                               : 'border-[#D9EFF1] bg-[#F4FAFB] text-slate-600 focus:bg-white focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
                           }`}
                         />
-                      ) : (
-                        <div className="min-h-[38px] flex items-center justify-end text-xs text-slate-400 font-medium px-2">
-                          —
-                        </div>
-                      )}
-                    </td>
+                      </td>
+                    )}
 
-                    {/* 8. Nước (SL) (m³ consumed, headcount, or monthly flat) */}
-                    <td className="px-2 py-2 border-r border-[#D9EFF1] text-right align-middle tabular-nums">
-                      {isMeterWater ? (
-                        waterInvalid ? (
-                          <span className="text-xs font-bold text-rose-600 whitespace-nowrap">
-                            Lỗi chỉ số
+                    {/* 4. kWh (Live difference) */}
+                    {visibleColsSet.has('kwh') && (
+                      <td className="px-1.5 py-1.5 border-r border-[#D9EFF1] text-right align-middle tabular-nums min-w-0">
+                        {elecInvalid ? (
+                          <span className="text-[10px] font-bold text-rose-600 whitespace-nowrap">
+                            Lỗi
                           </span>
                         ) : (
-                          <span className="text-sm font-bold text-[#0F292E] whitespace-nowrap">
-                            {calc.waterUsed}{' '}
-                            <span className="text-[11px] font-medium text-slate-500">m³</span>
+                          <span className="text-xs font-bold text-[#0F292E] whitespace-nowrap">
+                            {calc.elecUsed}
                           </span>
-                        )
-                      ) : isPerPersonWater ? (
-                        <div className="flex items-center justify-end gap-1">
+                        )}
+                      </td>
+                    )}
+
+                    {/* 5. Tiền điện (Auto-calculated by building rate) */}
+                    {visibleColsSet.has('elecCost') && (
+                      <td className="px-1.5 py-1.5 border-r border-[#B2E5E8] text-right align-middle tabular-nums min-w-0">
+                        <p className="text-xs font-bold text-[#0F292E] whitespace-nowrap">
+                          {formatVND(calc.elecCost)}
+                        </p>
+                        <p className="text-[9.5px] text-slate-400 whitespace-nowrap truncate">
+                          {formatVND(building.defaultElecPrice)}/kWh
+                        </p>
+                      </td>
+                    )}
+
+                    {/* 6. Nước mới (Số mới cho phòng đồng hồ; badge Khoán cho phòng khoán; kèm chuyển nhanh cách tính) */}
+                    {visibleColsSet.has('waterNew') && (
+                      <td className="px-1.5 py-1.5 border-r border-[#D9EFF1] align-middle min-w-0">
+                        <div className="space-y-1 min-w-0">
+                          {isMeterWater ? (
+                            <>
+                              <input
+                                ref={registerInputRef(`${room.id}:waterNew`)}
+                                type="number"
+                                inputMode="numeric"
+                                min={0}
+                                disabled={!canCalcBilling}
+                                value={waterNewStr}
+                                onWheel={(e) => e.currentTarget.blur()}
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) =>
+                                  updateRoomDraft(room.id, {
+                                    waterNewStr: e.target.value,
+                                    waterCostOverrideStr: null,
+                                  })
+                                }
+                                onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterNew')}
+                                aria-label={`Chỉ số nước mới phòng ${room.code}`}
+                                className={`${INPUT_BASE_CLASS} border-2 ${
+                                  waterInvalid
+                                    ? 'border-rose-500 bg-rose-50 text-rose-800 focus:ring-rose-300'
+                                    : 'border-[#0FA9B3]/70 bg-white text-[#0F292E] focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
+                                }`}
+                              />
+                              {waterInvalid && (
+                                <p className="text-[9px] font-bold text-rose-600 text-right truncate">
+                                  &lt; {waterOld}
+                                </p>
+                              )}
+                            </>
+                          ) : isPerPersonWater ? (
+                            <div
+                              title="Phòng tính nước khoán theo đầu người"
+                              className="min-h-[30px] px-1.5 py-0.5 rounded-md border border-[#D9EFF1] bg-[#E6F7F8]/60 text-[#0F292E] flex items-center justify-end gap-1 text-[10px] font-semibold min-w-0"
+                            >
+                              <Lock className="w-2.5 h-2.5 text-[#0FA9B3] shrink-0" />
+                              <span className="truncate">Khoán · {waterQuota} ng</span>
+                            </div>
+                          ) : (
+                            <div
+                              title="Phòng tính nước khoán cố định theo tháng"
+                              className="min-h-[30px] px-1.5 py-0.5 rounded-md border border-amber-200 bg-amber-50/70 text-amber-900 flex items-center justify-end gap-1 text-[10px] font-semibold min-w-0"
+                            >
+                              <Lock className="w-2.5 h-2.5 text-[#F59E0B] shrink-0" />
+                              <span className="truncate">Khoán tháng</span>
+                            </div>
+                          )}
+
+                          {canCalcBilling && (
+                            <select
+                              tabIndex={-1}
+                              value={activeWaterBillingMode}
+                              aria-label={`Cách tính nước phòng ${room.code}`}
+                              title={`Cách tính nước (Mặc định: ${buildingDefaultShortLabel})`}
+                              onChange={(e) => {
+                                const nextMode = e.target.value as RoomWaterBillingMode;
+                                updateRoomDraft(room.id, {
+                                  waterBillingMode: nextMode,
+                                  customWaterPriceStr:
+                                    nextMode === 'building_default' ? null : undefined,
+                                  waterCostOverrideStr: null,
+                                });
+                              }}
+                              className="w-full min-w-0 px-1 py-0.5 rounded border border-[#D9EFF1] bg-white text-[10px] font-semibold text-slate-600 focus:outline-none focus:border-[#0FA9B3] cursor-pointer leading-tight"
+                            >
+                              <option value="building_default">
+                                Mặc định ({buildingDefaultTinyLabel})
+                              </option>
+                              <option value="meter">Theo m³</option>
+                              <option value="per_person">Khoán ng</option>
+                              <option value="fixed_monthly">Khoán thg</option>
+                            </select>
+                          )}
+                        </div>
+                      </td>
+                    )}
+
+                    {/* 7. Nước cũ (Right next to Nước mới for verification) */}
+                    {visibleColsSet.has('waterOld') && (
+                      <td className="px-1.5 py-1.5 border-r border-[#D9EFF1] align-middle min-w-0">
+                        {isMeterWater ? (
                           <input
-                            ref={registerInputRef(`${room.id}:waterQuota`)}
+                            ref={registerInputRef(`${room.id}:waterOld`)}
                             type="number"
                             inputMode="numeric"
                             min={0}
                             disabled={!canCalcBilling}
-                            value={waterQuotaStr}
+                            value={waterOldStr}
                             onWheel={(e) => e.currentTarget.blur()}
                             onFocus={(e) => e.target.select()}
                             onChange={(e) =>
                               updateRoomDraft(room.id, {
-                                waterQuotaStr: e.target.value,
+                                waterOldStr: e.target.value,
                                 waterCostOverrideStr: null,
                               })
                             }
-                            onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterQuota')}
-                            aria-label={`Số người tính nước phòng ${room.code}`}
-                            className="w-12 min-h-[34px] px-1.5 py-0.5 rounded-lg border border-[#B2E5E8] bg-white text-xs font-mono font-bold text-right text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                            onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterOld')}
+                            aria-label={`Chỉ số nước cũ phòng ${room.code}`}
+                            className={`${INPUT_BASE_CLASS} ${
+                              waterInvalid
+                                ? 'border-rose-400 bg-rose-50/70 text-rose-800 focus:ring-rose-200'
+                                : 'border-[#D9EFF1] bg-[#F4FAFB] text-slate-600 focus:bg-white focus:border-[#0FA9B3] focus:ring-[#0FA9B3]/25'
+                            }`}
                           />
-                          <span className="text-[11px] text-slate-500 font-medium">ng</span>
-                        </div>
-                      ) : (
-                        <span className="inline-block px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold whitespace-nowrap">
-                          1 tháng
-                        </span>
-                      )}
-                    </td>
+                        ) : (
+                          <div className="min-h-[34px] flex items-center justify-end text-xs text-slate-400 font-medium px-1">
+                            —
+                          </div>
+                        )}
+                      </td>
+                    )}
+
+                    {/* 8. Nước (SL) (m³ consumed, headcount, or monthly flat) */}
+                    {visibleColsSet.has('waterQty') && (
+                      <td className="px-1.5 py-1.5 border-r border-[#D9EFF1] text-right align-middle tabular-nums min-w-0">
+                        {isMeterWater ? (
+                          waterInvalid ? (
+                            <span className="text-[10px] font-bold text-rose-600 whitespace-nowrap">
+                              Lỗi
+                            </span>
+                          ) : (
+                            <span className="text-xs font-bold text-[#0F292E] whitespace-nowrap">
+                              {calc.waterUsed}
+                              <span className="text-[10px] font-medium text-slate-500 ml-0.5">
+                                m³
+                              </span>
+                            </span>
+                          )
+                        ) : isPerPersonWater ? (
+                          <div className="flex items-center justify-end gap-0.5 min-w-0">
+                            <input
+                              ref={registerInputRef(`${room.id}:waterQuota`)}
+                              type="number"
+                              inputMode="numeric"
+                              min={0}
+                              disabled={!canCalcBilling}
+                              value={waterQuotaStr}
+                              onWheel={(e) => e.currentTarget.blur()}
+                              onFocus={(e) => e.target.select()}
+                              onChange={(e) =>
+                                updateRoomDraft(room.id, {
+                                  waterQuotaStr: e.target.value,
+                                  waterCostOverrideStr: null,
+                                })
+                              }
+                              onKeyDown={(e) => handleCellKeyDown(e, rowIndex, 'waterQuota')}
+                              aria-label={`Số người tính nước phòng ${room.code}`}
+                              className="w-8 min-h-[30px] px-1 py-0.5 rounded border border-[#B2E5E8] bg-white text-[11px] font-mono font-bold text-right text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            />
+                            <span className="text-[10px] text-slate-500 font-medium shrink-0">
+                              ng
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="inline-block px-1 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[9.5px] font-semibold whitespace-nowrap">
+                            1 thg
+                          </span>
+                        )}
+                      </td>
+                    )}
 
                     {/* 9. Tiền nước (Auto-calculated by m³, per-person, or fixed monthly) */}
-                    <td className="px-2.5 py-2 border-r border-[#B2E5E8] text-right align-middle tabular-nums">
-                      <p className="text-xs sm:text-sm font-bold text-[#0F292E] whitespace-nowrap">
-                        {formatVND(calc.waterCost)}
-                      </p>
-                      {activeWaterBillingMode === 'fixed_monthly' && canCalcBilling ? (
-                        <input
-                          type="number"
-                          tabIndex={-1}
-                          min={0}
-                          step={10000}
-                          value={customWaterPriceStr}
-                          onWheel={(e) => e.currentTarget.blur()}
-                          onChange={(e) =>
-                            updateRoomDraft(room.id, {
-                              customWaterPriceStr: e.target.value,
-                              waterCostOverrideStr: null,
-                            })
-                          }
-                          placeholder={`${building.waterPerRoomPrice ?? 150000}`}
-                          aria-label={`Mức khoán nước tháng phòng ${room.code}`}
-                          title="Nhập mức khoán riêng (để trống = dùng giá khoán phòng của tòa nhà)"
-                          className="mt-1 w-24 min-h-[26px] px-1.5 py-0.5 rounded-md border border-[#D9EFF1] bg-[#F4FAFB] focus:bg-white text-[10px] font-mono text-right text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
-                        />
-                      ) : (
-                        <p className="text-[10px] text-slate-400 whitespace-nowrap">
-                          {isMeterWater
-                            ? `${formatVND(waterConfig.unitPrice)}/m³`
-                            : isPerPersonWater
-                              ? `${formatVND(waterConfig.unitPrice)}/ng`
-                              : `${formatVND(waterConfig.unitPrice)}/tháng`}
+                    {visibleColsSet.has('waterCost') && (
+                      <td className="px-1.5 py-1.5 border-r border-[#B2E5E8] text-right align-middle tabular-nums min-w-0">
+                        <p className="text-xs font-bold text-[#0F292E] whitespace-nowrap">
+                          {formatVND(calc.waterCost)}
                         </p>
-                      )}
-                    </td>
+                        {activeWaterBillingMode === 'fixed_monthly' && canCalcBilling ? (
+                          <input
+                            type="number"
+                            tabIndex={-1}
+                            min={0}
+                            step={10000}
+                            value={customWaterPriceStr}
+                            onWheel={(e) => e.currentTarget.blur()}
+                            onChange={(e) =>
+                              updateRoomDraft(room.id, {
+                                customWaterPriceStr: e.target.value,
+                                waterCostOverrideStr: null,
+                              })
+                            }
+                            placeholder={`${building.waterPerRoomPrice ?? 150000}`}
+                            aria-label={`Mức khoán nước tháng phòng ${room.code}`}
+                            title="Nhập mức khoán riêng (để trống = dùng giá khoán phòng của tòa nhà)"
+                            className="mt-0.5 w-full min-h-[24px] px-1 py-0.5 rounded border border-[#D9EFF1] bg-[#F4FAFB] focus:bg-white text-[9.5px] font-mono text-right text-[#0F292E] focus:outline-none focus:border-[#0FA9B3] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                          />
+                        ) : (
+                          <p className="text-[9.5px] text-slate-400 whitespace-nowrap truncate">
+                            {isMeterWater
+                              ? `${formatVND(waterConfig.unitPrice)}/m³`
+                              : isPerPersonWater
+                                ? `${formatVND(waterConfig.unitPrice)}/ng`
+                                : `${formatVND(waterConfig.unitPrice)}/thg`}
+                          </p>
+                        )}
+                      </td>
+                    )}
 
                     {/* 10. Phòng & DV (Rent + Service + Parking after free vehicles) */}
-                    <td className="px-2.5 py-2 border-r border-[#D9EFF1] text-right align-middle tabular-nums">
-                      <p className="text-xs sm:text-sm font-bold text-[#0F292E] whitespace-nowrap">
-                        {formatVND(roomAndServiceTotal)}
-                      </p>
-                      <p className="text-[10px] text-slate-500 leading-snug mt-0.5">
-                        P {formatVND(rentPrice)}
-                        {row.isPromoRow && (
-                          <span className="ml-1 inline-flex items-center px-1 py-px rounded bg-[#FEF3C7] text-[#92400E] text-[9px] font-bold">
-                            Đang giảm giá
-                          </span>
-                        )}
-                        {row.isPromoRow && row.promoOriginalRent > 0 && (
-                          <span className="ml-1 line-through text-slate-400">
-                            {formatVND(row.promoOriginalRent)}
-                          </span>
-                        )}
-                        {baseline.serviceFeeBase > 0
-                          ? ` · DV ${formatVND(baseline.serviceFeeBase)}`
-                          : ''}
-                        {parkingCalc.vehicleCount > 0 &&
-                          (parkingCalc.parkingFee > 0
-                            ? ` · Xe ${formatVND(parkingCalc.parkingFee)}`
-                            : ` · Miễn ${parkingCalc.vehicleCount} xe`)}
-                      </p>
-                    </td>
+                    {visibleColsSet.has('roomService') && (
+                      <td className="px-1.5 py-1.5 border-r border-[#D9EFF1] text-right align-middle tabular-nums min-w-0">
+                        <p className="text-xs font-bold text-[#0F292E] whitespace-nowrap">
+                          {formatVND(roomAndServiceTotal)}
+                        </p>
+                        <p
+                          className="text-[9.5px] text-slate-500 leading-tight mt-0.5 line-clamp-2"
+                          title={`Phòng ${formatVND(rentPrice)}${
+                            baseline.serviceFeeBase > 0
+                              ? ` · DV ${formatVND(baseline.serviceFeeBase)}`
+                              : ''
+                          }${
+                            parkingCalc.vehicleCount > 0
+                              ? parkingCalc.parkingFee > 0
+                                ? ` · Xe ${formatVND(parkingCalc.parkingFee)}`
+                                : ` · Miễn ${parkingCalc.vehicleCount} xe`
+                              : ''
+                          } · Thu ngày ${baseline.billingDay} · Cọc ${formatVND(baseline.depositAmount)}`}
+                        >
+                          P {formatVND(rentPrice)}
+                          {row.isPromoRow && (
+                            <span className="ml-0.5 inline-flex items-center px-1 rounded bg-[#FEF3C7] text-[#92400E] text-[8.5px] font-bold">
+                              Giảm giá
+                            </span>
+                          )}
+                          {row.isPromoRow && row.promoOriginalRent > 0 && (
+                            <span className="ml-0.5 line-through text-slate-400">
+                              {formatVND(row.promoOriginalRent)}
+                            </span>
+                          )}
+                          {baseline.serviceFeeBase > 0
+                            ? ` · DV ${formatVND(baseline.serviceFeeBase)}`
+                            : ''}
+                          {parkingCalc.vehicleCount > 0 &&
+                            (parkingCalc.parkingFee > 0
+                              ? ` · Xe ${formatVND(parkingCalc.parkingFee)}`
+                              : ` · Miễn ${parkingCalc.vehicleCount} xe`)}
+                        </p>
+                      </td>
+                    )}
 
                     {/* 11. Tổng cộng (Real-time Điện + Nước + Phòng & DV) */}
-                    <td className="px-3 py-2.5 border-r border-[#D9EFF1] text-right align-middle tabular-nums">
-                      <span
-                        className={`text-sm font-bold whitespace-nowrap ${
-                          hasInvalid ? 'text-rose-600' : 'text-[#0FA9B3]'
-                        }`}
-                      >
-                        {formatVND(calc.total)}
-                      </span>
-                      {isDirty && (
-                        <span className="block text-[10px] font-semibold text-amber-700 mt-0.5">
-                          Chưa lưu
+                    {visibleColsSet.has('total') && (
+                      <td className="px-1.5 py-1.5 border-r border-[#D9EFF1] text-right align-middle tabular-nums min-w-0">
+                        <span
+                          className={`text-xs font-bold whitespace-nowrap ${
+                            hasInvalid ? 'text-rose-600' : 'text-[#0FA9B3]'
+                          }`}
+                        >
+                          {formatVND(calc.total)}
                         </span>
-                      )}
-                    </td>
+                        {isDirty && (
+                          <span className="block text-[9.5px] font-semibold text-amber-700 leading-tight mt-0.5">
+                            Chưa lưu
+                          </span>
+                        )}
+                      </td>
+                    )}
 
                     {/* 12. Thao tác (Lưu nhanh từng dòng + Copy Zalo) */}
-                    <td className="px-2.5 py-2 align-middle">
-                      <div className="flex items-center justify-center gap-1.5">
+                    <td className="px-1.5 py-1.5 align-middle min-w-0">
+                      <div className="flex items-center justify-center gap-1 flex-nowrap">
                         {canCalcBilling && (
                           <button
                             type="button"
@@ -1554,13 +2200,13 @@ export function RoomsExcelTable({
                             disabled={isRowSaving || savingAll || hasInvalid}
                             onClick={() => handleSaveSingleRow(row)}
                             title={`Lưu chỉ số & hóa đơn phòng ${room.code}`}
-                            className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-50 ${
+                            className={`h-[30px] px-1.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
                               isDirty
                                 ? 'bg-[#0FA9B3] hover:bg-[#0B8A93] text-white'
                                 : 'bg-[#E6F7F8] hover:bg-[#D1F2F4] border border-[#B2E5E8] text-[#0B8A93]'
                             }`}
                           >
-                            <Save className="w-3.5 h-3.5 shrink-0" />
+                            <Save className="w-3 h-3 shrink-0" />
                             <span>{isRowSaving ? '...' : 'Lưu'}</span>
                           </button>
                         )}
@@ -1570,7 +2216,7 @@ export function RoomsExcelTable({
                           tabIndex={-1}
                           onClick={() => handleCopyZaloRow(row)}
                           title={`Sao chép phiếu báo tiền Zalo phòng ${room.code}`}
-                          className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                          className={`h-[30px] px-1.5 rounded-md border text-[11px] font-semibold inline-flex items-center gap-0.5 transition-colors whitespace-nowrap shrink-0 ${
                             isZaloCopied
                               ? 'bg-emerald-600 border-emerald-700 text-white'
                               : 'bg-white border-amber-200 hover:bg-amber-50 text-amber-800'
@@ -1578,12 +2224,12 @@ export function RoomsExcelTable({
                         >
                           {isZaloCopied ? (
                             <>
-                              <Check className="w-3.5 h-3.5 shrink-0" />
+                              <Check className="w-3 h-3 shrink-0" />
                               <span>Đã copy</span>
                             </>
                           ) : (
                             <>
-                              <Copy className="w-3.5 h-3.5 shrink-0 text-[#F59E0B]" />
+                              <Copy className="w-3 h-3 shrink-0 text-[#F59E0B]" />
                               <span>Copy Zalo</span>
                             </>
                           )}
@@ -1595,9 +2241,9 @@ export function RoomsExcelTable({
                           onClick={() => onOpenRoomDetail(room.id)}
                           title={`Mở chi tiết phòng ${room.code}`}
                           aria-label={`Mở chi tiết phòng ${room.code}`}
-                          className="min-h-[34px] min-w-[34px] px-1.5 py-1 rounded-lg bg-white border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-600 inline-flex items-center justify-center transition-colors shrink-0"
+                          className="h-[30px] w-[28px] rounded-md bg-white border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-600 inline-flex items-center justify-center transition-colors shrink-0"
                         >
-                          <Edit3 className="w-3.5 h-3.5 text-[#0FA9B3]" />
+                          <Edit3 className="w-3 h-3 text-[#0FA9B3]" />
                         </button>
                       </div>
                     </td>
@@ -1680,6 +2326,11 @@ export function RoomsExcelTable({
                     {isDirty && (
                       <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-bold shrink-0 whitespace-nowrap">
                         Chưa lưu
+                      </span>
+                    )}
+                    {!isDirty && row.baseline.isLockedSnapshot && row.baseline.hasProfileDrift && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold shrink-0 whitespace-nowrap">
+                        Lệch hồ sơ
                       </span>
                     )}
                   </div>

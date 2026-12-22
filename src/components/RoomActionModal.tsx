@@ -1038,6 +1038,7 @@ export function RoomActionModal({
       floor: parsedFloor,
       area: Math.max(1, Number(area) || 1),
       occupants: finalOccupants,
+      waterQuota: finalOccupants,
       vehicleCount: finalVehicles,
       rentPrice: parsedRentPrice,
       promoStartDate: cleanPromoRent ? cleanPromoStart || undefined : undefined,

@@ -44,6 +44,7 @@ import {
   ACCOUNT_ROLE_META,
   Building,
   BuildingShareholder,
+  DEFAULT_MIN_REPORT_MONTH,
   Expense,
   Room,
   RoomInvoice,
@@ -57,11 +58,15 @@ import {
   createEmptyShareholderExpenses,
   createSafeId,
   formatVND,
+  getBuildingEffectiveFromMonth,
   getEffectiveBuildingDistrict,
   getShareholderReportEntries,
+  getShareholderStartMonth,
   isSeoRestrictedAccount,
+  isShareholderActiveInMonth,
   isSuperAdminAccount,
   isTenantAccount,
+  normalizeMonthKey,
   sumShareholderCashflowEntries,
   sumShareholderExpenses,
 } from '../types';
@@ -440,9 +445,11 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     saveBuildingShareholders,
     saveShareholderMonthlyReport,
     toggleShareholderPayout,
+    unlockBuildingPeriodsEarly,
     showToast,
   } = useStore();
   const { requestDelete, requestConfirm } = useConfirmDelete();
+  const [unlockingEarly, setUnlockingEarly] = useState(false);
 
   const initialNav = useMemo(() => loadPersistedNavState(), []);
   const [lifecycleTab, setLifecycleTab] = useState<'active' | 'archived'>('active');
@@ -450,9 +457,10 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     null
   );
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>('all');
-  const [selectedMonth, setSelectedMonth] = useState<string>(
-    initialNav.shMonth || getCurrentMonthIso()
-  );
+  const [selectedMonth, setSelectedMonth] = useState<string>(() => {
+    const raw = initialNav.shMonth || getCurrentMonthIso();
+    return raw < DEFAULT_MIN_REPORT_MONTH ? DEFAULT_MIN_REPORT_MONTH : raw;
+  });
 
   // Capital edit state (Super Admin only)
   const [capitalInput, setCapitalInput] = useState<string>('');
@@ -462,6 +470,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   const [showAddForm, setShowAddForm] = useState(false);
   const [addUserId, setAddUserId] = useState('');
   const [addAmountInput, setAddAmountInput] = useState('');
+  const [addStartMonth, setAddStartMonth] = useState(DEFAULT_MIN_REPORT_MONTH);
+  const [addEndMonth, setAddEndMonth] = useState('');
   const [addNote, setAddNote] = useState('');
   const [savingShareholder, setSavingShareholder] = useState(false);
   const [showAccountPickerModal, setShowAccountPickerModal] = useState(false);
@@ -475,6 +485,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   const [editingShareholderId, setEditingShareholderId] = useState<string | null>(null);
   const [editBuildingId, setEditBuildingId] = useState<string>('');
   const [editAmountInput, setEditAmountInput] = useState('');
+  const [editStartMonth, setEditStartMonth] = useState(DEFAULT_MIN_REPORT_MONTH);
+  const [editEndMonth, setEditEndMonth] = useState('');
   const [editNote, setEditNote] = useState('');
 
   const canManageShareholders = isSuperAdmin || activeAccount.role === 'admin';
@@ -912,16 +924,62 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       );
       const rep =
         shareholderReports.find((r) => r.buildingId === b.id && r.monthKey === mKey) || null;
-      const rev = computeBuildingMonthlyRevenue(b, bRooms, bInvoices, mKey);
-      const entries = overrideEntries ?? getShareholderReportEntries(rep);
-      const entrySum = sumShareholderCashflowEntries(entries);
+      const effFrom = getBuildingEffectiveFromMonth(b);
       const ledger = getBuildingMonthCashflowSummary(
         shareholderExpenses,
         b,
         bInvoices,
         mKey,
-        bRooms
+        bRooms,
+        shareholderReports
       );
+      if (ledger.isBeforeEffectiveMonth || ledger.isPeriodLocked || mKey < effFrom) {
+        const emptyRev = {
+          roomRentTotal: 0,
+          electricityTotal: 0,
+          waterTotal: 0,
+          serviceFeeTotal: 0,
+          parkingFeeTotal: 0,
+          otherTotal: 0,
+          totalRevenue: 0,
+          paidCount: 0,
+          totalRooms: bRooms.length,
+          paidItems: [],
+        };
+        const emptyEntrySum = sumShareholderCashflowEntries([]);
+        return {
+          report: null,
+          rev: emptyRev,
+          entrySum: emptyEntrySum,
+          ledger,
+          activeRoomsCount: 0,
+          hasRealCashActivity: false,
+          isBeforeEffectiveMonth: ledger.isBeforeEffectiveMonth || mKey < effFrom,
+          isPeriodLocked: ledger.isPeriodLocked,
+          lockedLabel: ledger.lockedLabel,
+          unlockDisplayVi: ledger.unlockDisplayVi,
+          effectiveFromMonth: effFrom,
+          estimated: {
+            revenue: 0,
+            expenses: 0,
+            netProfit: 0,
+            autoBreakdown: { total: 0, rent: 0, maintenance: 0, other: 0 },
+          },
+          actual: {
+            revenue: 0,
+            expenses: 0,
+            netProfit: 0,
+            autoBreakdown: { total: 0, rent: 0, maintenance: 0, other: 0 },
+          },
+          monthRevenue: 0,
+          monthExpenses: 0,
+          netProfit: 0,
+          autoBreakdown: { total: 0, rent: 0, maintenance: 0, other: 0 },
+        };
+      }
+      const rev = computeBuildingMonthlyRevenue(b, bRooms, bInvoices, mKey);
+      const entries = overrideEntries ?? getShareholderReportEntries(rep);
+      const entrySum = sumShareholderCashflowEntries(entries);
 
       // 1. Estimated (Tạm tính): exact sync with Báo cáo Thu – Chi & Lãi/Lỗ (includes auto Thu tiền phòng, fees & master rent)
       let estAutoTotal = 0;
@@ -1009,6 +1067,11 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
         ledger,
         activeRoomsCount: ledger.autoRoomRent.activeRoomsCount,
         hasRealCashActivity,
+        isBeforeEffectiveMonth: false,
+        isPeriodLocked: false,
+        lockedLabel: '',
+        unlockDisplayVi: ledger.unlockDisplayVi,
+        effectiveFromMonth: effFrom,
         estimated: {
           revenue: estimatedRevenue,
           expenses: estimatedExpenses,
@@ -1141,17 +1204,19 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
 
     for (const b of shareholderBuildings) {
       const snap = computeBuildingMonthFinancials(b, selectedMonth);
-      totalRevenue += snap.monthRevenue;
-      totalExpenses += snap.monthExpenses;
-      estimatedRevenue += snap.estimated.revenue;
-      estimatedExpenses += snap.estimated.expenses;
-      actualRevenue += snap.actual.revenue;
-      actualExpenses += snap.actual.expenses;
-      activeRoomsCount += snap.activeRoomsCount;
-      rent += snap.autoBreakdown.rent;
-      maintenance += snap.autoBreakdown.maintenance;
-      other += snap.autoBreakdown.other;
-      total += snap.autoBreakdown.total;
+      if (!snap.isBeforeEffectiveMonth && !snap.isPeriodLocked) {
+        totalRevenue += snap.monthRevenue;
+        totalExpenses += snap.monthExpenses;
+        estimatedRevenue += snap.estimated.revenue;
+        estimatedExpenses += snap.estimated.expenses;
+        actualRevenue += snap.actual.revenue;
+        actualExpenses += snap.actual.expenses;
+        activeRoomsCount += snap.activeRoomsCount;
+        rent += snap.autoBreakdown.rent;
+        maintenance += snap.autoBreakdown.maintenance;
+        other += snap.autoBreakdown.other;
+        total += snap.autoBreakdown.total;
+      }
 
       const bPayouts = snap.report?.payouts || {};
       const shList = b.shareholders || [];
@@ -1280,7 +1345,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
 
     for (const b of targetBuildings) {
       const bId = b.id;
-      const bRooms = shareholderRooms.filter((r) => r.buildingId === bId);
+      const effFrom = getBuildingEffectiveFromMonth(b);
       const bInvoices = shareholderInvoices.filter((inv) => inv.buildingId === bId);
       const bReports = shareholderReports.filter((r) => r.buildingId === bId);
       const bExpenses = shareholderExpenses.filter((e) => e.buildingId === bId);
@@ -1295,19 +1360,19 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
 
       const monthKeySet = new Set<string>();
       for (const r of bReports) {
-        if (/^\d{4}-\d{2}$/.test(r.monthKey)) monthKeySet.add(r.monthKey);
+        if (/^\d{4}-\d{2}$/.test(r.monthKey) && r.monthKey >= effFrom) monthKeySet.add(r.monthKey);
       }
       for (const inv of bInvoices) {
-        if (/^\d{4}-\d{2}$/.test(inv.monthKey)) monthKeySet.add(inv.monthKey);
+        if (/^\d{4}-\d{2}$/.test(inv.monthKey) && inv.monthKey >= effFrom) monthKeySet.add(inv.monthKey);
       }
       for (const exp of bExpenses) {
         const mKey = getExpenseMonthKey(exp);
-        if (/^\d{4}-\d{2}$/.test(mKey)) monthKeySet.add(mKey);
+        if (/^\d{4}-\d{2}$/.test(mKey) && mKey >= effFrom) monthKeySet.add(mKey);
       }
-      if (/^\d{4}-\d{2}$/.test(selectedMonth)) {
+      if (/^\d{4}-\d{2}$/.test(selectedMonth) && selectedMonth >= effFrom) {
         monthKeySet.add(selectedMonth);
       }
-      if (!bEnded) {
+      if (!bEnded && currentMonthKey >= effFrom) {
         monthKeySet.add(currentMonthKey);
       }
 
@@ -1315,6 +1380,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       const sortedMonths = Array.from(monthKeySet).sort();
 
       for (const mKey of sortedMonths) {
+        if (mKey < effFrom || mKey < DEFAULT_MIN_REPORT_MONTH) continue;
         const isSingleSelected = !isAllBuildingsMode && mKey === selectedMonth;
         const rep = reportByMonth.get(mKey);
 
@@ -1401,7 +1467,11 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           if (!sh.userId) continue;
           const bPct =
             bCapital > 0 ? calculateShareholderPercentage(sh.contributedAmount, bCapital) : 0;
-          const bShare = Math.round(snap.netProfit * (bPct / 100));
+          const activeInMonth =
+            !snap.isBeforeEffectiveMonth &&
+            !snap.isPeriodLocked &&
+            isShareholderActiveInMonth(sh, selectedMonth);
+          const bShare = activeInMonth ? Math.round(snap.netProfit * (bPct / 100)) : 0;
           const payout = bPayouts[sh.id] || bPayouts[sh.userId];
           const isPaid = payout?.status === 'paid';
           const linkedAcc = accountById.get(sh.userId);
@@ -1460,8 +1530,14 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     }
 
     const payouts = savedReport?.payouts || {};
+    const bBlocked = Boolean(
+      activeBuildingSnapshot?.isBeforeEffectiveMonth || activeBuildingSnapshot?.isPeriodLocked
+    );
     return shareholdersWithPct.map((s) => {
-      const shareAmount = Math.round(netProfit * (s.effectivePercentage / 100));
+      const activeInMonth = !bBlocked && isShareholderActiveInMonth(s, selectedMonth);
+      const shareAmount = activeInMonth
+        ? Math.round(netProfit * (s.effectivePercentage / 100))
+        : 0;
       const payout = payouts[s.id] || payouts[s.userId];
       const status = payout?.status === 'paid' ? 'paid' : 'unpaid';
       return {
@@ -1508,6 +1584,48 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       profitRows.length > 0 &&
       paidShareholderCount === profitRows.length &&
       (effectiveMonthRevenue > 0 || totalExpenses > 0);
+
+    const allPreEffective = isAllBuildingsMode
+      ? shareholderBuildings.length > 0 &&
+        shareholderBuildings.every((b) => selectedMonth < getBuildingEffectiveFromMonth(b))
+      : Boolean(activeBuildingSnapshot?.isBeforeEffectiveMonth);
+
+    const lockedMeta = isAllBuildingsMode
+      ? (() => {
+          const snaps = shareholderBuildings.map((b) =>
+            computeBuildingMonthFinancials(b, selectedMonth)
+          );
+          const eligibleSnaps = snaps.filter((s) => !s.isBeforeEffectiveMonth);
+          const lockedSnaps = eligibleSnaps.filter((s) => s.isPeriodLocked);
+          return {
+            allLocked: eligibleSnaps.length > 0 && lockedSnaps.length === eligibleSnaps.length,
+            firstLockedLabel: lockedSnaps[0]?.lockedLabel || '',
+          };
+        })()
+      : {
+          allLocked: Boolean(activeBuildingSnapshot?.isPeriodLocked),
+          firstLockedLabel: activeBuildingSnapshot?.lockedLabel || '',
+        };
+
+    if (allPreEffective) {
+      return {
+        label: 'Chưa đến kỳ thu',
+        shortLabel: 'Chưa đến kỳ',
+        badgeClass: 'bg-[#FEF3C7] border-[#F59E0B]/45 text-[#92400E]',
+        estRev: 0,
+        actRev: 0,
+      };
+    }
+
+    if (lockedMeta.allLocked) {
+      return {
+        label: lockedMeta.firstLockedLabel || `Chưa mở kỳ ${selectedMonth.slice(5, 7)}/${selectedMonth.slice(0, 4)}`,
+        shortLabel: 'Chưa mở kỳ',
+        badgeClass: 'bg-[#FEF3C7] border-[#F59E0B]/45 text-[#92400E]',
+        estRev: 0,
+        actRev: 0,
+      };
+    }
 
     if (allPayoutsDone) {
       return {
@@ -1569,6 +1687,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     };
   }, [
     isAllBuildingsMode,
+    shareholderBuildings,
+    selectedMonth,
     allBuildingsMonthAggregate,
     activeBuildingSnapshot,
     profitRows.length,
@@ -1866,6 +1986,15 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       showToast('Vui lòng nhập số tiền góp vốn lớn hơn 0.');
       return;
     }
+    const cleanStartMonth =
+      normalizeMonthKey(addStartMonth) ||
+      getBuildingEffectiveFromMonth(activeBuilding) ||
+      DEFAULT_MIN_REPORT_MONTH;
+    const rawEndMonth = normalizeMonthKey(addEndMonth);
+    if (rawEndMonth && rawEndMonth < cleanStartMonth) {
+      showToast('Kỳ kết thúc (Đến kỳ) phải lớn hơn hoặc bằng Từ kỳ.');
+      return;
+    }
     const targetCapital = isCapitalDirty ? draftTotalCapital : savedTotalCapital;
     const nextItem: BuildingShareholder = {
       id: createSafeId('sh'),
@@ -1874,6 +2003,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       username: picked.username,
       contributedAmount: amount,
       percentage: calculateShareholderPercentage(amount, targetCapital),
+      startMonth: cleanStartMonth,
+      endMonth: rawEndMonth,
       note: addNote.trim() || undefined,
       addedAt: new Date().toISOString(),
     };
@@ -1886,6 +2017,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     if (ok) {
       setAddUserId('');
       setAddAmountInput('');
+      setAddStartMonth(DEFAULT_MIN_REPORT_MONTH);
+      setAddEndMonth('');
       setAddNote('');
       setShowAddForm(false);
       setShowAccountPickerModal(false);
@@ -1911,6 +2044,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       setEditBuildingId(activeBuilding.id);
       setEditingShareholderId(sh.id);
       setEditAmountInput(formatGroupedNumber(sh.contributedAmount));
+      setEditStartMonth(getShareholderStartMonth(sh));
+      setEditEndMonth(normalizeMonthKey(sh.endMonth) || '');
       setEditNote(sh.note || '');
       return;
     }
@@ -1920,6 +2055,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     setEditBuildingId(first.building.id);
     setEditingShareholderId(sh.id);
     setEditAmountInput(formatGroupedNumber(first.entry.contributedAmount));
+    setEditStartMonth(getShareholderStartMonth(first.entry));
+    setEditEndMonth(normalizeMonthKey(first.entry.endMonth) || '');
     setEditNote(first.entry.note || '');
   };
 
@@ -1929,6 +2066,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     const picked = memberships.find((m) => m.building.id === nextBuildingId);
     if (picked) {
       setEditAmountInput(formatGroupedNumber(picked.entry.contributedAmount));
+      setEditStartMonth(getShareholderStartMonth(picked.entry));
+      setEditEndMonth(normalizeMonthKey(picked.entry.endMonth) || '');
       setEditNote(picked.entry.note || '');
     }
   };
@@ -1947,6 +2086,15 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       showToast('Số tiền góp vốn phải lớn hơn 0.');
       return;
     }
+    const cleanStartMonth =
+      normalizeMonthKey(editStartMonth) ||
+      getBuildingEffectiveFromMonth(targetBuilding) ||
+      DEFAULT_MIN_REPORT_MONTH;
+    const rawEndMonth = normalizeMonthKey(editEndMonth);
+    if (rawEndMonth && rawEndMonth < cleanStartMonth) {
+      showToast('Kỳ kết thúc (Đến kỳ) phải lớn hơn hoặc bằng Từ kỳ.');
+      return;
+    }
     const targetCapital = Math.max(0, Number(targetBuilding.totalCapital) || 0);
     const targetList = targetBuilding.shareholders || [];
     const nextList = targetList.map((item) =>
@@ -1955,6 +2103,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             ...item,
             contributedAmount: amount,
             percentage: calculateShareholderPercentage(amount, targetCapital),
+            startMonth: cleanStartMonth,
+            endMonth: rawEndMonth,
             note: editNote.trim() || undefined,
           }
         : item
@@ -3542,13 +3692,19 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                 <Calendar className="w-3.5 h-3.5 text-[#F59E0B]" />
                 <span>Kỳ báo cáo tháng / năm</span>
               </label>
-              {selectedMonth !== currentMonthIso && (
+              {selectedMonth !== (currentMonthIso < DEFAULT_MIN_REPORT_MONTH ? DEFAULT_MIN_REPORT_MONTH : currentMonthIso) && (
                 <button
                   type="button"
-                  onClick={() => handleChangeMonth(currentMonthIso)}
+                  onClick={() =>
+                    handleChangeMonth(
+                      currentMonthIso < DEFAULT_MIN_REPORT_MONTH
+                        ? DEFAULT_MIN_REPORT_MONTH
+                        : currentMonthIso
+                    )
+                  }
                   className="text-[11px] font-semibold text-[#0B8A93] hover:underline"
                 >
-                  Về tháng này
+                  {currentMonthIso < DEFAULT_MIN_REPORT_MONTH ? 'Về T01/2027' : 'Về tháng này'}
                 </button>
               )}
             </div>
@@ -3579,6 +3735,65 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             </div>
           </div>
         </div>
+
+        {/* Locked Future Period Banner (synced with Báo cáo Thu – Chi & Lãi/Lỗ) */}
+        {(() => {
+          const lockedBuildings = (isAllBuildingsMode
+            ? shareholderBuildings
+            : activeBuilding
+              ? [activeBuilding]
+              : []
+          )
+            .map((b) => ({ building: b, snap: computeBuildingMonthFinancials(b, selectedMonth) }))
+            .filter((item) => item.snap.isPeriodLocked);
+          if (lockedBuildings.length === 0) return null;
+          const label = lockedBuildings[0].snap.lockedLabel;
+          const unlockVi = lockedBuildings[0].snap.unlockDisplayVi;
+          const shortMk = `${selectedMonth.slice(5, 7)}/${selectedMonth.slice(0, 4)}`;
+          return (
+            <div className="rounded-xl border border-[#F59E0B]/50 bg-[#FEF3C7]/75 px-3 py-2.5 text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <div className="flex items-start gap-2 min-w-0">
+                <Lock className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-bold">{label}</p>
+                  <p className="text-[11px] text-[#92400E]/90 mt-0.5">
+                    Đã tắt tự tính/chia lãi cho {lockedBuildings.length} tòa chưa mở kỳ (hiển thị 0 ₫).
+                  </p>
+                </div>
+              </div>
+              {canManageShareholders && (
+                <button
+                  type="button"
+                  disabled={unlockingEarly}
+                  onClick={() =>
+                    requestConfirm({
+                      title: `Mở sớm kỳ ${shortMk}`,
+                      subtitle: `${
+                        lockedBuildings.length === 1
+                          ? lockedBuildings[0].building.name.replace('Zin Home — ', '')
+                          : `${lockedBuildings.length} tòa nhà đang khóa`
+                      } · Lịch mở tự động: ${unlockVi || 'ngày 25 tháng trước'}`,
+                      tone: 'amber',
+                      confirmLabel: 'Xác nhận mở kỳ',
+                      description: `Kỳ ${shortMk} chưa tới ngày mở theo quy tắc ngày 25. Xác nhận sẽ mở khóa kỳ này trên Cloud Firestore để tính Thu – Chi và chia lãi cổ đông.`,
+                      onConfirm: async () => {
+                        setUnlockingEarly(true);
+                        await unlockBuildingPeriodsEarly(
+                          lockedBuildings.map((x) => x.building.id),
+                          selectedMonth
+                        );
+                        setUnlockingEarly(false);
+                      },
+                    })
+                  }
+                  className="min-h-[32px] px-3 rounded-lg bg-white border border-[#F59E0B]/60 text-[#92400E] font-bold hover:bg-amber-50 whitespace-nowrap shrink-0 disabled:opacity-60"
+                >
+                  {unlockingEarly ? 'Đang mở...' : 'Mở kỳ sớm (có xác nhận)'}
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Active Building Metadata Strip + Profit Reconciliation Mode Switcher */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 text-xs text-slate-600 min-w-0">
@@ -4461,7 +4676,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                       htmlFor="sh-add-note"
                       className="text-xs font-semibold text-slate-600 block"
                     >
-                      Ghi chú (tùy chọn)
+                      Ghi chú đợt góp (tùy chọn)
                     </label>
                     <input
                       id="sh-add-note"
@@ -4471,6 +4686,39 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                       placeholder="VD: Góp đợt 1..."
                       maxLength={200}
                       className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 min-w-0">
+                  <div className="space-y-1 min-w-0">
+                    <label
+                      htmlFor="sh-add-start-month"
+                      className="text-xs font-semibold text-slate-600 block"
+                    >
+                      Từ kỳ (hiệu lực) *
+                    </label>
+                    <input
+                      id="sh-add-start-month"
+                      type="month"
+                      value={addStartMonth}
+                      onChange={(e) => setAddStartMonth(e.target.value || DEFAULT_MIN_REPORT_MONTH)}
+                      className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                    />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <label
+                      htmlFor="sh-add-end-month"
+                      className="text-xs font-semibold text-slate-600 block"
+                    >
+                      Đến kỳ (tùy chọn)
+                    </label>
+                    <input
+                      id="sh-add-end-month"
+                      type="month"
+                      value={addEndMonth}
+                      onChange={(e) => setAddEndMonth(e.target.value)}
+                      className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm text-[#0F292E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
                     />
                   </div>
                 </div>
@@ -4833,11 +5081,29 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                 )}
                               </p>
                             )}
+                            <div className="grid grid-cols-2 gap-1.5 min-w-0">
+                              <input
+                                type="month"
+                                aria-label="Từ kỳ hiệu lực"
+                                value={editStartMonth}
+                                onChange={(e) =>
+                                  setEditStartMonth(e.target.value || DEFAULT_MIN_REPORT_MONTH)
+                                }
+                                className="w-full min-w-0 min-h-[36px] px-2 py-1 rounded-xl border border-[#D9EFF1] bg-white text-[11px] font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                              />
+                              <input
+                                type="month"
+                                aria-label="Đến kỳ (tùy chọn)"
+                                value={editEndMonth}
+                                onChange={(e) => setEditEndMonth(e.target.value)}
+                                className="w-full min-w-0 min-h-[36px] px-2 py-1 rounded-xl border border-[#D9EFF1] bg-white text-[11px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                              />
+                            </div>
                             <input
                               type="text"
                               value={editNote}
                               onChange={(e) => setEditNote(e.target.value)}
-                              placeholder="Ghi chú (tùy chọn)"
+                              placeholder="Ghi chú đợt góp (tùy chọn)"
                               maxLength={200}
                               className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
                             />
@@ -5177,10 +5443,26 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                     </span>
                                   </div>
                                   <input
+                                    type="month"
+                                    aria-label="Từ kỳ hiệu lực"
+                                    value={editStartMonth}
+                                    onChange={(e) =>
+                                      setEditStartMonth(e.target.value || DEFAULT_MIN_REPORT_MONTH)
+                                    }
+                                    className="w-[126px] min-h-[34px] px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white text-[11px] font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                                  />
+                                  <input
+                                    type="month"
+                                    aria-label="Đến kỳ"
+                                    value={editEndMonth}
+                                    onChange={(e) => setEditEndMonth(e.target.value)}
+                                    className="w-[126px] min-h-[34px] px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white text-[11px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                                  />
+                                  <input
                                     type="text"
                                     value={editNote}
                                     onChange={(e) => setEditNote(e.target.value)}
-                                    placeholder="Ghi chú"
+                                    placeholder="Ghi chú đợt góp"
                                     maxLength={200}
                                     className="flex-1 min-w-[120px] min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
                                   />
@@ -5382,6 +5664,113 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                 tổng tỷ lệ góp vốn hiện tại là {formatPercent(totalPercent)} (khác 100%).
               </p>
             )}
+
+            {/* Compact Effective Period & Contribution Batch Table */}
+            {(() => {
+              const periodEntries = (isAllBuildingsMode
+                ? shareholderBuildings
+                : activeBuilding
+                  ? [activeBuilding]
+                  : []
+              ).flatMap((b) => {
+                const effFrom = getBuildingEffectiveFromMonth(b);
+                const shortB = b.name.replace('Zin Home — ', '');
+                return (b.shareholders || []).map((sh) => {
+                  const startM = getShareholderStartMonth(sh);
+                  const endM = normalizeMonthKey(sh.endMonth) || '';
+                  const isBefore = selectedMonth < startM || selectedMonth < effFrom;
+                  const isEnded = Boolean(endM && selectedMonth > endM);
+                  const statusLabel = isBefore
+                    ? 'Chưa đến kỳ'
+                    : isEnded
+                      ? 'Đã kết thúc'
+                      : 'Đang hiệu lực';
+                  const statusClass = isBefore
+                    ? 'bg-[#FEF3C7] border-[#F59E0B]/40 text-[#92400E]'
+                    : isEnded
+                      ? 'bg-slate-100 border-slate-200 text-slate-600'
+                      : 'bg-[#E6F7F8] border-[#B2E5E8] text-[#0B8A93]';
+                  return {
+                    key: `${b.id}_${sh.id}`,
+                    buildingName: shortB,
+                    buildingEffFrom: effFrom,
+                    fullName: sh.fullName,
+                    startMonth: startM,
+                    endMonth: endM,
+                    note: sh.note || '',
+                    statusLabel,
+                    statusClass,
+                  };
+                });
+              });
+              if (periodEntries.length === 0) return null;
+              return (
+                <div className="pt-2 space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-[#0F292E] flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
+                      <span>Thời gian hiệu lực & đợt góp vốn</span>
+                    </h3>
+                    <span className="text-[11px] text-slate-500 tabular-nums">
+                      Kỳ đang xem: T{formatMonthLabel(selectedMonth)}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto rounded-xl border border-[#D9EFF1] bg-white min-w-0">
+                    <table className="w-full text-[11px] sm:text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-[#F4FAFB] text-slate-600 font-bold">
+                          <th className="text-left px-2.5 py-2 border-b border-r border-[#D9EFF1] whitespace-nowrap">
+                            Cổ đông
+                          </th>
+                          <th className="text-center px-2 py-2 border-b border-r border-[#D9EFF1] whitespace-nowrap">
+                            Từ kỳ
+                          </th>
+                          <th className="text-center px-2 py-2 border-b border-r border-[#D9EFF1] whitespace-nowrap">
+                            Đến kỳ
+                          </th>
+                          <th className="text-left px-2.5 py-2 border-b border-r border-[#D9EFF1] whitespace-nowrap">
+                            Ghi chú đợt góp
+                          </th>
+                          <th className="text-center px-2 py-2 border-b border-[#D9EFF1] whitespace-nowrap">
+                            Trạng thái
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {periodEntries.map((pe) => (
+                          <tr key={pe.key} className="hover:bg-[#F4FAFB]/60">
+                            <td className="px-2.5 py-1.5 border-b border-r border-slate-100 font-semibold text-[#0F292E] whitespace-nowrap">
+                              {pe.fullName}
+                              {isAllBuildingsMode && (
+                                <span className="ml-1 text-[10px] font-normal text-slate-500">
+                                  ({pe.buildingName})
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-2 py-1.5 border-b border-r border-slate-100 text-center tabular-nums whitespace-nowrap">
+                              T{formatMonthLabel(pe.startMonth)}
+                            </td>
+                            <td className="px-2 py-1.5 border-b border-r border-slate-100 text-center text-slate-500 tabular-nums whitespace-nowrap">
+                              {pe.endMonth ? `T${formatMonthLabel(pe.endMonth)}` : '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 border-b border-r border-slate-100 text-slate-600 max-w-[180px] truncate">
+                              {pe.note || '—'}
+                            </td>
+                            <td className="px-2 py-1.5 border-b border-slate-100 text-center whitespace-nowrap">
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-semibold ${pe.statusClass}`}
+                              >
+                                {pe.statusLabel}
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
           </>
         )}
       </section>

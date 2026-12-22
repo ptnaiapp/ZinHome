@@ -16,8 +16,11 @@ import {
   buildRoomRentIncomeId,
   buildServiceFeeIncomeId,
   buildWaterFeeIncomeId,
+  DEFAULT_MIN_REPORT_MONTH,
   createEmptyShareholderExpenses,
   formatVND,
+  getBuildingEffectiveFromMonth,
+  getBuildingPeriodLockStatus,
   getEffectiveOccupants,
   getEffectiveVehicleCount,
   isBuildingArchived,
@@ -1256,6 +1259,14 @@ export interface BuildingMonthCashflowSummary {
   hasRecordedActivityInMonth: boolean;
   /** Paid amounts inside room invoices for reconciliation */
   paidInInvoicesTotal: number;
+  /** True when monthKey is strictly before the building's effectiveFromMonth */
+  isBeforeEffectiveMonth: boolean;
+  /** True when monthKey is a future uncreated period before unlock day (default 25th of previous month) */
+  isPeriodLocked: boolean;
+  isEarlyUnlocked: boolean;
+  unlockDisplayVi: string;
+  lockedLabel: string;
+  effectiveFromMonth: string;
   rowCount: number;
 }
 
@@ -1264,8 +1275,153 @@ export function getBuildingMonthCashflowSummary(
   building: Building,
   invoices: RoomInvoice[],
   monthKey: string,
-  rooms: Room[] = []
+  rooms: Room[] = [],
+  reports: ShareholderMonthlyReport[] = []
 ): BuildingMonthCashflowSummary {
+  const effectiveFromMonth = getBuildingEffectiveFromMonth(building);
+  const isValidMonthKey = /^\d{4}-\d{2}$/.test(monthKey);
+  const hasRecordedDocs = isValidMonthKey
+    ? expenses.some((e) => e.buildingId === building.id && getLedgerMonthKey(e) === monthKey) ||
+      invoices.some((inv) => inv.buildingId === building.id && inv.monthKey === monthKey) ||
+      reports.some((r) => r.buildingId === building.id && r.monthKey === monthKey)
+    : false;
+  const lockStatus = getBuildingPeriodLockStatus(building, monthKey, hasRecordedDocs);
+  if (isValidMonthKey && (lockStatus.isBeforeEffectiveMonth || lockStatus.isPeriodLocked)) {
+    const reasonNote = lockStatus.isBeforeEffectiveMonth
+      ? `Chưa đến kỳ thu (áp dụng từ ${formatMonthKeyVi(effectiveFromMonth)})`
+      : lockStatus.lockedLabel;
+    return {
+      buildingId: building.id,
+      monthKey,
+      autoRoomRent: {
+        docId: buildRoomRentIncomeId(building.id, monthKey),
+        sourceType: 'room_rent_auto',
+        title: 'Thu tiền phòng',
+        activeRoomsCount: 0,
+        promoRoomsCount: 0,
+        promoRoomCodes: [],
+        originalTotal: 0,
+        totalDiscount: 0,
+        autoAmount: 0,
+        amount: 0,
+        isOverridden: false,
+        note: reasonNote,
+        paidInInvoices: 0,
+        entry: null,
+      },
+      autoElectricity: {
+        docId: buildElectricityIncomeId(building.id, monthKey),
+        totalKwh: 0,
+        elecRate: 0,
+        autoAmount: 0,
+        amount: 0,
+        isOverridden: false,
+        note: '',
+        paidElecInInvoices: 0,
+        invoiceCount: 0,
+        entry: null,
+      },
+      autoServiceFee: {
+        docId: buildServiceFeeIncomeId(building.id, monthKey),
+        sourceType: 'service_fee_auto',
+        title: 'Phí dịch vụ',
+        unitFee: 0,
+        occupiedRoomsCount: 0,
+        autoAmount: 0,
+        amount: 0,
+        isOverridden: false,
+        note: '',
+        paidInInvoices: 0,
+        entry: null,
+      },
+      autoParkingFee: {
+        docId: buildParkingFeeIncomeId(building.id, monthKey),
+        sourceType: 'parking_fee_auto',
+        title: 'Phí xe',
+        unitFee: 0,
+        occupiedRoomsCount: 0,
+        totalVehicles: 0,
+        freeVehiclesPerRoom: 0,
+        freeRoomsCount: 0,
+        chargeableVehicles: 0,
+        autoAmount: 0,
+        amount: 0,
+        isOverridden: false,
+        note: '',
+        paidInInvoices: 0,
+        entry: null,
+      },
+      autoWaterFee: {
+        docId: buildWaterFeeIncomeId(building.id, monthKey),
+        sourceType: 'water_fee_auto',
+        title: 'Thu tiền nước',
+        flatResidents: 0,
+        flatPersonTotal: 0,
+        flatRoomsCount: 0,
+        flatRoomTotal: 0,
+        totalWaterM3: 0,
+        meterWaterTotal: 0,
+        autoAmount: 0,
+        amount: 0,
+        isOverridden: false,
+        note: '',
+        paidInInvoices: 0,
+        entry: null,
+      },
+      autoMasterRent: {
+        docId: buildMasterRentExpenseId(building.id, monthKey),
+        resolvedRent: 0,
+        effectiveAmount: 0,
+        cycleLabel: '',
+        isOverridden: false,
+        isFallbackLegacy: false,
+        entry: null,
+      },
+      electricityBillManual: {
+        docId: buildElectricityBillExpenseId(building.id, monthKey),
+        amount: 0,
+        isSaved: false,
+        entry: null,
+      },
+      propertyManagementFeeManual: {
+        docId: buildPropertyManagementExpenseId(building.id, monthKey),
+        amount: 0,
+        isSaved: false,
+        entry: null,
+      },
+      manualIncomeRows: [],
+      maintenanceAutoRows: [],
+      manualExpenseRows: [],
+      allRows: [],
+      totalIncome: 0,
+      manualIncomeTotal: 0,
+      autoRoomRentAmount: 0,
+      autoElectricityAmount: 0,
+      autoServiceFeeAmount: 0,
+      autoParkingFeeAmount: 0,
+      autoWaterFeeAmount: 0,
+      totalExpense: 0,
+      autoMasterRentAmount: 0,
+      electricityBillAmount: 0,
+      propertyManagementFeeAmount: 0,
+      maintenanceTotal: 0,
+      manualExpenseTotal: 0,
+      netProfit: 0,
+      expenseByShareholderKey: createEmptyShareholderExpenses(),
+      extraIncomeForShareholders: 0,
+      actualNonRentExpenseTotal: 0,
+      hasRecordedActivityInMonth: false,
+      paidInInvoicesTotal: 0,
+      isBeforeEffectiveMonth: lockStatus.isBeforeEffectiveMonth,
+      isPeriodLocked: lockStatus.isPeriodLocked,
+      isEarlyUnlocked: lockStatus.isEarlyUnlocked,
+      unlockDisplayVi: lockStatus.unlockDisplayVi,
+      lockedLabel: lockStatus.lockedLabel,
+      effectiveFromMonth,
+      rowCount: 0,
+    };
+  }
+
   const autoRoomRent = computeBuildingRoomRentAuto(building, rooms, invoices, monthKey, expenses);
   const autoElectricity = computeBuildingElectricityAuto(building, invoices, monthKey, expenses);
   const autoServiceFee = computeBuildingServiceFeeAuto(building, rooms, invoices, monthKey, expenses);
@@ -1482,6 +1638,12 @@ export function getBuildingMonthCashflowSummary(
     actualNonRentExpenseTotal,
     hasRecordedActivityInMonth,
     paidInInvoicesTotal,
+    isBeforeEffectiveMonth: false,
+    isPeriodLocked: false,
+    isEarlyUnlocked: lockStatus.isEarlyUnlocked,
+    unlockDisplayVi: lockStatus.unlockDisplayVi,
+    lockedLabel: '',
+    effectiveFromMonth,
     rowCount: allRows.length,
   };
 }
@@ -1493,21 +1655,22 @@ export function getAllCashflowMonthKeys(
   buildingId?: string
 ): string[] {
   const now = new Date();
-  const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const set = new Set<string>([currentMonth]);
+  const rawCurrent = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const defaultMonth = rawCurrent < DEFAULT_MIN_REPORT_MONTH ? DEFAULT_MIN_REPORT_MONTH : rawCurrent;
+  const set = new Set<string>([defaultMonth]);
 
   for (const exp of expenses) {
     if (buildingId && buildingId !== 'all' && exp.buildingId !== buildingId) continue;
     const mk = getLedgerMonthKey(exp);
-    if (/^\d{4}-\d{2}$/.test(mk)) set.add(mk);
+    if (/^\d{4}-\d{2}$/.test(mk) && mk >= DEFAULT_MIN_REPORT_MONTH) set.add(mk);
   }
   for (const inv of invoices) {
     if (buildingId && buildingId !== 'all' && inv.buildingId !== buildingId) continue;
-    if (/^\d{4}-\d{2}$/.test(inv.monthKey)) set.add(inv.monthKey);
+    if (/^\d{4}-\d{2}$/.test(inv.monthKey) && inv.monthKey >= DEFAULT_MIN_REPORT_MONTH) set.add(inv.monthKey);
   }
   for (const rep of reports) {
     if (buildingId && buildingId !== 'all' && rep.buildingId !== buildingId) continue;
-    if (/^\d{4}-\d{2}$/.test(rep.monthKey)) set.add(rep.monthKey);
+    if (/^\d{4}-\d{2}$/.test(rep.monthKey) && rep.monthKey >= DEFAULT_MIN_REPORT_MONTH) set.add(rep.monthKey);
   }
 
   return Array.from(set).sort();

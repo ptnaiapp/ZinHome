@@ -7,11 +7,14 @@ import {
   Building2,
   CalendarClock,
   Check,
+  Columns3,
   Copy,
+  Edit3,
   FileText,
   GripVertical,
   Info,
   Layers,
+  Lock,
   MapPin,
   Megaphone,
   Plus,
@@ -39,6 +42,7 @@ import {
   getEffectiveBuildingFloors,
   formatDotNumberInput,
   getEffectiveFloorFeatures,
+  getEffectiveOccupants,
   getEffectiveVehicleCount,
   getResidenceWarning,
   getRoomBillingDueInfo,
@@ -46,12 +50,14 @@ import {
   normalizeBillingDay,
   parseDotNumberInput,
   parseFloorNameInput,
+  resolveEffectiveRoomRent,
 } from '../types';
 import { ROOM_PRESET_IMAGES } from '../data/sampleData';
 import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
 import { BuildingDetailModal, BuildingDetailTab } from '../components/BuildingDetailModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { ConfirmDeleteModal, useConfirmDelete } from '../components/ConfirmDeleteModal';
+import { ViewModeIconToggle } from '../components/ViewModeIconToggle';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -67,6 +73,138 @@ type RoomFilterOption =
   | 'residence_expiring';
 
 type SortDropMode = 'insert' | 'swap';
+
+type RoomsViewMode = 'tiles' | 'grid';
+
+type RoomTableColumnKey =
+  | 'floor'
+  | 'status'
+  | 'rent'
+  | 'promo'
+  | 'deposit'
+  | 'tenant'
+  | 'occupants'
+  | 'billingDay'
+  | 'actions';
+
+interface RoomTableColumnDef {
+  key: RoomTableColumnKey;
+  label: string;
+  colClass: string;
+  minWidthPx: number;
+  headerAlignClass: string;
+  cellAlignClass: string;
+}
+
+const ROOM_TABLE_COLUMNS: RoomTableColumnDef[] = [
+  {
+    key: 'floor',
+    label: 'Tầng',
+    colClass: 'w-[76px]',
+    minWidthPx: 76,
+    headerAlignClass: 'text-left',
+    cellAlignClass: 'text-left',
+  },
+  {
+    key: 'status',
+    label: 'Trạng thái',
+    colClass: 'w-[100px]',
+    minWidthPx: 100,
+    headerAlignClass: 'text-left',
+    cellAlignClass: 'text-left',
+  },
+  {
+    key: 'rent',
+    label: 'Giá thuê',
+    colClass: 'w-[98px]',
+    minWidthPx: 98,
+    headerAlignClass: 'text-right',
+    cellAlignClass: 'text-right',
+  },
+  {
+    key: 'promo',
+    label: 'Giảm giá',
+    colClass: 'w-[114px]',
+    minWidthPx: 114,
+    headerAlignClass: 'text-right',
+    cellAlignClass: 'text-right',
+  },
+  {
+    key: 'deposit',
+    label: 'Tiền cọc',
+    colClass: 'w-[98px]',
+    minWidthPx: 98,
+    headerAlignClass: 'text-right',
+    cellAlignClass: 'text-right',
+  },
+  {
+    key: 'tenant',
+    label: 'Khách thuê',
+    colClass: 'w-[132px]',
+    minWidthPx: 132,
+    headerAlignClass: 'text-left',
+    cellAlignClass: 'text-left',
+  },
+  {
+    key: 'occupants',
+    label: 'Số người',
+    colClass: 'w-[72px]',
+    minWidthPx: 72,
+    headerAlignClass: 'text-center',
+    cellAlignClass: 'text-center',
+  },
+  {
+    key: 'billingDay',
+    label: 'Ngày thu',
+    colClass: 'w-[74px]',
+    minWidthPx: 74,
+    headerAlignClass: 'text-center',
+    cellAlignClass: 'text-center',
+  },
+  {
+    key: 'actions',
+    label: 'Thao tác',
+    colClass: 'w-[74px]',
+    minWidthPx: 74,
+    headerAlignClass: 'text-center',
+    cellAlignClass: 'text-center',
+  },
+];
+
+const ALL_ROOM_COL_KEYS: RoomTableColumnKey[] = ROOM_TABLE_COLUMNS.map((c) => c.key);
+const COMPACT_ROOM_COL_KEYS: RoomTableColumnKey[] = ['status', 'rent', 'tenant'];
+const ROOMS_VIEW_STORAGE_KEY = 'zinhome_rooms_view_v1';
+
+function getRoomsColsStorageKey(accountIdOrName?: string): string {
+  const safe = (accountIdOrName || 'default')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  return `zinhome_rooms_cols_${safe}`;
+}
+
+function loadVisibleRoomCols(storageKey: string): RoomTableColumnKey[] {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return ALL_ROOM_COL_KEYS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return ALL_ROOM_COL_KEYS;
+    const allowed = new Set<RoomTableColumnKey>(ALL_ROOM_COL_KEYS);
+    const valid = parsed.filter(
+      (k): k is RoomTableColumnKey => typeof k === 'string' && allowed.has(k as RoomTableColumnKey)
+    );
+    return ALL_ROOM_COL_KEYS.filter((k) => valid.includes(k));
+  } catch {
+    return ALL_ROOM_COL_KEYS;
+  }
+}
+
+function formatShortPromoDate(iso?: string): string {
+  const trimmed = (iso || '').trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return '';
+  return `${match[3]}/${match[2]}`;
+}
 
 interface RoomsPageProps {
   onNavigate?: (tab: NavTab) => void;
@@ -218,6 +356,7 @@ export function RoomsPage({
   const {
     buildings,
     rooms,
+    activeAccount,
     activePermissions,
     saveBuildingFloors,
     saveRoom,
@@ -247,6 +386,116 @@ export function RoomsPage({
 
   const [isSortMode, setIsSortMode] = useState(false);
   const [sortDropMode, setSortDropMode] = useState<SortDropMode>('insert');
+  const [roomsViewMode, setRoomsViewMode] = useState<RoomsViewMode>(() => {
+    try {
+      return window.localStorage.getItem(ROOMS_VIEW_STORAGE_KEY) === 'grid' ? 'grid' : 'tiles';
+    } catch {
+      return 'tiles';
+    }
+  });
+  const roomsColsStorageKey = useMemo(
+    () => getRoomsColsStorageKey(activeAccount?.id || activeAccount?.username),
+    [activeAccount?.id, activeAccount?.username]
+  );
+  const [visibleRoomCols, setVisibleRoomCols] = useState<RoomTableColumnKey[]>(() =>
+    loadVisibleRoomCols(getRoomsColsStorageKey(activeAccount?.id || activeAccount?.username))
+  );
+  const [showColPicker, setShowColPicker] = useState(false);
+  const colPickerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setVisibleRoomCols(loadVisibleRoomCols(roomsColsStorageKey));
+  }, [roomsColsStorageKey]);
+
+  useEffect(() => {
+    if (!showColPicker) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (colPickerRef.current && !colPickerRef.current.contains(event.target as Node)) {
+        setShowColPicker(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowColPicker(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showColPicker]);
+
+  const applyVisibleRoomCols = useCallback(
+    (next: RoomTableColumnKey[]) => {
+      const normalized = ALL_ROOM_COL_KEYS.filter((k) => next.includes(k));
+      setVisibleRoomCols(normalized);
+      try {
+        window.localStorage.setItem(roomsColsStorageKey, JSON.stringify(normalized));
+      } catch {
+        // Ignore storage errors in restricted environments
+      }
+    },
+    [roomsColsStorageKey]
+  );
+
+  const toggleRoomCol = useCallback(
+    (key: RoomTableColumnKey) => {
+      const exists = visibleRoomCols.includes(key);
+      const next = exists
+        ? visibleRoomCols.filter((k) => k !== key)
+        : [...visibleRoomCols, key];
+      applyVisibleRoomCols(next);
+    },
+    [visibleRoomCols, applyVisibleRoomCols]
+  );
+
+  const visibleRoomColsSet = useMemo(
+    () => new Set<RoomTableColumnKey>(visibleRoomCols),
+    [visibleRoomCols]
+  );
+  const isAllRoomColsVisible = visibleRoomCols.length === ALL_ROOM_COL_KEYS.length;
+  const isCompactRoomPresetActive =
+    visibleRoomCols.length === COMPACT_ROOM_COL_KEYS.length &&
+    COMPACT_ROOM_COL_KEYS.every((k) => visibleRoomColsSet.has(k));
+
+  const roomsTableMinWidthClass = useMemo(() => {
+    const total =
+      92 +
+      ROOM_TABLE_COLUMNS.reduce(
+        (sum, col) => (visibleRoomColsSet.has(col.key) ? sum + col.minWidthPx : sum),
+        0
+      );
+    if (total <= 270) return 'min-w-[270px] sm:min-w-[286px]';
+    if (total <= 360) return 'min-w-[360px] sm:min-w-[376px]';
+    if (total <= 430) return 'min-w-[422px] sm:min-w-[438px]';
+    if (total <= 520) return 'min-w-[520px] sm:min-w-[536px]';
+    if (total <= 620) return 'min-w-[620px] sm:min-w-[636px]';
+    if (total <= 720) return 'min-w-[720px] sm:min-w-[736px]';
+    if (total <= 820) return 'min-w-[820px] sm:min-w-[836px]';
+    return 'min-w-[930px] sm:min-w-[946px]';
+  }, [visibleRoomColsSet]);
+
+  const handleChangeRoomsViewMode = (nextMode: RoomsViewMode) => {
+    setRoomsViewMode(nextMode);
+    if (nextMode === 'grid') {
+      setIsSortMode(false);
+      setDragState(null);
+      setDropTarget(null);
+    } else {
+      setShowColPicker(false);
+    }
+    try {
+      window.localStorage.setItem(ROOMS_VIEW_STORAGE_KEY, nextMode);
+    } catch {
+      // Ignore storage errors in restricted environments
+    }
+  };
+
+  const currentMonthKey = useMemo(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  }, []);
+
   const [mobileGridCols, setMobileGridCols] = useState<2 | 3>(() => {
     try {
       return window.localStorage.getItem('zinhome_floorplan_mobile_cols') === '3' ? 3 : 2;
@@ -996,6 +1245,12 @@ export function RoomsPage({
 
   const handleToggleSortMode = () => {
     if (!canManageFloors) return;
+    if (roomsViewMode === 'grid') {
+      handleChangeRoomsViewMode('tiles');
+      setStatusFilter('all');
+      setIsSortMode(true);
+      return;
+    }
     setIsSortMode((prev) => {
       const next = !prev;
       if (next) {
@@ -1989,7 +2244,7 @@ export function RoomsPage({
               </span>
             </div>
 
-            {(canCreateRoom || canManageFloors) && (
+            {(canCreateRoom || (canManageFloors && roomsViewMode === 'tiles')) && (
               <div className="flex items-center gap-2 flex-wrap min-w-0 w-full lg:w-auto lg:justify-end">
                 {canCreateRoom && (
                   <button
@@ -2002,7 +2257,7 @@ export function RoomsPage({
                   </button>
                 )}
 
-                {canManageFloors && (
+                {canManageFloors && roomsViewMode === 'tiles' && (
                   <button
                     type="button"
                     onClick={handleToggleSortMode}
@@ -2181,9 +2436,411 @@ export function RoomsPage({
 
           {/* Main Architectural Floor Plan (Left) + Building Policy Panel (Right) */}
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start min-w-0 max-w-full">
-            {/* Left: Building Cross-Section Schematic + Color Legend */}
-            <div className="xl:col-span-8 space-y-3 min-w-0 max-w-full">
-              {floorSections.length === 0 ? (
+            {/* Left: Toolbar + Building Cross-Section Schematic (Ô) or Excel Grid Table (Lưới) + Color Legend */}
+            <div className="xl:col-span-8 space-y-2.5 min-w-0 max-w-full">
+              {/* Shared Display Count + Icon-Only View Toggle (Ô / Lưới) + Column Picker */}
+              <div className="flex items-center justify-between gap-2 px-3 py-2 sm:px-3.5 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-xs font-bold text-[#0F292E] whitespace-nowrap tabular-nums">
+                    Hiển thị {filteredRooms.length} phòng
+                  </span>
+                  <span className="hidden sm:inline text-[11px] text-slate-500 truncate">
+                    · {activeBuilding.name}
+                  </span>
+                </div>
+
+                <div className="relative flex items-center gap-1.5 shrink-0">
+                  {roomsViewMode === 'grid' && (
+                    <div ref={colPickerRef} className="shrink-0">
+                      <button
+                        type="button"
+                        aria-expanded={showColPicker}
+                        aria-label="Ẩn hoặc hiện cột bảng sơ đồ phòng"
+                        onClick={() => setShowColPicker((prev) => !prev)}
+                        className={`h-[40px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                          showColPicker || !isAllRoomColsVisible
+                            ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                            : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700'
+                        }`}
+                      >
+                        <Columns3 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
+                        <span>Ẩn/hiện cột</span>
+                        {!isAllRoomColsVisible && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#F59E0B]/15 text-[#92400E] text-[10px] font-bold tabular-nums leading-none">
+                            {visibleRoomCols.length}/{ALL_ROOM_COL_KEYS.length}
+                          </span>
+                        )}
+                      </button>
+
+                      {showColPicker && (
+                        <div
+                          role="dialog"
+                          aria-label="Chọn cột hiển thị"
+                          className="absolute right-0 top-full mt-1.5 z-40 w-[min(310px,calc(100vw-2rem))] rounded-xl border border-[#B2E5E8] bg-white shadow-lg p-3 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-xs font-bold text-[#0F292E] truncate">
+                                Cột hiển thị
+                              </span>
+                              <span className="text-[11px] font-semibold text-[#0B8A93] tabular-nums shrink-0">
+                                ({visibleRoomCols.length}/{ALL_ROOM_COL_KEYS.length})
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setShowColPicker(false)}
+                              aria-label="Đóng bảng chọn cột"
+                              className="w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          {/* One-tap quick presets */}
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => applyVisibleRoomCols(COMPACT_ROOM_COL_KEYS)}
+                              className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors leading-tight ${
+                                isCompactRoomPresetActive
+                                  ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
+                                  : 'bg-amber-50/50 border-amber-200 hover:bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              Gọn
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyVisibleRoomCols(ALL_ROOM_COL_KEYS)}
+                              className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors leading-tight ${
+                                isAllRoomColsVisible
+                                  ? 'bg-[#0FA9B3] border-[#0B8A93] text-white'
+                                  : 'bg-[#E6F7F8]/60 border-[#B2E5E8] hover:bg-[#E6F7F8] text-[#0B8A93]'
+                              }`}
+                            >
+                              Hiện tất cả
+                            </button>
+                          </div>
+
+                          {/* Pinned column notice */}
+                          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F4FAFB] border border-[#D9EFF1] text-[11px] text-slate-600">
+                            <Lock className="w-3 h-3 text-[#0FA9B3] shrink-0" />
+                            <span className="font-semibold text-[#0F292E]">Phòng</span>
+                            <span>luôn hiển thị & ghim trái</span>
+                          </div>
+
+                          {/* Column checkboxes */}
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {ROOM_TABLE_COLUMNS.map((col) => {
+                              const active = visibleRoomColsSet.has(col.key);
+                              return (
+                                <button
+                                  key={col.key}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() => toggleRoomCol(col.key)}
+                                  className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 text-left transition-colors min-w-0 ${
+                                    active
+                                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                                      : 'bg-white border-slate-200 text-slate-400 hover:border-slate-300 hover:text-slate-600'
+                                  }`}
+                                >
+                                  <span
+                                    className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
+                                      active
+                                        ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                                        : 'bg-white border-slate-300'
+                                    }`}
+                                  >
+                                    {active && <Check className="w-2.5 h-2.5" />}
+                                  </span>
+                                  <span className="truncate">{col.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <p className="text-[10px] text-slate-400 leading-snug pt-1 border-t border-[#E6F2F3]">
+                            Tự động lưu theo tài khoản trên thiết bị này.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <ViewModeIconToggle
+                    value={roomsViewMode === 'grid' ? 'table' : 'cards'}
+                    onChange={(next) =>
+                      handleChangeRoomsViewMode(next === 'table' ? 'grid' : 'tiles')
+                    }
+                    size="sm"
+                    cardsLabel="Chế độ Ô (sơ đồ mặt bằng)"
+                    tableLabel="Chế độ Lưới (bảng Excel)"
+                    ariaLabel="Chuyển đổi chế độ hiển thị Ô hoặc Lưới"
+                  />
+                </div>
+              </div>
+
+              {roomsViewMode === 'grid' ? (
+                <div className="rounded-2xl border border-[#B2E5E8] bg-white overflow-hidden min-w-0 max-w-full">
+
+                  {filteredRooms.length === 0 ? (
+                    <div className="p-8 text-center space-y-3">
+                      <p className="text-sm text-slate-500">
+                        Không có phòng nào phù hợp với bộ lọc hiện tại trong {activeBuilding.name}.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setStatusFilter('all')}
+                        className="min-h-[40px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-sm font-semibold"
+                      >
+                        Xem tất cả phòng
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="w-full max-w-full overflow-x-auto max-h-[70vh] overflow-y-auto">
+                      <table
+                        className={`w-full table-fixed border-collapse text-left text-xs ${roomsTableMinWidthClass}`}
+                      >
+                        <colgroup>
+                          <col className="w-[92px] sm:w-[108px]" />
+                          {ROOM_TABLE_COLUMNS.map((col) =>
+                            visibleRoomColsSet.has(col.key) ? (
+                              <col key={col.key} className={col.colClass} />
+                            ) : null
+                          )}
+                        </colgroup>
+                        <thead className="sticky top-0 z-20 bg-[#0F292E] text-white">
+                          <tr>
+                            <th className="sticky left-0 top-0 z-30 bg-[#0F292E] border-b border-r border-white/15 px-1.5 py-2 text-[11px] font-bold whitespace-nowrap">
+                              Phòng
+                            </th>
+                            {ROOM_TABLE_COLUMNS.map((col) =>
+                              visibleRoomColsSet.has(col.key) ? (
+                                <th
+                                  key={col.key}
+                                  className={`border-b border-r last:border-r-0 border-white/15 px-1.5 py-2 text-[11px] font-bold whitespace-nowrap ${col.headerAlignClass}`}
+                                >
+                                  {col.label}
+                                </th>
+                              ) : null
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#E6F2F3]">
+                          {filteredRooms.map((room) => {
+                            const floorNum = Math.max(0, Math.round(Number(room.floor) || 0));
+                            const floorLabel =
+                              buildingFloorConfigs.find((f) => f.floor === floorNum)?.name ||
+                              getDefaultFloorLabel(floorNum);
+                            const visual = getFloorPlanTileVisual(
+                              room,
+                              activeBuilding.defaultBillingDay
+                            );
+                            const rentInfo = resolveEffectiveRoomRent(room, currentMonthKey);
+                            const promoRawAmount = Math.max(
+                              0,
+                              Math.round(Number(room.promoRentAmount) || 0)
+                            );
+                            const hasPromoConfig =
+                              promoRawAmount > 0 &&
+                              Boolean(
+                                (room.promoStartDate || '').trim() ||
+                                  (room.promoEndDate || '').trim()
+                              );
+                            const promoStartShort = formatShortPromoDate(room.promoStartDate);
+                            const promoEndShort = formatShortPromoDate(room.promoEndDate);
+                            const promoRangeText =
+                              promoStartShort && promoEndShort
+                                ? `${promoStartShort}–${promoEndShort}`
+                                : promoStartShort
+                                  ? `Từ ${promoStartShort}`
+                                  : promoEndShort
+                                    ? `Đến ${promoEndShort}`
+                                    : '';
+                            const repMember =
+                              (room.members || []).find(
+                                (m) => m.isRepresentative && m.fullName.trim()
+                              ) || (room.members || []).find((m) => m.fullName.trim());
+                            const tenantDisplay =
+                              room.tenantName.trim() || repMember?.fullName.trim() || '';
+                            const tenantPhone =
+                              room.tenantPhone.trim() || repMember?.phone.trim() || '';
+                            const occupantsCount =
+                              room.status === 'vacant' ? 0 : getEffectiveOccupants(room);
+                            const vehicleCount =
+                              room.status === 'vacant' ? 0 : getEffectiveVehicleCount(room);
+                            const billingDayVal = normalizeBillingDay(
+                              room.billingDay ?? activeBuilding.defaultBillingDay ?? 5
+                            );
+                            const depositVal = Math.max(
+                              0,
+                              Math.round(Number(room.depositAmount) || 0)
+                            );
+
+                            return (
+                              <tr
+                                key={room.id}
+                                onClick={() =>
+                                  setActiveRoomModal({ roomId: room.id, tab: 'edit' })
+                                }
+                                className="group even:bg-[#F9FCFD] hover:bg-[#EDF8F9] cursor-pointer transition-colors"
+                              >
+                                <td className="sticky left-0 z-10 bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9] border-r border-[#D9EFF1] px-1.5 py-2 align-middle">
+                                  <div className="flex flex-col min-w-0 leading-tight">
+                                    <span className="font-bold text-[#0F292E] truncate tabular-nums">
+                                      {room.code}
+                                    </span>
+                                    {room.area > 0 && (
+                                      <span className="text-[10px] text-slate-400 tabular-nums truncate">
+                                        {room.area}m²
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+
+                                {visibleRoomColsSet.has('floor') && (
+                                  <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-slate-700 font-medium truncate">
+                                    {floorLabel}
+                                  </td>
+                                )}
+
+                                {visibleRoomColsSet.has('status') && (
+                                  <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle">
+                                    <div className="inline-flex items-center gap-1 min-w-0 max-w-full">
+                                      <span
+                                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${visual.dotClass}`}
+                                      />
+                                      <span
+                                        className={`text-[11px] font-semibold truncate ${visual.statusTextClass}`}
+                                      >
+                                        {visual.statusLabel}
+                                      </span>
+                                    </div>
+                                  </td>
+                                )}
+
+                                {visibleRoomColsSet.has('rent') && (
+                                  <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-right font-semibold tabular-nums whitespace-nowrap">
+                                    <span
+                                      className={
+                                        rentInfo.isPromoActive
+                                          ? 'line-through text-slate-400 font-medium text-[11px]'
+                                          : 'text-[#0F292E]'
+                                      }
+                                    >
+                                      {formatVND(room.rentPrice)}
+                                    </span>
+                                  </td>
+                                )}
+
+                                {visibleRoomColsSet.has('promo') && (
+                                  <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-right tabular-nums">
+                                    {hasPromoConfig ? (
+                                      <div className="flex flex-col items-end leading-tight min-w-0">
+                                        <span
+                                          className={`font-bold whitespace-nowrap ${
+                                            rentInfo.isPromoActive
+                                              ? 'text-[#B45309]'
+                                              : 'text-slate-500 font-medium'
+                                          }`}
+                                        >
+                                          {formatVND(promoRawAmount)}
+                                        </span>
+                                        {promoRangeText && (
+                                          <span className="text-[10px] text-slate-400 whitespace-nowrap">
+                                            {promoRangeText}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-slate-300">—</span>
+                                    )}
+                                  </td>
+                                )}
+
+                                {visibleRoomColsSet.has('deposit') && (
+                                  <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-right tabular-nums whitespace-nowrap text-slate-700 font-medium">
+                                    {depositVal > 0 ? (
+                                      formatVND(depositVal)
+                                    ) : (
+                                      <span className="text-slate-300">—</span>
+                                    )}
+                                  </td>
+                                )}
+
+                                {visibleRoomColsSet.has('tenant') && (
+                                  <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle">
+                                    {room.status === 'vacant' || !tenantDisplay ? (
+                                      <span className="text-slate-300">—</span>
+                                    ) : (
+                                      <div className="flex flex-col leading-tight min-w-0">
+                                        <span className="font-semibold text-[#0F292E] truncate">
+                                          {tenantDisplay}
+                                        </span>
+                                        {tenantPhone && (
+                                          <span className="text-[10px] text-slate-500 tabular-nums truncate">
+                                            {tenantPhone}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </td>
+                                )}
+
+                                {visibleRoomColsSet.has('occupants') && (
+                                  <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-center tabular-nums">
+                                    {occupantsCount > 0 ? (
+                                      <div className="inline-flex flex-col items-center leading-tight">
+                                        <span className="font-semibold text-[#0F292E]">
+                                          {occupantsCount}
+                                        </span>
+                                        {vehicleCount > 0 && (
+                                          <span className="text-[10px] text-slate-400">
+                                            {vehicleCount} xe
+                                          </span>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <span className="text-slate-300">0</span>
+                                    )}
+                                  </td>
+                                )}
+
+                                {visibleRoomColsSet.has('billingDay') && (
+                                  <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-center tabular-nums whitespace-nowrap text-slate-700 font-medium">
+                                    Ngày {billingDayVal}
+                                  </td>
+                                )}
+
+                                {visibleRoomColsSet.has('actions') && (
+                                  <td
+                                    className="px-1.5 py-2 align-middle text-center"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setActiveRoomModal({ roomId: room.id, tab: 'edit' })
+                                      }
+                                      aria-label={`Mở chi tiết phòng ${room.code}`}
+                                      className="h-7 px-2 rounded-lg border border-[#B2E5E8] bg-[#F4FAFB] hover:bg-[#0FA9B3] hover:border-[#0FA9B3] hover:text-white text-[#0B8A93] text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                                    >
+                                      <Edit3 className="w-3 h-3 shrink-0" />
+                                      <span>Sửa</span>
+                                    </button>
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              ) : floorSections.length === 0 ? (
                 <div className="zin-card p-8 text-center space-y-3">
                   <p className="text-sm text-slate-500">
                     Không có phòng nào phù hợp với bộ lọc hiện tại trong {activeBuilding.name}.
