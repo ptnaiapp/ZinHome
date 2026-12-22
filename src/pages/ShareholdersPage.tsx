@@ -17,6 +17,7 @@ import {
   Edit3,
   Eye,
   Layers,
+  LayoutGrid,
   Loader2,
   Lock,
   Percent,
@@ -24,6 +25,7 @@ import {
   Plus,
   Receipt,
   RotateCcw,
+  Rows3,
   Save,
   Search,
   Trash2,
@@ -447,7 +449,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   const [inspectingArchivedBuilding, setInspectingArchivedBuilding] = useState<Building | null>(
     null
   );
-  const [selectedBuildingId, setSelectedBuildingId] = useState<string>(initialNav.shBuilding || '');
+  const [selectedBuildingId, setSelectedBuildingId] = useState<string>('all');
   const [selectedMonth, setSelectedMonth] = useState<string>(
     initialNav.shMonth || getCurrentMonthIso()
   );
@@ -469,10 +471,13 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   >('all');
   const [accountPickerShowTenants, setAccountPickerShowTenants] = useState(false);
 
-  // Inline edit shareholder state (Super Admin only)
+  // Inline edit shareholder state (Admin / Super Admin)
   const [editingShareholderId, setEditingShareholderId] = useState<string | null>(null);
+  const [editBuildingId, setEditBuildingId] = useState<string>('');
   const [editAmountInput, setEditAmountInput] = useState('');
   const [editNote, setEditNote] = useState('');
+
+  const canManageShareholders = isSuperAdmin || activeAccount.role === 'admin';
 
   // Revenue breakdown toggle
   const [showRevenueDetails, setShowRevenueDetails] = useState(false);
@@ -481,6 +486,41 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   const [cashflowDraft, setCashflowDraft] = useState<ShareholderCashflowEntry[]>([]);
   const [savingExpenses, setSavingExpenses] = useState(false);
   const [togglingPayoutId, setTogglingPayoutId] = useState<string | null>(null);
+
+  // View mode toggle for Section 1 shareholder list ('card' = 1-col / table, 'grid' = Excel spreadsheet table)
+  const [shareholderViewMode, setShareholderViewMode] = useState<'card' | 'grid'>(() => {
+    try {
+      return localStorage.getItem('zin_sh_view_mode') === 'grid' ? 'grid' : 'card';
+    } catch {
+      return 'card';
+    }
+  });
+  const handleChangeShareholderViewMode = (mode: 'card' | 'grid') => {
+    setShareholderViewMode(mode);
+    try {
+      localStorage.setItem('zin_sh_view_mode', mode);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  // Profit reconciliation mode: 'estimated' (Tạm tính synced with Thu-Chi) | 'actual' (Thực thu - Thực chi)
+  const [profitMode, setProfitMode] = useState<'estimated' | 'actual'>(() => {
+    try {
+      return localStorage.getItem('zin_sh_profit_mode') === 'actual' ? 'actual' : 'estimated';
+    } catch {
+      return 'estimated';
+    }
+  });
+  const handleChangeProfitMode = (mode: 'estimated' | 'actual') => {
+    setProfitMode(mode);
+    try {
+      localStorage.setItem('zin_sh_profit_mode', mode);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+  const [showReconciliation, setShowReconciliation] = useState(false);
 
   // Multi-building portfolio state (Super Admin can switch target investor)
   const [portfolioUserId, setPortfolioUserId] = useState<string>('');
@@ -672,20 +712,40 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     [selectedMonth]
   );
 
-  // Keep selectedBuildingId strictly inside permitted shareholderBuildings
+  const isAllBuildingsMode =
+    shareholderBuildings.length > 0 &&
+    (selectedBuildingId === 'all' ||
+      !selectedBuildingId ||
+      !shareholderBuildings.some((b) => b.id === selectedBuildingId));
+
+  // Keep selectedBuildingId strictly inside permitted shareholderBuildings (or 'all')
   const activeBuilding = useMemo(() => {
-    if (shareholderBuildings.length === 0) return null;
-    const found = shareholderBuildings.find((b) => b.id === selectedBuildingId);
-    return found || shareholderBuildings[0];
-  }, [shareholderBuildings, selectedBuildingId]);
+    if (shareholderBuildings.length === 0 || isAllBuildingsMode) return null;
+    return shareholderBuildings.find((b) => b.id === selectedBuildingId) || null;
+  }, [shareholderBuildings, isAllBuildingsMode, selectedBuildingId]);
 
   useEffect(() => {
-    if (!activeBuilding) return;
-    if (selectedBuildingId !== activeBuilding.id) {
-      setSelectedBuildingId(activeBuilding.id);
+    if (shareholderBuildings.length === 0) return;
+    if (isAllBuildingsMode) {
+      if (selectedBuildingId !== 'all') {
+        setSelectedBuildingId('all');
+      }
+      updatePersistedNavState({ shBuilding: 'all' }, { syncUrl: true });
+      return;
     }
+    if (!activeBuilding) return;
     updatePersistedNavState({ shBuilding: activeBuilding.id }, { syncUrl: true });
-  }, [activeBuilding, selectedBuildingId]);
+  }, [shareholderBuildings.length, isAllBuildingsMode, activeBuilding, selectedBuildingId]);
+
+  const allUniqueShareholderCount = useMemo(() => {
+    const ids = new Set<string>();
+    for (const b of shareholderBuildings) {
+      for (const sh of b.shareholders || []) {
+        if (sh.userId) ids.add(sh.userId);
+      }
+    }
+    return ids.size;
+  }, [shareholderBuildings]);
 
   const handleChangeMonth = (nextMonth: string) => {
     if (!/^\d{4}-\d{2}$/.test(nextMonth)) return;
@@ -725,19 +785,38 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     [accounts]
   );
 
-  const savedTotalCapital = Math.max(0, Number(activeBuilding?.totalCapital) || 0);
+  const savedTotalCapital = useMemo(() => {
+    if (isAllBuildingsMode) {
+      return shareholderBuildings.reduce(
+        (sum, b) => sum + Math.max(0, Number(b.totalCapital) || 0),
+        0
+      );
+    }
+    return Math.max(0, Number(activeBuilding?.totalCapital) || 0);
+  }, [isAllBuildingsMode, shareholderBuildings, activeBuilding]);
   const draftTotalCapital = parseGroupedNumber(capitalInput);
-  const isCapitalDirty = isSuperAdmin && draftTotalCapital !== savedTotalCapital;
+  const isCapitalDirty =
+    isSuperAdmin && !isAllBuildingsMode && draftTotalCapital !== savedTotalCapital;
 
   const shareholders = useMemo<BuildingShareholder[]>(
     () => activeBuilding?.shareholders || [],
     [activeBuilding]
   );
 
-  const totalContributed = useMemo(
-    () => shareholders.reduce((sum, s) => sum + Math.max(0, Number(s.contributedAmount) || 0), 0),
-    [shareholders]
-  );
+  const totalContributed = useMemo(() => {
+    if (isAllBuildingsMode) {
+      return shareholderBuildings.reduce(
+        (bSum, b) =>
+          bSum +
+          (b.shareholders || []).reduce(
+            (sum, s) => sum + Math.max(0, Number(s.contributedAmount) || 0),
+            0
+          ),
+        0
+      );
+    }
+    return shareholders.reduce((sum, s) => sum + Math.max(0, Number(s.contributedAmount) || 0), 0);
+  }, [isAllBuildingsMode, shareholderBuildings, shareholders]);
 
   const effectiveCapitalForCalc = savedTotalCapital;
 
@@ -824,8 +903,171 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     accountPickerSearch,
   ]);
 
-  // Monthly collected revenue strictly scoped to activeBuilding
+  // Helper: compute exact monthly revenue/expense/profit snapshot synced with Thu – Chi & Lãi/Lỗ
+  const computeBuildingMonthFinancials = useCallback(
+    (b: Building, mKey: string, overrideEntries?: ShareholderCashflowEntry[]) => {
+      const bRooms = shareholderRooms.filter((r) => r.buildingId === b.id);
+      const bInvoices = shareholderInvoices.filter(
+        (inv) => inv.buildingId === b.id && inv.monthKey === mKey
+      );
+      const rep =
+        shareholderReports.find((r) => r.buildingId === b.id && r.monthKey === mKey) || null;
+      const rev = computeBuildingMonthlyRevenue(b, bRooms, bInvoices, mKey);
+      const entries = overrideEntries ?? getShareholderReportEntries(rep);
+      const entrySum = sumShareholderCashflowEntries(entries);
+      const ledger = getBuildingMonthCashflowSummary(
+        shareholderExpenses,
+        b,
+        bInvoices,
+        mKey,
+        bRooms
+      );
+
+      // 1. Estimated (Tạm tính): exact sync with Báo cáo Thu – Chi & Lãi/Lỗ (includes auto Thu tiền phòng, fees & master rent)
+      let estAutoTotal = 0;
+      let estAutoRent = 0;
+      let estAutoMaintenance = 0;
+      let estAutoOther = 0;
+      (Object.keys(ledger.expenseByShareholderKey) as ShareholderExpenseKey[]).forEach((key) => {
+        const ledgerVal = ledger.expenseByShareholderKey[key] || 0;
+        const manualVal = Math.max(0, Number(entrySum.expenseByCategory[key]) || 0);
+        const diff = Math.max(0, ledgerVal - manualVal);
+        estAutoTotal += diff;
+        if (key === 'rent') estAutoRent += diff;
+        else if (key === 'maintenance') estAutoMaintenance += diff;
+        else estAutoOther += diff;
+      });
+      const estimatedRevenue = Math.max(
+        0,
+        rev.totalRevenue + entrySum.totalIncome + ledger.extraIncomeForShareholders
+      );
+      const estimatedExpenses = entrySum.totalExpense + estAutoTotal;
+
+      // 2. Actual (Thực thu - Thực chi): only collected invoices/direct-paid rooms, manual income/expenses,
+      // saved end-of-month bills, maintenance, and master rent (avoid phantom negative loss on empty new month)
+      const actualRevenue = Math.max(
+        0,
+        rev.totalRevenue + entrySum.totalIncome + ledger.manualIncomeTotal
+      );
+      const savedLedgerElec = ledger.electricityBillManual.isSaved
+        ? ledger.electricityBillAmount
+        : 0;
+      const savedLedgerMgmt = ledger.propertyManagementFeeManual.isSaved
+        ? ledger.propertyManagementFeeAmount
+        : 0;
+      const actualNonRentLedgerByKey = createEmptyShareholderExpenses();
+      actualNonRentLedgerByKey.maintenance = ledger.maintenanceTotal;
+      actualNonRentLedgerByKey.electricity = savedLedgerElec;
+      actualNonRentLedgerByKey.management = savedLedgerMgmt;
+      for (const r of ledger.manualExpenseRows) {
+        const mapped =
+          r.category === 'maintenance'
+            ? 'maintenance'
+            : r.category === 'electricity_water'
+              ? 'electricity'
+              : r.category === 'management' || r.category === 'internet_cleaning'
+                ? 'management'
+                : 'other';
+        actualNonRentLedgerByKey[mapped] += Math.max(0, Math.round(Number(r.amount) || 0));
+      }
+      let actualAutoMaintenance = 0;
+      let actualAutoOther = 0;
+      let actualAutoNonRentExtra = 0;
+      (Object.keys(actualNonRentLedgerByKey) as ShareholderExpenseKey[]).forEach((key) => {
+        if (key === 'rent') return;
+        const ledgerVal = actualNonRentLedgerByKey[key] || 0;
+        const manualVal = Math.max(0, Number(entrySum.expenseByCategory[key]) || 0);
+        const diff = Math.max(0, ledgerVal - manualVal);
+        actualAutoNonRentExtra += diff;
+        if (key === 'maintenance') actualAutoMaintenance += diff;
+        else actualAutoOther += diff;
+      });
+      const manualRentEntry = Math.max(0, Number(entrySum.expenseByCategory.rent) || 0);
+      const manualNonRent = Math.max(0, entrySum.totalExpense - manualRentEntry);
+      const hasRealCashActivity =
+        actualRevenue > 0 ||
+        manualNonRent > 0 ||
+        actualAutoNonRentExtra > 0 ||
+        manualRentEntry > 0 ||
+        ledger.autoMasterRent.isOverridden;
+      const actualAutoRent = hasRealCashActivity
+        ? Math.max(0, (ledger.expenseByShareholderKey.rent || 0) - manualRentEntry)
+        : 0;
+      const actualExpenses = hasRealCashActivity
+        ? entrySum.totalExpense + actualAutoNonRentExtra + actualAutoRent
+        : 0;
+      const actualAutoTotal = actualAutoNonRentExtra + actualAutoRent;
+
+      const isActual = profitMode === 'actual';
+      const monthRevenue = isActual ? actualRevenue : estimatedRevenue;
+      const monthExpenses = isActual ? actualExpenses : estimatedExpenses;
+
+      return {
+        report: rep,
+        rev,
+        entrySum,
+        ledger,
+        activeRoomsCount: ledger.autoRoomRent.activeRoomsCount,
+        hasRealCashActivity,
+        estimated: {
+          revenue: estimatedRevenue,
+          expenses: estimatedExpenses,
+          netProfit: estimatedRevenue - estimatedExpenses,
+          autoBreakdown: {
+            total: estAutoTotal,
+            rent: estAutoRent,
+            maintenance: estAutoMaintenance,
+            other: estAutoOther,
+          },
+        },
+        actual: {
+          revenue: actualRevenue,
+          expenses: actualExpenses,
+          netProfit: actualRevenue - actualExpenses,
+          autoBreakdown: {
+            total: actualAutoTotal,
+            rent: actualAutoRent,
+            maintenance: actualAutoMaintenance,
+            other: actualAutoOther,
+          },
+        },
+        monthRevenue,
+        monthExpenses,
+        netProfit: monthRevenue - monthExpenses,
+        autoBreakdown: isActual
+          ? {
+              total: actualAutoTotal,
+              rent: actualAutoRent,
+              maintenance: actualAutoMaintenance,
+              other: actualAutoOther,
+            }
+          : {
+              total: estAutoTotal,
+              rent: estAutoRent,
+              maintenance: estAutoMaintenance,
+              other: estAutoOther,
+            },
+      };
+    },
+    [shareholderRooms, shareholderInvoices, shareholderReports, shareholderExpenses, profitMode]
+  );
+
+  // Monthly collected revenue strictly scoped to activeBuilding (or aggregated in 'all' mode)
   const revenueSummary = useMemo<BuildingRevenueSummary>(() => {
+    if (isAllBuildingsMode) {
+      return shareholderBuildings.reduce<BuildingRevenueSummary>(
+        (acc, b) => {
+          const r = computeBuildingMonthlyRevenue(b, shareholderRooms, shareholderInvoices, selectedMonth);
+          return {
+            totalRevenue: acc.totalRevenue + r.totalRevenue,
+            paidCount: acc.paidCount + r.paidCount,
+            totalRooms: acc.totalRooms + r.totalRooms,
+            paidItems: acc.paidItems.concat(r.paidItems),
+          };
+        },
+        { totalRevenue: 0, paidCount: 0, totalRooms: 0, paidItems: [] }
+      );
+    }
     if (!activeBuilding) {
       return { totalRevenue: 0, paidCount: 0, totalRooms: 0, paidItems: [] };
     }
@@ -835,9 +1077,9 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       shareholderInvoices,
       selectedMonth
     );
-  }, [activeBuilding, shareholderRooms, shareholderInvoices, selectedMonth]);
+  }, [isAllBuildingsMode, shareholderBuildings, activeBuilding, shareholderRooms, shareholderInvoices, selectedMonth]);
 
-  const activeCashflowEntries = isSuperAdmin ? cashflowDraft : savedEntries;
+  const activeCashflowEntries = isSuperAdmin && !isAllBuildingsMode ? cashflowDraft : savedEntries;
   const activeCashflowSummary = useMemo(
     () => sumShareholderCashflowEntries(activeCashflowEntries),
     [activeCashflowEntries]
@@ -846,7 +1088,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   const totalManualExpense = activeCashflowSummary.totalExpense;
   const ledgerCashflowForActiveMonth = useMemo(
     () =>
-      activeBuilding
+      !isAllBuildingsMode && activeBuilding
         ? getBuildingMonthCashflowSummary(
             shareholderExpenses,
             activeBuilding,
@@ -855,50 +1097,136 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             shareholderRooms
           )
         : null,
-    [activeBuilding, shareholderExpenses, shareholderInvoices, selectedMonth, shareholderRooms]
+    [isAllBuildingsMode, activeBuilding, shareholderExpenses, shareholderInvoices, selectedMonth, shareholderRooms]
   );
 
-  const effectiveMonthRevenue = Math.max(
-    0,
-    revenueSummary.totalRevenue +
-      totalManualIncome +
-      (ledgerCashflowForActiveMonth?.extraIncomeForShareholders || 0)
-  );
-
-  const ledgerMaintenanceForMonth = useMemo(
+  const activeBuildingSnapshot = useMemo(
     () =>
-      activeBuilding
-        ? getBuildingLedgerMaintenanceTotal(shareholderExpenses, activeBuilding.id, selectedMonth)
-        : 0,
-    [activeBuilding, shareholderExpenses, selectedMonth]
+      !isAllBuildingsMode && activeBuilding
+        ? computeBuildingMonthFinancials(activeBuilding, selectedMonth, activeCashflowEntries)
+        : null,
+    [isAllBuildingsMode, activeBuilding, computeBuildingMonthFinancials, selectedMonth, activeCashflowEntries]
   );
-  const autoLinkedBreakdown = useMemo(() => {
-    if (!ledgerCashflowForActiveMonth) {
-      return { total: 0, rent: 0, maintenance: 0, other: 0 };
-    }
-    let total = 0;
+
+  const allBuildingsMonthAggregate = useMemo(() => {
+    if (!isAllBuildingsMode) return null;
+    let totalRevenue = 0;
+    let totalExpenses = 0;
+    let estimatedRevenue = 0;
+    let estimatedExpenses = 0;
+    let actualRevenue = 0;
+    let actualExpenses = 0;
+    let activeRoomsCount = 0;
     let rent = 0;
     let maintenance = 0;
     let other = 0;
-    (Object.keys(ledgerCashflowForActiveMonth.expenseByShareholderKey) as ShareholderExpenseKey[]).forEach(
-      (key) => {
-        const ledgerVal = ledgerCashflowForActiveMonth.expenseByShareholderKey[key] || 0;
-        const manualVal = Math.max(0, Number(activeCashflowSummary.expenseByCategory[key]) || 0);
-        const diff = Math.max(0, ledgerVal - manualVal);
-        total += diff;
-        if (key === 'rent') rent += diff;
-        else if (key === 'maintenance') maintenance += diff;
-        else other += diff;
-      }
-    );
-    return { total, rent, maintenance, other };
-  }, [activeCashflowSummary.expenseByCategory, ledgerCashflowForActiveMonth]);
+    let total = 0;
+    const buildingBreakdownRows: Array<{
+      building: Building;
+      shortName: string;
+      estimatedRevenue: number;
+      estimatedExpenses: number;
+      estimatedProfit: number;
+      actualRevenue: number;
+      actualExpenses: number;
+      actualProfit: number;
+      displayRevenue: number;
+      displayExpenses: number;
+      displayProfit: number;
+      activeRoomsCount: number;
+      paidCount: number;
+      shareholdersCount: number;
+      paidShareholdersCount: number;
+    }> = [];
+
+    for (const b of shareholderBuildings) {
+      const snap = computeBuildingMonthFinancials(b, selectedMonth);
+      totalRevenue += snap.monthRevenue;
+      totalExpenses += snap.monthExpenses;
+      estimatedRevenue += snap.estimated.revenue;
+      estimatedExpenses += snap.estimated.expenses;
+      actualRevenue += snap.actual.revenue;
+      actualExpenses += snap.actual.expenses;
+      activeRoomsCount += snap.activeRoomsCount;
+      rent += snap.autoBreakdown.rent;
+      maintenance += snap.autoBreakdown.maintenance;
+      other += snap.autoBreakdown.other;
+      total += snap.autoBreakdown.total;
+
+      const bPayouts = snap.report?.payouts || {};
+      const shList = b.shareholders || [];
+      const paidShCount = shList.filter(
+        (sh) => (bPayouts[sh.id] || bPayouts[sh.userId])?.status === 'paid'
+      ).length;
+
+      buildingBreakdownRows.push({
+        building: b,
+        shortName: b.name.replace('Zin Home — ', ''),
+        estimatedRevenue: snap.estimated.revenue,
+        estimatedExpenses: snap.estimated.expenses,
+        estimatedProfit: snap.estimated.netProfit,
+        actualRevenue: snap.actual.revenue,
+        actualExpenses: snap.actual.expenses,
+        actualProfit: snap.actual.netProfit,
+        displayRevenue: snap.monthRevenue,
+        displayExpenses: snap.monthExpenses,
+        displayProfit: snap.netProfit,
+        activeRoomsCount: snap.activeRoomsCount,
+        paidCount: snap.rev.paidCount,
+        shareholdersCount: shList.length,
+        paidShareholdersCount: paidShCount,
+      });
+    }
+    return {
+      totalRevenue,
+      totalExpenses,
+      estimatedRevenue,
+      estimatedExpenses,
+      actualRevenue,
+      actualExpenses,
+      activeRoomsCount,
+      autoBreakdown: { total, rent, maintenance, other },
+      buildingBreakdownRows,
+    };
+  }, [isAllBuildingsMode, shareholderBuildings, computeBuildingMonthFinancials, selectedMonth]);
+
+  const effectiveMonthRevenue = useMemo(() => {
+    if (isAllBuildingsMode && allBuildingsMonthAggregate) {
+      return allBuildingsMonthAggregate.totalRevenue;
+    }
+    if (activeBuildingSnapshot) {
+      return activeBuildingSnapshot.monthRevenue;
+    }
+    return 0;
+  }, [isAllBuildingsMode, allBuildingsMonthAggregate, activeBuildingSnapshot]);
+
+  const ledgerMaintenanceForMonth = useMemo(
+    () =>
+      !isAllBuildingsMode && activeBuilding
+        ? getBuildingLedgerMaintenanceTotal(shareholderExpenses, activeBuilding.id, selectedMonth)
+        : 0,
+    [isAllBuildingsMode, activeBuilding, shareholderExpenses, selectedMonth]
+  );
+  const autoLinkedBreakdown = useMemo(() => {
+    if (isAllBuildingsMode && allBuildingsMonthAggregate) {
+      return allBuildingsMonthAggregate.autoBreakdown;
+    }
+    if (activeBuildingSnapshot) {
+      return activeBuildingSnapshot.autoBreakdown;
+    }
+    return { total: 0, rent: 0, maintenance: 0, other: 0 };
+  }, [isAllBuildingsMode, allBuildingsMonthAggregate, activeBuildingSnapshot]);
   const autoLinkedMaintenanceExtra = autoLinkedBreakdown.total;
 
-  const totalExpenses = useMemo(
-    () => totalManualExpense + autoLinkedBreakdown.total,
-    [totalManualExpense, autoLinkedBreakdown.total]
-  );
+  const totalExpenses = useMemo(() => {
+    if (isAllBuildingsMode && allBuildingsMonthAggregate) {
+      return allBuildingsMonthAggregate.totalExpenses;
+    }
+    if (activeBuildingSnapshot) {
+      return activeBuildingSnapshot.monthExpenses;
+    }
+    return 0;
+  }, [isAllBuildingsMode, allBuildingsMonthAggregate, activeBuildingSnapshot]);
   const nonZeroEntryCount = useMemo(
     () =>
       activeCashflowEntries.filter(
@@ -908,7 +1236,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   );
 
   const isExpensesDirty = useMemo(() => {
-    if (!isSuperAdmin) return false;
+    if (!isSuperAdmin || isAllBuildingsMode) return false;
     const serialize = (list: ShareholderCashflowEntry[]) =>
       list
         .filter((e) => e.amount > 0 || Boolean((e.note || '').trim()))
@@ -917,14 +1245,19 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     const savedNorm = serialize(savedEntries);
     if (draftNorm.length !== savedNorm.length) return true;
     return draftNorm.some((item, idx) => item !== savedNorm[idx]);
-  }, [isSuperAdmin, cashflowDraft, savedEntries]);
+  }, [isSuperAdmin, isAllBuildingsMode, cashflowDraft, savedEntries]);
 
   const netProfit = effectiveMonthRevenue - totalExpenses;
   const isLoss = netProfit < 0;
 
-  // Cumulative (lifetime) profit across all recorded periods for activeBuilding — never resets per month
+  // Cumulative (lifetime) profit across all recorded periods for activeBuilding (or all buildings)
   const cumulativeStats = useMemo(() => {
-    if (!activeBuilding) {
+    const targetBuildings = isAllBuildingsMode
+      ? shareholderBuildings
+      : activeBuilding
+        ? [activeBuilding]
+        : [];
+    if (targetBuildings.length === 0) {
       return {
         totalRevenue: 0,
         totalExpenses: 0,
@@ -938,94 +1271,73 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       };
     }
 
-    const bId = activeBuilding.id;
-    const bRooms = shareholderRooms.filter((r) => r.buildingId === bId);
-    const bInvoices = shareholderInvoices.filter((inv) => inv.buildingId === bId);
-    const bReports = shareholderReports.filter((r) => r.buildingId === bId);
-    const bExpenses = shareholderExpenses.filter(
-      (e) => e.buildingId === bId
-    );
-
     const currentMonthKey = getCurrentMonthIso();
-    const leaseEndMonth =
-      activeBuilding.leaseEnd && /^\d{4}-\d{2}/.test(activeBuilding.leaseEnd)
-        ? activeBuilding.leaseEnd.slice(0, 7)
-        : '';
-    const isLeaseEnded = Boolean(leaseEndMonth && leaseEndMonth < currentMonthKey);
-
-    const monthKeySet = new Set<string>();
-    for (const r of bReports) {
-      if (/^\d{4}-\d{2}$/.test(r.monthKey)) monthKeySet.add(r.monthKey);
-    }
-    for (const inv of bInvoices) {
-      if (/^\d{4}-\d{2}$/.test(inv.monthKey)) monthKeySet.add(inv.monthKey);
-    }
-    for (const exp of bExpenses) {
-      const mKey = getExpenseMonthKey(exp);
-      if (/^\d{4}-\d{2}$/.test(mKey)) monthKeySet.add(mKey);
-    }
-    if (/^\d{4}-\d{2}$/.test(selectedMonth)) {
-      monthKeySet.add(selectedMonth);
-    }
-    if (!isLeaseEnded) {
-      monthKeySet.add(currentMonthKey);
-    }
-
-    const reportByMonth = new Map(bReports.map((r) => [r.monthKey, r]));
-    const sortedMonths = Array.from(monthKeySet).sort();
-
     let totalRevenue = 0;
     let totalExp = 0;
-    let periodCount = 0;
-    let firstMonthKey = '';
-    let lastMonthKey = '';
+    const activeMonthSet = new Set<string>();
+    let allEnded = true;
+    let latestLeaseEndMonth = '';
 
-    for (const mKey of sortedMonths) {
-      const isSelected = mKey === selectedMonth;
-      const rep = reportByMonth.get(mKey);
-      const baseRevenue = isSelected
-        ? revenueSummary.totalRevenue
-        : computeBuildingMonthlyRevenue(activeBuilding, bRooms, bInvoices, mKey).totalRevenue;
+    for (const b of targetBuildings) {
+      const bId = b.id;
+      const bRooms = shareholderRooms.filter((r) => r.buildingId === bId);
+      const bInvoices = shareholderInvoices.filter((inv) => inv.buildingId === bId);
+      const bReports = shareholderReports.filter((r) => r.buildingId === bId);
+      const bExpenses = shareholderExpenses.filter((e) => e.buildingId === bId);
 
-      let mRevenue = baseRevenue;
-      let mExpenses = 0;
-      if (isSelected) {
-        mRevenue = effectiveMonthRevenue;
-        mExpenses = totalExpenses;
-      } else {
-        const repEntries = getShareholderReportEntries(rep);
-        const repSum = sumShareholderCashflowEntries(repEntries);
-        const monthLedger = getBuildingMonthCashflowSummary(
-          shareholderExpenses,
-          activeBuilding,
-          bInvoices,
-          mKey,
-          bRooms
-        );
-        let extraLedgerExp = 0;
-        (Object.keys(monthLedger.expenseByShareholderKey) as ShareholderExpenseKey[]).forEach(
-          (key) => {
-            const ledgerVal = monthLedger.expenseByShareholderKey[key] || 0;
-            const repVal = Math.max(0, Number(repSum.expenseByCategory[key]) || 0);
-            extraLedgerExp += Math.max(0, ledgerVal - repVal);
-          }
-        );
-        mRevenue = Math.max(
-          0,
-          baseRevenue + repSum.totalIncome + monthLedger.extraIncomeForShareholders
-        );
-        mExpenses = repSum.totalExpense + extraLedgerExp;
+      const leaseEndMonth =
+        b.leaseEnd && /^\d{4}-\d{2}/.test(b.leaseEnd) ? b.leaseEnd.slice(0, 7) : '';
+      const bEnded = Boolean(leaseEndMonth && leaseEndMonth < currentMonthKey);
+      if (!bEnded) allEnded = false;
+      if (leaseEndMonth && (!latestLeaseEndMonth || leaseEndMonth > latestLeaseEndMonth)) {
+        latestLeaseEndMonth = leaseEndMonth;
       }
 
-      if (mRevenue > 0 || mExpenses > 0 || Boolean(rep)) {
-        periodCount += 1;
-        if (!firstMonthKey) firstMonthKey = mKey;
-        lastMonthKey = mKey;
+      const monthKeySet = new Set<string>();
+      for (const r of bReports) {
+        if (/^\d{4}-\d{2}$/.test(r.monthKey)) monthKeySet.add(r.monthKey);
       }
-      totalRevenue += mRevenue;
-      totalExp += mExpenses;
+      for (const inv of bInvoices) {
+        if (/^\d{4}-\d{2}$/.test(inv.monthKey)) monthKeySet.add(inv.monthKey);
+      }
+      for (const exp of bExpenses) {
+        const mKey = getExpenseMonthKey(exp);
+        if (/^\d{4}-\d{2}$/.test(mKey)) monthKeySet.add(mKey);
+      }
+      if (/^\d{4}-\d{2}$/.test(selectedMonth)) {
+        monthKeySet.add(selectedMonth);
+      }
+      if (!bEnded) {
+        monthKeySet.add(currentMonthKey);
+      }
+
+      const reportByMonth = new Map(bReports.map((r) => [r.monthKey, r]));
+      const sortedMonths = Array.from(monthKeySet).sort();
+
+      for (const mKey of sortedMonths) {
+        const isSingleSelected = !isAllBuildingsMode && mKey === selectedMonth;
+        const rep = reportByMonth.get(mKey);
+
+        let mRevenue = 0;
+        let mExpenses = 0;
+        if (isSingleSelected) {
+          mRevenue = effectiveMonthRevenue;
+          mExpenses = totalExpenses;
+        } else {
+          const snap = computeBuildingMonthFinancials(b, mKey);
+          mRevenue = snap.monthRevenue;
+          mExpenses = snap.monthExpenses;
+        }
+
+        if (mRevenue > 0 || mExpenses > 0 || Boolean(rep)) {
+          activeMonthSet.add(mKey);
+        }
+        totalRevenue += mRevenue;
+        totalExp += mExpenses;
+      }
     }
 
+    const sortedActiveMonths = Array.from(activeMonthSet).sort();
     const totalProfit = totalRevenue - totalExp;
     const roiPercent = savedTotalCapital > 0 ? (totalProfit / savedTotalCapital) * 100 : null;
 
@@ -1033,28 +1345,120 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       totalRevenue,
       totalExpenses: totalExp,
       totalProfit,
-      periodCount,
-      firstMonthKey,
-      lastMonthKey,
-      isLeaseEnded,
-      leaseEndMonth,
+      periodCount: sortedActiveMonths.length,
+      firstMonthKey: sortedActiveMonths[0] || '',
+      lastMonthKey: sortedActiveMonths[sortedActiveMonths.length - 1] || '',
+      isLeaseEnded: !isAllBuildingsMode && allEnded && Boolean(latestLeaseEndMonth),
+      leaseEndMonth: latestLeaseEndMonth,
       roiPercent,
     };
   }, [
+    isAllBuildingsMode,
+    shareholderBuildings,
     activeBuilding,
     shareholderRooms,
     shareholderInvoices,
     shareholderReports,
     shareholderExpenses,
     selectedMonth,
-    revenueSummary.totalRevenue,
     effectiveMonthRevenue,
     totalExpenses,
     savedTotalCapital,
+    computeBuildingMonthFinancials,
   ]);
   const isCumulativeLoss = cumulativeStats.totalProfit < 0;
 
-  const profitRows = useMemo(() => {
+  type ProfitRowItem = BuildingShareholder & {
+    effectivePercentage: number;
+    shareAmount: number;
+    status: 'paid' | 'unpaid';
+    paidAt: string;
+    paidBuildingsCount?: number;
+    totalBuildingsCount?: number;
+  };
+
+  const profitRows = useMemo<ProfitRowItem[]>(() => {
+    if (isAllBuildingsMode) {
+      const map = new Map<
+        string,
+        {
+          userId: string;
+          fullName: string;
+          username: string;
+          contributedAmount: number;
+          shareAmount: number;
+          paidBuildingsCount: number;
+          totalBuildingsCount: number;
+          lastPaidAt: string;
+          addedAt: string;
+        }
+      >();
+      for (const b of shareholderBuildings) {
+        const bCapital = Math.max(0, Number(b.totalCapital) || 0);
+        const snap = computeBuildingMonthFinancials(b, selectedMonth);
+        const bPayouts = snap.report?.payouts || {};
+        for (const sh of b.shareholders || []) {
+          if (!sh.userId) continue;
+          const bPct =
+            bCapital > 0 ? calculateShareholderPercentage(sh.contributedAmount, bCapital) : 0;
+          const bShare = Math.round(snap.netProfit * (bPct / 100));
+          const payout = bPayouts[sh.id] || bPayouts[sh.userId];
+          const isPaid = payout?.status === 'paid';
+          const linkedAcc = accountById.get(sh.userId);
+          const existing = map.get(sh.userId);
+          if (existing) {
+            existing.contributedAmount += Math.max(0, Number(sh.contributedAmount) || 0);
+            existing.shareAmount += bShare;
+            existing.totalBuildingsCount += 1;
+            if (isPaid) {
+              existing.paidBuildingsCount += 1;
+              if (payout?.paidAt && (!existing.lastPaidAt || payout.paidAt > existing.lastPaidAt)) {
+                existing.lastPaidAt = payout.paidAt;
+              }
+            }
+          } else {
+            map.set(sh.userId, {
+              userId: sh.userId,
+              fullName: linkedAcc?.fullName || sh.fullName || sh.username || 'Cổ đông',
+              username: linkedAcc?.username || sh.username || '',
+              contributedAmount: Math.max(0, Number(sh.contributedAmount) || 0),
+              shareAmount: bShare,
+              paidBuildingsCount: isPaid ? 1 : 0,
+              totalBuildingsCount: 1,
+              lastPaidAt: isPaid ? payout?.paidAt || '' : '',
+              addedAt: sh.addedAt || '',
+            });
+          }
+        }
+      }
+      return Array.from(map.values())
+        .sort((a, b) => b.contributedAmount - a.contributedAmount || a.fullName.localeCompare(b.fullName, 'vi'))
+        .map((item) => {
+          const effectivePercentage =
+            savedTotalCapital > 0
+              ? calculateShareholderPercentage(item.contributedAmount, savedTotalCapital)
+              : 0;
+          return {
+            id: item.userId,
+            userId: item.userId,
+            fullName: item.fullName,
+            username: item.username,
+            contributedAmount: item.contributedAmount,
+            percentage: effectivePercentage,
+            effectivePercentage,
+            addedAt: item.addedAt,
+            shareAmount: item.shareAmount,
+            status:
+              item.totalBuildingsCount > 0 && item.paidBuildingsCount === item.totalBuildingsCount
+                ? ('paid' as const)
+                : ('unpaid' as const),
+            paidAt: item.lastPaidAt,
+            paidBuildingsCount: item.paidBuildingsCount,
+            totalBuildingsCount: item.totalBuildingsCount,
+          };
+        });
+    }
+
     const payouts = savedReport?.payouts || {};
     return shareholdersWithPct.map((s) => {
       const shareAmount = Math.round(netProfit * (s.effectivePercentage / 100));
@@ -1067,7 +1471,17 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
         paidAt: payout?.paidAt || '',
       };
     });
-  }, [shareholdersWithPct, netProfit, savedReport]);
+  }, [
+    isAllBuildingsMode,
+    shareholderBuildings,
+    computeBuildingMonthFinancials,
+    selectedMonth,
+    accountById,
+    savedTotalCapital,
+    shareholdersWithPct,
+    netProfit,
+    savedReport,
+  ]);
 
   const totalDistributed = useMemo(
     () => profitRows.reduce((sum, r) => sum + r.shareAmount, 0),
@@ -1077,6 +1491,91 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     () => profitRows.filter((r) => r.status === 'paid').length,
     [profitRows]
   );
+
+  // Period reconciliation status badge & formula explanation for Tổng lợi nhuận tháng + Chia lợi nhuận
+  const profitStatusMeta = useMemo(() => {
+    const estRev = isAllBuildingsMode
+      ? allBuildingsMonthAggregate?.estimatedRevenue || 0
+      : activeBuildingSnapshot?.estimated.revenue || 0;
+    const actRev = isAllBuildingsMode
+      ? allBuildingsMonthAggregate?.actualRevenue || 0
+      : activeBuildingSnapshot?.actual.revenue || 0;
+    const totalActiveRooms = isAllBuildingsMode
+      ? allBuildingsMonthAggregate?.activeRoomsCount || 0
+      : activeBuildingSnapshot?.activeRoomsCount || 0;
+
+    const allPayoutsDone =
+      profitRows.length > 0 &&
+      paidShareholderCount === profitRows.length &&
+      (effectiveMonthRevenue > 0 || totalExpenses > 0);
+
+    if (allPayoutsDone) {
+      return {
+        label: 'Đã chốt kỳ',
+        shortLabel: 'Đã chốt kỳ',
+        badgeClass: 'bg-emerald-50 border-emerald-200 text-emerald-700',
+        estRev,
+        actRev,
+      };
+    }
+    if (
+      totalActiveRooms === 0 &&
+      estRev === 0 &&
+      actRev === 0 &&
+      effectiveMonthRevenue === 0 &&
+      totalExpenses === 0
+    ) {
+      return {
+        label: 'Chưa phát sinh',
+        shortLabel: 'Chưa phát sinh',
+        badgeClass: 'bg-slate-100 border-slate-200 text-slate-600',
+        estRev,
+        actRev,
+      };
+    }
+    if (actRev === 0 && estRev > 0) {
+      return {
+        label: 'Tạm tính (chưa chốt thu)',
+        shortLabel: 'Tạm tính (chưa thu)',
+        badgeClass: 'bg-[#FEF3C7] border-[#F59E0B]/45 text-[#92400E]',
+        estRev,
+        actRev,
+      };
+    }
+    if (actRev === 0 && estRev === 0 && totalExpenses > 0) {
+      return {
+        label: 'Chưa có thu kỳ này',
+        shortLabel: 'Chưa có thu',
+        badgeClass: 'bg-rose-50 border-rose-200 text-rose-700',
+        estRev,
+        actRev,
+      };
+    }
+    if (estRev > actRev) {
+      return {
+        label: 'Tạm tính (thu một phần)',
+        shortLabel: 'Thu 1 phần',
+        badgeClass: 'bg-[#FEF3C7] border-[#F59E0B]/45 text-[#92400E]',
+        estRev,
+        actRev,
+      };
+    }
+    return {
+      label: 'Đã thu đủ (chờ chi)',
+      shortLabel: 'Đã thu đủ',
+      badgeClass: 'bg-[#E6F7F8] border-[#B2E5E8] text-[#0B8A93]',
+      estRev,
+      actRev,
+    };
+  }, [
+    isAllBuildingsMode,
+    allBuildingsMonthAggregate,
+    activeBuildingSnapshot,
+    profitRows.length,
+    paidShareholderCount,
+    effectiveMonthRevenue,
+    totalExpenses,
+  ]);
 
   // List of all unique shareholders across scoped buildings (used only by Super Admin picker)
   const portfolioInvestors = useMemo(() => {
@@ -1394,54 +1893,131 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     }
   };
 
+  const getShareholderMemberships = useCallback(
+    (userId: string) => {
+      const list: Array<{ building: Building; entry: BuildingShareholder }> = [];
+      for (const b of shareholderBuildings) {
+        const entry = (b.shareholders || []).find((s) => s.userId === userId);
+        if (entry) list.push({ building: b, entry });
+      }
+      return list;
+    },
+    [shareholderBuildings]
+  );
+
   const handleStartEditShareholder = (sh: BuildingShareholder) => {
+    if (!canManageShareholders) return;
+    if (!isAllBuildingsMode && activeBuilding) {
+      setEditBuildingId(activeBuilding.id);
+      setEditingShareholderId(sh.id);
+      setEditAmountInput(formatGroupedNumber(sh.contributedAmount));
+      setEditNote(sh.note || '');
+      return;
+    }
+    const memberships = getShareholderMemberships(sh.userId);
+    if (memberships.length === 0) return;
+    const first = memberships[0];
+    setEditBuildingId(first.building.id);
     setEditingShareholderId(sh.id);
-    setEditAmountInput(formatGroupedNumber(sh.contributedAmount));
-    setEditNote(sh.note || '');
+    setEditAmountInput(formatGroupedNumber(first.entry.contributedAmount));
+    setEditNote(first.entry.note || '');
+  };
+
+  const handleChangeEditBuilding = (userId: string, nextBuildingId: string) => {
+    setEditBuildingId(nextBuildingId);
+    const memberships = getShareholderMemberships(userId);
+    const picked = memberships.find((m) => m.building.id === nextBuildingId);
+    if (picked) {
+      setEditAmountInput(formatGroupedNumber(picked.entry.contributedAmount));
+      setEditNote(picked.entry.note || '');
+    }
   };
 
   const handleSaveEditShareholder = async (sh: BuildingShareholder) => {
-    if (!isSuperAdmin || !activeBuilding) return;
+    if (!canManageShareholders) return;
+    const targetBuilding = isAllBuildingsMode
+      ? shareholderBuildings.find((b) => b.id === editBuildingId) ||
+        getShareholderMemberships(sh.userId)[0]?.building ||
+        null
+      : activeBuilding;
+    if (!targetBuilding) return;
+
     const amount = parseGroupedNumber(editAmountInput);
     if (amount <= 0) {
       showToast('Số tiền góp vốn phải lớn hơn 0.');
       return;
     }
-    const nextList = shareholders.map((item) =>
-      item.id === sh.id
+    const targetCapital = Math.max(0, Number(targetBuilding.totalCapital) || 0);
+    const targetList = targetBuilding.shareholders || [];
+    const nextList = targetList.map((item) =>
+      item.id === sh.id || item.userId === sh.userId
         ? {
             ...item,
             contributedAmount: amount,
-            percentage: calculateShareholderPercentage(amount, savedTotalCapital),
+            percentage: calculateShareholderPercentage(amount, targetCapital),
             note: editNote.trim() || undefined,
           }
         : item
     );
     setSavingShareholder(true);
-    const ok = await saveBuildingShareholders(activeBuilding.id, savedTotalCapital, nextList);
+    const ok = await saveBuildingShareholders(targetBuilding.id, targetCapital, nextList);
     setSavingShareholder(false);
     if (ok) {
       setEditingShareholderId(null);
+      setEditBuildingId('');
     }
   };
 
   const handleDeleteShareholder = (sh: BuildingShareholder) => {
-    if (!isSuperAdmin || !activeBuilding) return;
-    const shortBuilding = activeBuilding.name.replace('Zin Home — ', '');
+    if (!canManageShareholders) return;
+    if (!isAllBuildingsMode && activeBuilding) {
+      const shortBuilding = activeBuilding.name.replace('Zin Home — ', '');
+      requestDelete({
+        title: 'Xóa cổ đông khỏi tòa nhà',
+        subtitle: `${shortBuilding} · Góp ${formatVND(sh.contributedAmount)}`,
+        description: (
+          <span>
+            Tài khoản <strong>{sh.fullName}</strong> sẽ bị gỡ khỏi danh sách cổ đông của tòa nhà{' '}
+            <strong>{shortBuilding}</strong> và không còn quyền xem dữ liệu cổ đông/lợi nhuận của
+            tòa nhà này.
+          </span>
+        ),
+        confirmText: sh.fullName.trim(),
+        onConfirm: async () => {
+          const nextList = shareholders.filter((item) => item.id !== sh.id);
+          await saveBuildingShareholders(activeBuilding.id, savedTotalCapital, nextList);
+        },
+      });
+      return;
+    }
+
+    const memberships = getShareholderMemberships(sh.userId);
+    if (memberships.length === 0) return;
+    const buildingNames = memberships
+      .map((m) => m.building.name.replace('Zin Home — ', ''))
+      .join(', ');
     requestDelete({
-      title: 'Xóa cổ đông khỏi tòa nhà',
-      subtitle: `${shortBuilding} · Góp ${formatVND(sh.contributedAmount)}`,
+      title:
+        memberships.length === 1
+          ? 'Xóa cổ đông khỏi tòa nhà'
+          : `Xóa cổ đông khỏi ${memberships.length} tòa nhà`,
+      subtitle: `${buildingNames} · Góp ${formatVND(sh.contributedAmount)}`,
       description: (
         <span>
-          Tài khoản <strong>{sh.fullName}</strong> sẽ bị gỡ khỏi danh sách cổ đông của tòa nhà{' '}
-          <strong>{shortBuilding}</strong> và không còn quyền xem dữ liệu cổ đông/lợi nhuận của tòa
-          nhà này.
+          Tài khoản <strong>{sh.fullName}</strong> sẽ bị gỡ khỏi danh sách cổ đông tại{' '}
+          <strong>{buildingNames}</strong> và hệ thống sẽ tự động tính lại tổng vốn, tỷ lệ % và
+          phân bổ lợi nhuận trên Cloud Firestore.
         </span>
       ),
       confirmText: sh.fullName.trim(),
       onConfirm: async () => {
-        const nextList = shareholders.filter((item) => item.id !== sh.id);
-        await saveBuildingShareholders(activeBuilding.id, savedTotalCapital, nextList);
+        for (const m of memberships) {
+          const bCapital = Math.max(0, Number(m.building.totalCapital) || 0);
+          const nextList = (m.building.shareholders || []).filter(
+            (item) => item.userId !== sh.userId && item.id !== m.entry.id
+          );
+          await saveBuildingShareholders(m.building.id, bCapital, nextList);
+        }
       },
     });
   };
@@ -1572,7 +2148,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   ) => {
     const resolvedBuilding = targetBuilding || activeBuilding;
     const resolvedMonthKey = targetMonthKey || selectedMonth;
-    if (!isSuperAdmin || !resolvedBuilding) return;
+    if (!canManageShareholders || !resolvedBuilding) return;
     const nextStatus = row.status === 'paid' ? 'unpaid' : 'paid';
     const shortBld = resolvedBuilding.name.replace('Zin Home — ', '');
     const monthLabel = formatMonthLabel(resolvedMonthKey);
@@ -1639,7 +2215,10 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     );
   }
 
-  if (lifecycleTab === 'archived' || (!activeBuilding && shareholderArchivedBuildings.length > 0)) {
+  if (
+    lifecycleTab === 'archived' ||
+    (!isAllBuildingsMode && !activeBuilding && shareholderArchivedBuildings.length > 0)
+  ) {
     return (
       <div className="max-w-full overflow-x-clip px-4 py-4 md:px-0 md:py-0 space-y-5">
         <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1796,7 +2375,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     );
   }
 
-  if (!activeBuilding) {
+  if (!isAllBuildingsMode && !activeBuilding) {
     return (
       <div className="max-w-full overflow-x-clip px-4 py-8 md:px-0 md:py-12">
         <div className="zin-card max-w-lg mx-auto p-6 sm:p-8 text-center space-y-3">
@@ -1812,8 +2391,10 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     );
   }
 
-  const shortBuildingName = activeBuilding.name.replace('Zin Home — ', '');
-  const buildingDistrict = getEffectiveBuildingDistrict(activeBuilding);
+  const shortBuildingName = isAllBuildingsMode
+    ? `Tất cả (${shareholderBuildings.length} tòa nhà)`
+    : activeBuilding!.name.replace('Zin Home — ', '');
+  const buildingDistrict = isAllBuildingsMode ? '' : getEffectiveBuildingDistrict(activeBuilding!);
   const currentMonthIso = getCurrentMonthIso();
   const capitalDiff = totalContributed - savedTotalCapital;
   const progressWidth = Math.min(100, Math.max(0, totalPercent));
@@ -2935,17 +3516,16 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             </label>
             <select
               id="sh-building-select"
-              value={activeBuilding.id}
+              value={isAllBuildingsMode ? 'all' : activeBuilding?.id || ''}
               onChange={(e) => setSelectedBuildingId(e.target.value)}
               className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/70 text-sm font-semibold text-[#0F292E] focus:outline-none focus:ring-2 focus:ring-[#0FA9B3] focus:bg-white"
             >
+              <option value="all">Tất cả ({allUniqueShareholderCount})</option>
               {shareholderBuildings.map((b) => {
-                const dist = getEffectiveBuildingDistrict(b);
                 const count = b.shareholders?.length || 0;
                 return (
                   <option key={b.id} value={b.id}>
-                    {dist ? `[${dist}] ` : ''}
-                    {b.name.replace('Zin Home — ', '')} ({count} cổ đông)
+                    {b.name.replace('Zin Home — ', '')} ({count})
                   </option>
                 );
               })}
@@ -3000,19 +3580,80 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           </div>
         </div>
 
-        {/* Active Building Metadata Strip */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2.5 border-t border-slate-100 text-xs text-slate-600">
-          <span className="font-bold text-[#0F292E]">{shortBuildingName}</span>
-          {buildingDistrict && (
-            <span className="px-2 py-0.5 rounded-lg bg-[#E6F7F8] text-[#0B8A93] font-semibold">
-              {buildingDistrict}
-            </span>
-          )}
-          {activeBuilding.address && (
-            <span className="text-slate-500 truncate max-w-full sm:max-w-md">
-              {activeBuilding.address}
-            </span>
-          )}
+        {/* Active Building Metadata Strip + Profit Reconciliation Mode Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 text-xs text-slate-600 min-w-0">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+            <span className="font-bold text-[#0F292E] truncate">{shortBuildingName}</span>
+            {isAllBuildingsMode ? (
+              <span className="text-slate-500 truncate">
+                Gộp toàn bộ các tòa nhà được phép xem
+              </span>
+            ) : (
+              <>
+                {buildingDistrict && (
+                  <span className="px-2 py-0.5 rounded-lg bg-[#E6F7F8] text-[#0B8A93] font-semibold">
+                    {buildingDistrict}
+                  </span>
+                )}
+                {activeBuilding?.address && (
+                  <span className="text-slate-500 truncate max-w-full sm:max-w-xs">
+                    {activeBuilding.address}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap shrink-0 max-w-full">
+            <div
+              className="inline-flex items-center p-0.5 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] shrink-0"
+              role="group"
+              aria-label="Chế độ tính lợi nhuận tháng"
+            >
+              <button
+                type="button"
+                onClick={() => handleChangeProfitMode('estimated')}
+                aria-pressed={profitMode === 'estimated'}
+                className={`min-h-[30px] px-2 sm:px-2.5 py-0.5 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                  profitMode === 'estimated'
+                    ? 'bg-[#0FA9B3] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-[#0F292E]'
+                }`}
+              >
+                Tạm tính
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeProfitMode('actual')}
+                aria-pressed={profitMode === 'actual'}
+                className={`min-h-[30px] px-2 sm:px-2.5 py-0.5 rounded-lg text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                  profitMode === 'actual'
+                    ? 'bg-[#F59E0B] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-[#0F292E]'
+                }`}
+              >
+                Thực thu - Thực chi
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowReconciliation((prev) => !prev)}
+              aria-expanded={showReconciliation}
+              className={`min-h-[32px] px-2.5 py-1 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap transition-colors ${
+                showReconciliation
+                  ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0B8A93]'
+                  : 'bg-white border-[#D9EFF1] text-slate-600 hover:bg-[#F4FAFB]'
+              }`}
+            >
+              <span>Đối soát</span>
+              {showReconciliation ? (
+                <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+              )}
+            </button>
+          </div>
         </div>
       </section>
 
@@ -3033,18 +3674,26 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
               {formatVND(savedTotalCapital)}
             </p>
             <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-              {shareholders.length} cổ đông · Đã góp{' '}
+              {isAllBuildingsMode ? allUniqueShareholderCount : shareholders.length} cổ đông · Đã góp{' '}
               <span className="font-semibold text-[#0B8A93]">{formatPercent(totalPercent)}</span>
             </p>
           </div>
         </div>
 
         {/* 2. Tổng lợi nhuận tháng */}
-        <div className="zin-card p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-500 leading-snug">
-              Tổng lợi nhuận tháng
-            </span>
+        <div className="zin-card p-3.5 sm:p-4 flex flex-col justify-between gap-2 min-w-0">
+          <div className="flex items-start justify-between gap-1.5">
+            <div className="min-w-0 space-y-1">
+              <span className="text-xs font-medium text-slate-500 leading-snug block">
+                Tổng lợi nhuận tháng
+              </span>
+              <span
+                title={profitStatusMeta.label}
+                className={`inline-flex items-center px-1.5 py-0.5 rounded-md border text-[9px] sm:text-[10px] font-bold leading-tight max-w-full truncate ${profitStatusMeta.badgeClass}`}
+              >
+                {profitStatusMeta.shortLabel}
+              </span>
+            </div>
             <span
               className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
                 isLoss ? 'bg-rose-50 text-rose-600' : 'bg-[#E6F7F8] text-[#0FA9B3]'
@@ -3061,30 +3710,23 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             >
               {netProfit > 0 ? `+${formatVND(netProfit)}` : formatVND(netProfit)}
             </p>
-            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums flex items-center gap-1.5 flex-wrap">
-              <span
-                className={`font-semibold ${
-                  isLoss ? 'text-rose-600' : netProfit > 0 ? 'text-[#0B8A93]' : 'text-slate-600'
-                }`}
-              >
-                {isLoss ? 'Lỗ' : 'Lãi'} T{formatMonthLabel(selectedMonth)}
+            <button
+              type="button"
+              onClick={() => setShowReconciliation((prev) => !prev)}
+              className="mt-0.5 text-left w-full group min-w-0"
+              title="Bấm để xem đối soát chi tiết từng khoản thu/chi"
+            >
+              <span className="block text-[10px] sm:text-[11px] text-slate-500 tabular-nums truncate group-hover:text-[#0B8A93]">
+                {profitMode === 'actual'
+                  ? `Thực thu ${formatVND(effectiveMonthRevenue)} − Chi ${formatVND(totalExpenses)}`
+                  : `Thu ${formatVND(effectiveMonthRevenue)} − Chi ${formatVND(totalExpenses)}`}
               </span>
-              {autoLinkedBreakdown.total > 0 && (
-                <span className="text-slate-400">
-                  ·{' '}
-                  {autoLinkedBreakdown.rent > 0 && autoLinkedBreakdown.maintenance > 0
-                    ? 'gồm thuê HĐ & bảo trì'
-                    : autoLinkedBreakdown.rent > 0
-                      ? 'gồm thuê nhà HĐ'
-                      : 'gồm bảo trì'}
-                </span>
-              )}
-              {isExpensesDirty && (
-                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold text-[10px]">
-                  Chưa lưu
-                </span>
-              )}
-            </p>
+              <span className="block text-[10px] text-slate-400 tabular-nums truncate">
+                {profitMode === 'actual'
+                  ? `T${formatMonthLabel(selectedMonth)} · chỉ khoản đã thu/ghi nhận`
+                  : `T${formatMonthLabel(selectedMonth)} · Thu tự động − Chi phí kỳ`}
+              </span>
+            </button>
           </div>
         </div>
 
@@ -3169,20 +3811,399 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
         </div>
       </section>
 
+      {/* Expandable Monthly Reconciliation Panel */}
+      {showReconciliation && (
+        <section className="zin-card p-3.5 sm:p-4 space-y-3 min-w-0 border border-[#B2E5E8]">
+          <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-[#0F292E] flex items-center gap-1.5 flex-wrap">
+                <span>Đối soát Thu – Chi tháng {formatMonthLabel(selectedMonth)}</span>
+                <span
+                  className={`inline-flex items-center px-1.5 py-0.5 rounded-md border text-[10px] font-bold leading-tight ${profitStatusMeta.badgeClass}`}
+                >
+                  {profitStatusMeta.label}
+                </span>
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                {isAllBuildingsMode
+                  ? 'Bấm vào từng tòa nhà để xem chi tiết từng dòng thu/chi tự động và hóa đơn đã thu.'
+                  : 'So sánh trực tiếp giữa số Tạm tính (tự động từ phòng/hợp đồng) và Thực thu - Thực chi đã ghi nhận.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowReconciliation(false)}
+              className="w-7 h-7 rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-500 flex items-center justify-center shrink-0"
+              aria-label="Đóng đối soát"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {isAllBuildingsMode && allBuildingsMonthAggregate ? (
+            <div className="rounded-xl border border-[#B2E5E8] overflow-x-auto bg-white min-w-0">
+              <table className="w-full text-[11px] sm:text-xs border-collapse min-w-[520px]">
+                <thead>
+                  <tr className="bg-[#E6F7F8] text-[#0B8A93] text-left">
+                    <th className="px-2.5 py-2 border-b border-[#B2E5E8] font-bold">Tòa nhà</th>
+                    <th className="px-2 py-2 border-b border-[#B2E5E8] font-bold text-right">Thu tạm tính</th>
+                    <th className="px-2 py-2 border-b border-[#B2E5E8] font-bold text-right">Thực thu</th>
+                    <th className="px-2 py-2 border-b border-[#B2E5E8] font-bold text-right">Chi ({profitMode === 'actual' ? 'Thực' : 'Tạm tính'})</th>
+                    <th className="px-2.5 py-2 border-b border-[#B2E5E8] font-bold text-right">Lãi / Lỗ</th>
+                    <th className="px-2 py-2 border-b border-[#B2E5E8] font-bold text-center">Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 tabular-nums">
+                  {allBuildingsMonthAggregate.buildingBreakdownRows.map((item) => {
+                    const rowStatus =
+                      item.shareholdersCount > 0 &&
+                      item.paidShareholdersCount === item.shareholdersCount &&
+                      (item.displayRevenue > 0 || item.displayExpenses > 0)
+                        ? { label: 'Đã chốt kỳ', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' }
+                        : item.actualRevenue === 0 && item.estimatedRevenue > 0
+                          ? { label: 'Chưa thu', cls: 'bg-[#FEF3C7] text-[#92400E] border-[#F59E0B]/45' }
+                          : item.actualRevenue === 0 && item.estimatedRevenue === 0 && item.displayExpenses === 0
+                            ? { label: 'Trống', cls: 'bg-slate-100 text-slate-600 border-slate-200' }
+                            : item.estimatedRevenue > item.actualRevenue
+                              ? { label: 'Thu 1 phần', cls: 'bg-[#FEF3C7] text-[#92400E] border-[#F59E0B]/45' }
+                              : { label: 'Đã thu đủ', cls: 'bg-[#E6F7F8] text-[#0B8A93] border-[#B2E5E8]' };
+                    return (
+                      <tr
+                        key={item.building.id}
+                        onClick={() => setSelectedBuildingId(item.building.id)}
+                        className="hover:bg-[#F4FAFB] cursor-pointer transition-colors"
+                      >
+                        <td className="px-2.5 py-2 font-bold text-[#0F292E] whitespace-nowrap">
+                          {item.shortName}{' '}
+                          <span className="text-[10px] font-medium text-slate-400">
+                            ({item.paidCount}/{item.activeRoomsCount}p)
+                          </span>
+                        </td>
+                        <td className="px-2 py-2 text-right text-slate-700 whitespace-nowrap">
+                          {formatVND(item.estimatedRevenue)}
+                        </td>
+                        <td className="px-2 py-2 text-right font-semibold text-[#0B8A93] whitespace-nowrap">
+                          {formatVND(item.actualRevenue)}
+                        </td>
+                        <td className="px-2 py-2 text-right text-slate-700 whitespace-nowrap">
+                          {formatVND(item.displayExpenses)}
+                        </td>
+                        <td
+                          className={`px-2.5 py-2 text-right font-bold whitespace-nowrap ${
+                            item.displayProfit < 0
+                              ? 'text-rose-600'
+                              : item.displayProfit > 0
+                                ? 'text-[#0FA9B3]'
+                                : 'text-slate-500'
+                          }`}
+                        >
+                          {item.displayProfit > 0 ? `+${formatVND(item.displayProfit)}` : formatVND(item.displayProfit)}
+                        </td>
+                        <td className="px-2 py-2 text-center whitespace-nowrap">
+                          <span className={`inline-flex px-1.5 py-0.5 rounded border text-[10px] font-semibold ${rowStatus.cls}`}>
+                            {rowStatus.label}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-[#F4FAFB] border-t border-[#B2E5E8] font-bold tabular-nums">
+                    <td className="px-2.5 py-2 text-[#0F292E]">Tổng cộng</td>
+                    <td className="px-2 py-2 text-right text-[#0F292E] whitespace-nowrap">
+                      {formatVND(allBuildingsMonthAggregate.estimatedRevenue)}
+                    </td>
+                    <td className="px-2 py-2 text-right text-[#0B8A93] whitespace-nowrap">
+                      {formatVND(allBuildingsMonthAggregate.actualRevenue)}
+                    </td>
+                    <td className="px-2 py-2 text-right text-[#0F292E] whitespace-nowrap">
+                      {formatVND(allBuildingsMonthAggregate.totalExpenses)}
+                    </td>
+                    <td
+                      className={`px-2.5 py-2 text-right whitespace-nowrap ${
+                        netProfit < 0 ? 'text-rose-600' : netProfit > 0 ? 'text-[#0FA9B3]' : 'text-slate-600'
+                      }`}
+                    >
+                      {netProfit > 0 ? `+${formatVND(netProfit)}` : formatVND(netProfit)}
+                    </td>
+                    <td className="px-2 py-2 text-center text-[10px] text-slate-500">
+                      {profitMode === 'actual' ? 'Thực tế' : 'Tạm tính'}
+                    </td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          ) : activeBuildingSnapshot ? (
+            (() => {
+              const l = activeBuildingSnapshot.ledger;
+              const rows: Array<{
+                key: string;
+                kind: 'income' | 'expense';
+                label: string;
+                note: string;
+                badge?: string;
+                estimated: number;
+                actual: number;
+              }> = [
+                {
+                  key: 'room_rent',
+                  kind: 'income',
+                  label: 'Thu tiền phòng',
+                  note: l.autoRoomRent.note,
+                  badge: l.autoRoomRent.isOverridden ? 'Ghi đè' : 'Tự động',
+                  estimated: l.autoRoomRent.amount,
+                  actual: l.autoRoomRent.paidInInvoices,
+                },
+                {
+                  key: 'elec_inc',
+                  kind: 'income',
+                  label: 'Thu tiền điện',
+                  note: l.autoElectricity.note || 'Chưa có chỉ số chốt điện',
+                  badge: l.autoElectricity.isOverridden ? 'Ghi đè' : 'Tự động',
+                  estimated: l.autoElectricity.amount,
+                  actual: l.autoElectricity.paidElecInInvoices,
+                },
+                {
+                  key: 'svc_inc',
+                  kind: 'income',
+                  label: 'Phí dịch vụ',
+                  note: l.autoServiceFee.note,
+                  badge: l.autoServiceFee.isOverridden ? 'Ghi đè' : 'Tự động',
+                  estimated: l.autoServiceFee.amount,
+                  actual: l.autoServiceFee.paidInInvoices,
+                },
+                {
+                  key: 'pkg_inc',
+                  kind: 'income',
+                  label: 'Phí xe',
+                  note: l.autoParkingFee.note,
+                  badge: l.autoParkingFee.isOverridden ? 'Ghi đè' : 'Tự động',
+                  estimated: l.autoParkingFee.amount,
+                  actual: l.autoParkingFee.paidInInvoices,
+                },
+                {
+                  key: 'wtr_inc',
+                  kind: 'income',
+                  label: 'Thu tiền nước',
+                  note: l.autoWaterFee.note,
+                  badge: l.autoWaterFee.isOverridden ? 'Ghi đè' : 'Tự động',
+                  estimated: l.autoWaterFee.amount,
+                  actual: l.autoWaterFee.paidInInvoices,
+                },
+                ...(l.manualIncomeTotal > 0 || activeBuildingSnapshot.entrySum.totalIncome > 0
+                  ? [
+                      {
+                        key: 'manual_inc',
+                        kind: 'income' as const,
+                        label: 'Khoản thu nhập tay',
+                        note: `${l.manualIncomeRows.length} dòng thu sổ Thu – Chi`,
+                        badge: 'Nhập tay',
+                        estimated: l.manualIncomeTotal + activeBuildingSnapshot.entrySum.totalIncome,
+                        actual: l.manualIncomeTotal + activeBuildingSnapshot.entrySum.totalIncome,
+                      },
+                    ]
+                  : []),
+                {
+                  key: 'master_rent',
+                  kind: 'expense',
+                  label: 'Phí thuê mặt bằng',
+                  note: l.autoMasterRent.cycleLabel || 'Theo chu kỳ HĐ tòa nhà',
+                  badge: l.autoMasterRent.isOverridden ? 'Ghi đè' : 'Hợp đồng',
+                  estimated: l.autoMasterRent.effectiveAmount,
+                  actual: activeBuildingSnapshot.hasRealCashActivity
+                    ? l.autoMasterRent.effectiveAmount
+                    : 0,
+                },
+                {
+                  key: 'elec_bill',
+                  kind: 'expense',
+                  label: 'Chi điện',
+                  note: l.electricityBillManual.isSaved ? 'Đã lưu cuối tháng' : 'Chưa nhập cuối tháng',
+                  badge: l.electricityBillManual.isSaved ? 'Đã lưu' : 'Chưa nhập',
+                  estimated: l.electricityBillAmount,
+                  actual: l.electricityBillManual.isSaved ? l.electricityBillAmount : 0,
+                },
+                {
+                  key: 'mgmt_fee',
+                  kind: 'expense',
+                  label: 'Phí quản lý hộ',
+                  note: l.propertyManagementFeeManual.isSaved ? 'Đã lưu cuối tháng' : 'Chưa nhập cuối tháng',
+                  badge: l.propertyManagementFeeManual.isSaved ? 'Đã lưu' : 'Chưa nhập',
+                  estimated: l.propertyManagementFeeAmount,
+                  actual: l.propertyManagementFeeManual.isSaved ? l.propertyManagementFeeAmount : 0,
+                },
+                ...(l.maintenanceTotal > 0
+                  ? [
+                      {
+                        key: 'maint',
+                        kind: 'expense' as const,
+                        label: 'Sửa chữa / Bảo trì',
+                        note: `${l.maintenanceAutoRows.length} dòng bảo trì trong kỳ`,
+                        badge: 'Bảo trì',
+                        estimated: l.maintenanceTotal,
+                        actual: l.maintenanceTotal,
+                      },
+                    ]
+                  : []),
+                ...(l.manualExpenseTotal > 0
+                  ? [
+                      {
+                        key: 'manual_exp',
+                        kind: 'expense' as const,
+                        label: 'Chi nhập tay khác',
+                        note: `${l.manualExpenseRows.length} dòng chi trong sổ Thu – Chi`,
+                        badge: 'Nhập tay',
+                        estimated: l.manualExpenseTotal,
+                        actual: l.manualExpenseTotal,
+                      },
+                    ]
+                  : []),
+              ];
+              return (
+                <div className="rounded-xl border border-[#B2E5E8] overflow-x-auto bg-white min-w-0">
+                  <table className="w-full text-[11px] sm:text-xs border-collapse min-w-[460px]">
+                    <thead>
+                      <tr className="bg-[#E6F7F8] text-[#0B8A93] text-left">
+                        <th className="px-2.5 py-2 border-b border-[#B2E5E8] font-bold">Hạng mục</th>
+                        <th className="px-2 py-2 border-b border-[#B2E5E8] font-bold text-right">Tạm tính</th>
+                        <th className="px-2.5 py-2 border-b border-[#B2E5E8] font-bold text-right">Thực thu / chi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 tabular-nums">
+                      {rows.map((r) => (
+                        <tr key={r.key} className={r.kind === 'income' ? 'bg-[#E6F7F8]/15' : 'bg-white'}>
+                          <td className="px-2.5 py-1.5 min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`text-[9px] px-1 py-px rounded font-bold border ${
+                                  r.badge === 'Ghi đè'
+                                    ? 'bg-[#FEF3C7] text-[#92400E] border-[#F59E0B]/45'
+                                    : r.kind === 'income'
+                                      ? 'bg-[#E6F7F8] text-[#0B8A93] border-[#B2E5E8]'
+                                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                                }`}
+                              >
+                                {r.badge}
+                              </span>
+                              <span className="font-semibold text-[#0F292E]">{r.label}</span>
+                            </div>
+                            <p className="text-[10px] text-slate-500 truncate max-w-[260px] mt-0.5">
+                              {r.note}
+                            </p>
+                          </td>
+                          <td
+                            className={`px-2 py-1.5 text-right whitespace-nowrap font-semibold ${
+                              r.kind === 'income' ? 'text-[#0B8A93]' : 'text-slate-700'
+                            }`}
+                          >
+                            {r.kind === 'income' ? '+' : '-'}
+                            {formatVND(r.estimated)}
+                          </td>
+                          <td
+                            className={`px-2.5 py-1.5 text-right whitespace-nowrap font-bold ${
+                              r.actual === 0
+                                ? 'text-slate-400'
+                                : r.kind === 'income'
+                                  ? 'text-[#0FA9B3]'
+                                  : 'text-slate-800'
+                            }`}
+                          >
+                            {r.actual === 0 ? formatVND(0) : `${r.kind === 'income' ? '+' : '-'}${formatVND(r.actual)}`}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-[#F4FAFB] border-t border-[#B2E5E8] font-bold tabular-nums">
+                        <td className="px-2.5 py-2 text-[#0F292E]">Chênh lệch (Lãi / Lỗ)</td>
+                        <td
+                          className={`px-2 py-2 text-right whitespace-nowrap ${
+                            activeBuildingSnapshot.estimated.netProfit < 0
+                              ? 'text-rose-600'
+                              : 'text-[#0B8A93]'
+                          }`}
+                        >
+                          {activeBuildingSnapshot.estimated.netProfit > 0
+                            ? `+${formatVND(activeBuildingSnapshot.estimated.netProfit)}`
+                            : formatVND(activeBuildingSnapshot.estimated.netProfit)}
+                        </td>
+                        <td
+                          className={`px-2.5 py-2 text-right whitespace-nowrap ${
+                            activeBuildingSnapshot.actual.netProfit < 0
+                              ? 'text-rose-600'
+                              : 'text-[#0FA9B3]'
+                          }`}
+                        >
+                          {activeBuildingSnapshot.actual.netProfit > 0
+                            ? `+${formatVND(activeBuildingSnapshot.actual.netProfit)}`
+                            : formatVND(activeBuildingSnapshot.actual.netProfit)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              );
+            })()
+          ) : null}
+        </section>
+      )}
+
       {/* SECTION 1: Unified Capital, Shareholders & Monthly Profit Sharing */}
       <section className="zin-card p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
           <div className="min-w-0">
-            <h2 className="text-base sm:text-lg font-bold text-[#0F292E]">
-              1. Cổ đông & Chia lợi nhuận tháng {formatMonthLabel(selectedMonth)}
+            <h2 className="text-base sm:text-lg font-bold text-[#0F292E] flex items-center gap-2 flex-wrap">
+              <span>Cổ đông &amp; Chia lợi nhuận tháng {formatMonthLabel(selectedMonth)}</span>
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold leading-tight whitespace-nowrap ${profitStatusMeta.badgeClass}`}
+              >
+                {profitStatusMeta.label}
+              </span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Vốn góp, tỷ lệ sở hữu và lãi/lỗ được chia (Lợi nhuận cuối cùng × % góp vốn) · Bấm vào
-              tên cổ đông để xem thống kê từng căn nhà
+              {profitMode === 'actual'
+                ? 'Đang tính theo Thực thu − Thực chi đã ghi nhận trong kỳ · '
+                : 'Đang tính Tạm tính (Thu tự động/đã ghi nhận − Chi phí kỳ) · '}
+              Bấm vào tên cổ đông để xem chi tiết từng căn nhà
             </p>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto shrink-0">
+            {/* Compact View Mode Toggle: Thẻ / Lưới */}
+            <div
+              className="inline-flex items-center p-0.5 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] shrink-0"
+              role="group"
+              aria-label="Chế độ xem danh sách cổ đông"
+            >
+              <button
+                type="button"
+                onClick={() => handleChangeShareholderViewMode('card')}
+                aria-pressed={shareholderViewMode === 'card'}
+                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                  shareholderViewMode === 'card'
+                    ? 'bg-[#0FA9B3] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-[#0F292E]'
+                }`}
+              >
+                <Rows3 className="w-3.5 h-3.5 shrink-0" />
+                <span>Thẻ</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeShareholderViewMode('grid')}
+                aria-pressed={shareholderViewMode === 'grid'}
+                className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap ${
+                  shareholderViewMode === 'grid'
+                    ? 'bg-[#0FA9B3] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-[#0F292E]'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span>Lưới</span>
+              </button>
+            </div>
+
             {profitRows.length > 0 && (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] text-xs font-semibold text-[#0F292E] tabular-nums">
                 <CheckCircle2
@@ -3193,11 +4214,11 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                   }`}
                 />
                 <span>
-                  Đã chuyển khoản: {paidShareholderCount}/{profitRows.length} cổ đông
+                  Đã chi: {paidShareholderCount}/{profitRows.length}
                 </span>
               </span>
             )}
-            {isSuperAdmin && (
+            {isSuperAdmin && !isAllBuildingsMode && (
               <button
                 type="button"
                 onClick={() => {
@@ -3221,9 +4242,11 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                 htmlFor="sh-total-capital"
                 className="text-xs font-semibold text-[#0F292E] block"
               >
-                Tổng vốn đầu tư lấy nhà (VNĐ)
+                {isAllBuildingsMode
+                  ? `Tổng vốn đầu tư cộng gộp (${shareholderBuildings.length} tòa nhà)`
+                  : 'Tổng vốn đầu tư lấy nhà (VNĐ)'}
               </label>
-              {isSuperAdmin ? (
+              {isSuperAdmin && !isAllBuildingsMode ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="relative flex-1 min-w-[180px] max-w-xs">
                     <input
@@ -3256,9 +4279,16 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                   </button>
                 </div>
               ) : (
-                <p className="text-lg sm:text-xl font-bold text-[#0F292E] tabular-nums">
-                  {formatVND(savedTotalCapital)}
-                </p>
+                <div className="space-y-0.5">
+                  <p className="text-lg sm:text-xl font-bold text-[#0F292E] tabular-nums">
+                    {formatVND(savedTotalCapital)}
+                  </p>
+                  {isAllBuildingsMode && isSuperAdmin && (
+                    <p className="text-[11px] text-slate-500">
+                      Chọn 1 tòa nhà cụ thể ở trên để chỉnh tổng vốn, thêm/sửa cổ đông hoặc chốt chi trả.
+                    </p>
+                  )}
+                </div>
               )}
               {isCapitalDirty && (
                 <p className="text-[11px] text-amber-700">
@@ -3332,8 +4362,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           )}
         </div>
 
-        {/* Add Shareholder Inline Form (Super Admin only) */}
-        {isSuperAdmin && showAddForm && (
+        {/* Add Shareholder Inline Form (Super Admin only, single building mode) */}
+        {isSuperAdmin && !isAllBuildingsMode && showAddForm && (
           <form
             onSubmit={(e) => void handleAddShareholder(e)}
             className="rounded-2xl border-2 border-[#0FA9B3]/35 bg-white p-4 space-y-3.5"
@@ -3673,16 +4703,6 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           </div>
         )}
 
-        {isExpensesDirty && (
-          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-800 flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-[#F59E0B] shrink-0" />
-            <span>
-              Đang tạm tính theo chi phí vừa chỉnh sửa ở mục bên dưới. Hãy bấm{' '}
-              <strong>Lưu chi phí tháng</strong> để chốt số liệu lên Cloud.
-            </span>
-          </div>
-        )}
-
         {/* Unified Shareholders & Profit Sharing List */}
         {profitRows.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[#B2E5E8] bg-[#F4FAFB]/40 px-4 py-8 text-center space-y-1.5">
@@ -3697,126 +4717,512 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           </div>
         ) : (
           <>
-            {/* Mobile 2-Column Compact Shareholder Cards (all fields preserved) */}
-            <div className="md:hidden grid grid-cols-2 gap-2.5 min-w-0">
-              {profitRows.map((row) => {
-                const linkedAccount = accountById.get(row.userId);
-                const isMe = row.userId === activeAccount.id;
-                const isEditing = isSuperAdmin && editingShareholderId === row.id;
-                const linkedIsSuper = linkedAccount ? isSuperAdminAccount(linkedAccount) : false;
-                const isPaid = row.status === 'paid';
-                const isBusy = togglingPayoutId === `${activeBuilding.id}:${row.id}`;
+            {/* 'card' mode: 2-column compact cards matching reference 1000009566.jpg */}
+            {shareholderViewMode === 'card' && (
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 min-w-0">
+                {profitRows.map((row) => {
+                  const linkedAccount = accountById.get(row.userId);
+                  const isMe = row.userId === activeAccount.id;
+                  const memberships = isAllBuildingsMode
+                    ? getShareholderMemberships(row.userId)
+                    : [];
+                  const singleMembership =
+                    isAllBuildingsMode && memberships.length === 1 ? memberships[0] : null;
+                  const canToggleSinglePayout =
+                    canManageShareholders &&
+                    ((!isAllBuildingsMode && Boolean(activeBuilding)) || Boolean(singleMembership));
+                  const payoutBuilding = !isAllBuildingsMode
+                    ? activeBuilding
+                    : singleMembership?.building || null;
+                  const payoutRowId = singleMembership ? singleMembership.entry.id : row.id;
+                  const isEditing = canManageShareholders && editingShareholderId === row.id;
+                  const editTargetBuilding = isAllBuildingsMode
+                    ? memberships.find((m) => m.building.id === editBuildingId)?.building ||
+                      memberships[0]?.building ||
+                      null
+                    : activeBuilding;
+                  const editTargetCapital = Math.max(
+                    0,
+                    Number(editTargetBuilding?.totalCapital) || 0
+                  );
+                  const linkedIsSuper = linkedAccount ? isSuperAdminAccount(linkedAccount) : false;
+                  const isPaid = row.status === 'paid';
+                  const isBusy = Boolean(
+                    payoutBuilding && togglingPayoutId === `${payoutBuilding.id}:${payoutRowId}`
+                  );
+                  const buildingCount = visibleBuildingCountByUserId.get(row.userId) || 0;
+                  const roleBadgeText = linkedAccount
+                    ? linkedIsSuper
+                      ? 'Admin'
+                      : ACCOUNT_ROLE_META[linkedAccount.role]?.shortLabel || linkedAccount.role
+                    : 'TK đã xóa';
 
-                return (
-                  <div
-                    key={row.id}
-                    className={`min-w-0 rounded-2xl border p-2.5 flex flex-col justify-between gap-2 transition-colors overflow-hidden ${
-                      isEditing ? 'col-span-2' : ''
-                    } ${
-                      isMe
-                        ? 'border-[#0FA9B3]/60 bg-[#E6F7F8]/35'
-                        : 'border-[#D9EFF1] bg-white'
-                    }`}
-                  >
-                    {isEditing ? (
-                      <div className="space-y-3">
-                        <div className="flex items-center gap-2.5">
-                          <span className="w-8 h-8 rounded-xl bg-[#0FA9B3] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                            {getInitials(row.fullName)}
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-sm font-bold text-[#0F292E] truncate">
-                              {row.fullName}
-                            </p>
-                            <p className="text-xs text-slate-500">@{row.username}</p>
+                  return (
+                    <div
+                      key={row.id}
+                      className={`min-w-0 rounded-2xl border p-2.5 flex flex-col justify-between gap-2 transition-colors overflow-hidden ${
+                        isEditing ? 'col-span-2 md:col-span-3 lg:col-span-4' : ''
+                      } ${
+                        isMe
+                          ? 'border-[#0FA9B3]/60 bg-[#E6F7F8]/35'
+                          : 'border-[#D9EFF1] bg-white'
+                      }`}
+                    >
+                      {isEditing ? (
+                        <div className="space-y-3">
+                          <div className="flex items-center gap-2.5">
+                            <span className="w-8 h-8 rounded-xl bg-[#0FA9B3] text-white text-xs font-bold flex items-center justify-center shrink-0">
+                              {getInitials(row.fullName)}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-[#0F292E] truncate">
+                                {row.fullName}
+                              </p>
+                              <p className="text-xs text-slate-500">
+                                {row.username ? `@${row.username}` : 'Cổ đông góp vốn'}
+                              </p>
+                            </div>
                           </div>
-                        </div>
-                        <div className="space-y-2">
-                          <div className="relative">
+                          <div className="space-y-2">
+                            {isAllBuildingsMode && memberships.length > 0 && (
+                              <div className="space-y-1">
+                                <label className="text-[11px] font-semibold text-slate-600 block">
+                                  Chọn tòa nhà cần sửa vốn góp
+                                </label>
+                                <select
+                                  value={editTargetBuilding?.id || ''}
+                                  onChange={(e) =>
+                                    handleChangeEditBuilding(row.userId, e.target.value)
+                                  }
+                                  className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] text-xs font-semibold text-[#0F292E] focus:outline-none focus:ring-2 focus:ring-[#0FA9B3] focus:bg-white"
+                                >
+                                  {memberships.map((m) => (
+                                    <option key={m.building.id} value={m.building.id}>
+                                      {m.building.name.replace('Zin Home — ', '')} (
+                                      {formatVND(m.entry.contributedAmount)})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                            <div className="relative">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={editAmountInput}
+                                onChange={(e) =>
+                                  setEditAmountInput(
+                                    formatGroupedNumber(parseGroupedNumber(e.target.value))
+                                  )
+                                }
+                                placeholder="Số tiền góp vốn"
+                                className="w-full min-h-[40px] pl-3 pr-11 py-1.5 rounded-xl border border-[#0FA9B3] bg-white text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                              />
+                              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400">
+                                VNĐ
+                              </span>
+                            </div>
+                            {editTargetCapital > 0 && parseGroupedNumber(editAmountInput) > 0 && (
+                              <p className="text-[11px] text-[#0B8A93] font-medium tabular-nums">
+                                Tỷ lệ dự kiến:{' '}
+                                {formatPercent(
+                                  calculateShareholderPercentage(
+                                    parseGroupedNumber(editAmountInput),
+                                    editTargetCapital
+                                  )
+                                )}
+                              </p>
+                            )}
                             <input
                               type="text"
-                              inputMode="numeric"
-                              value={editAmountInput}
-                              onChange={(e) =>
-                                setEditAmountInput(
-                                  formatGroupedNumber(parseGroupedNumber(e.target.value))
-                                )
-                              }
-                              placeholder="Số tiền góp vốn"
-                              className="w-full min-h-[40px] pl-3 pr-11 py-1.5 rounded-xl border border-[#0FA9B3] bg-white text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                              value={editNote}
+                              onChange={(e) => setEditNote(e.target.value)}
+                              placeholder="Ghi chú (tùy chọn)"
+                              maxLength={200}
+                              className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
                             />
-                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400">
-                              VNĐ
-                            </span>
                           </div>
-                          {savedTotalCapital > 0 && parseGroupedNumber(editAmountInput) > 0 && (
-                            <p className="text-[11px] text-[#0B8A93] font-medium tabular-nums">
-                              Tỷ lệ dự kiến:{' '}
-                              {formatPercent(
-                                calculateShareholderPercentage(
-                                  parseGroupedNumber(editAmountInput),
-                                  savedTotalCapital
-                                )
-                              )}
-                            </p>
-                          )}
-                          <input
-                            type="text"
-                            value={editNote}
-                            onChange={(e) => setEditNote(e.target.value)}
-                            placeholder="Ghi chú (tùy chọn)"
-                            maxLength={200}
-                            className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
-                          />
-                        </div>
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditingShareholderId(null)}
-                            className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] text-xs font-semibold text-slate-600 hover:bg-[#F4FAFB]"
-                          >
-                            Hủy
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleSaveEditShareholder(row)}
-                            disabled={savingShareholder}
-                            className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-60"
-                          >
-                            {savingShareholder ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Check className="w-3.5 h-3.5" />
-                            )}
-                            <span>Lưu</span>
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        <div className="space-y-1.5 min-w-0">
-                          {/* Avatar + Name (clickable) + Role badge */}
-                          <div className="flex items-start gap-2 min-w-0">
+                          <div className="flex items-center justify-end gap-2">
                             <button
                               type="button"
-                              onClick={() => handleOpenShareholderDetail(row.userId, row.fullName)}
-                              aria-label={`Xem thống kê từng căn nhà của ${row.fullName}`}
-                              className={`w-7 h-7 rounded-lg text-[10px] font-bold flex items-center justify-center shrink-0 transition-transform active:scale-95 ${
-                                isMe
-                                  ? 'bg-[#0FA9B3] text-white'
-                                  : 'bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8] hover:bg-[#D4F1F3]'
-                              }`}
+                              onClick={() => {
+                                setEditingShareholderId(null);
+                                setEditBuildingId('');
+                              }}
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] text-xs font-semibold text-slate-600 hover:bg-[#F4FAFB]"
                             >
-                              {getInitials(row.fullName)}
+                              Hủy
                             </button>
-                            <div className="min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleSaveEditShareholder(row)}
+                              disabled={savingShareholder}
+                              className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-60"
+                            >
+                              {savingShareholder ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              <span>Lưu</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="space-y-1.5 min-w-0">
+                            {/* Avatar + Name (clickable) + Role badge */}
+                            <div className="flex items-start gap-2 min-w-0">
                               <button
                                 type="button"
                                 onClick={() =>
                                   handleOpenShareholderDetail(row.userId, row.fullName)
                                 }
-                                title={`Xem thống kê từng căn nhà (${visibleBuildingCountByUserId.get(row.userId) || 1} căn)`}
-                                className="w-full text-left text-xs font-bold text-[#0F292E] hover:text-[#0B8A93] leading-tight inline-flex items-center gap-0.5 min-w-0"
+                                aria-label={`Xem thống kê từng căn nhà của ${row.fullName}`}
+                                className={`w-7 h-7 rounded-lg text-[10px] font-bold flex items-center justify-center shrink-0 transition-transform active:scale-95 ${
+                                  isMe
+                                    ? 'bg-[#0FA9B3] text-white'
+                                    : 'bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8] hover:bg-[#D4F1F3]'
+                                }`}
+                              >
+                                {getInitials(row.fullName)}
+                              </button>
+                              <div className="min-w-0 flex-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleOpenShareholderDetail(row.userId, row.fullName)
+                                  }
+                                  title={`Xem thống kê từng căn nhà (${buildingCount || 1} căn)`}
+                                  className="w-full text-left text-xs font-bold text-[#0F292E] hover:text-[#0B8A93] leading-tight inline-flex items-center gap-0.5 min-w-0"
+                                >
+                                  <span className="truncate">{row.fullName}</span>
+                                  <ChevronRight className="w-3 h-3 text-[#0FA9B3] shrink-0" />
+                                </button>
+                                <div className="flex items-center gap-1 flex-wrap mt-0.5">
+                                  {isMe && (
+                                    <span className="px-1 py-0 rounded bg-[#0FA9B3] text-white text-[9px] font-semibold">
+                                      Bạn
+                                    </span>
+                                  )}
+                                  {canManageShareholders && (
+                                    <span
+                                      className={`px-1 py-0 rounded text-[9px] font-semibold truncate max-w-full ${
+                                        linkedAccount
+                                          ? 'bg-slate-100 text-slate-600'
+                                          : 'bg-rose-50 text-rose-700'
+                                      }`}
+                                    >
+                                      {roleBadgeText}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Subtitle: @username · số căn */}
+                            <p
+                              title={`${row.username ? `@${row.username}` : 'Cổ đông góp vốn'}${row.note ? ` · ${row.note}` : ''}`}
+                              className="text-[10px] text-slate-500 truncate tabular-nums"
+                            >
+                              {canManageShareholders && row.username
+                                ? `@${row.username}`
+                                : 'Cổ đông góp vốn'}
+                              {buildingCount >= 2 ? ` · ${buildingCount} căn` : ''}
+                              {row.note ? ` · ${row.note}` : ''}
+                            </p>
+
+                            {/* 3 slim rows: Lãi / Góp / Tỷ lệ */}
+                            <div
+                              className={`rounded-lg px-2 py-1 flex items-center justify-between gap-1 text-[10px] tabular-nums min-w-0 ${
+                                row.shareAmount < 0
+                                  ? 'bg-rose-50 border border-rose-200/80'
+                                  : 'bg-[#E6F7F8]/65 border border-[#B2E5E8]/80'
+                              }`}
+                            >
+                              <span className="text-slate-600 shrink-0">
+                                {row.shareAmount < 0 ? 'Lỗ' : 'Lãi'}
+                              </span>
+                              <span
+                                className={`text-[11px] font-bold truncate ${
+                                  row.shareAmount < 0 ? 'text-rose-600' : 'text-[#0B8A93]'
+                                }`}
+                              >
+                                {formatVND(row.shareAmount)}
+                              </span>
+                            </div>
+
+                            <div className="rounded-lg bg-[#F4FAFB] border border-[#D9EFF1]/80 px-2 py-1.5 space-y-0.5 text-[10px] tabular-nums min-w-0">
+                              <div className="flex items-center justify-between gap-1 min-w-0">
+                                <span className="text-slate-500 shrink-0">Góp</span>
+                                <span className="font-bold text-[#0F292E] truncate">
+                                  {formatVND(row.contributedAmount)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between gap-1 min-w-0">
+                                <span className="text-slate-500 shrink-0">Tỷ lệ</span>
+                                <span className="font-bold text-[#0B8A93] truncate">
+                                  {formatPercent(row.effectivePercentage)}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Footer: Status pill + compact Edit/Delete icons on the same row */}
+                          <div className="pt-1 border-t border-slate-100 flex items-center justify-between gap-1 min-w-0">
+                            <div className="min-w-0 overflow-hidden">
+                              {canToggleSinglePayout && payoutBuilding ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleTogglePayout(
+                                      {
+                                        id: payoutRowId,
+                                        fullName: row.fullName,
+                                        shareAmount: row.shareAmount,
+                                        status: row.status,
+                                      },
+                                      payoutBuilding
+                                    )
+                                  }
+                                  disabled={isBusy}
+                                  title={
+                                    isPaid && row.paidAt
+                                      ? `Đã chi lúc ${formatPaidAt(row.paidAt)}`
+                                      : undefined
+                                  }
+                                  className={`min-h-[24px] px-1.5 py-0.5 text-[9.5px] sm:text-[10px] rounded-lg border font-semibold inline-flex items-center gap-0.5 transition-colors disabled:opacity-60 whitespace-nowrap max-w-full ${
+                                    isPaid
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                                      : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                                  }`}
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                                  ) : isPaid ? (
+                                    <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                                  ) : (
+                                    <Clock className="w-2.5 h-2.5 shrink-0" />
+                                  )}
+                                  <span className="truncate">
+                                    {isPaid ? 'Đã chi' : 'Chưa chi'}
+                                  </span>
+                                </button>
+                              ) : (
+                                <span
+                                  className={`min-h-[24px] px-1.5 py-0.5 text-[9.5px] sm:text-[10px] rounded-lg border font-semibold inline-flex items-center gap-0.5 whitespace-nowrap max-w-full ${
+                                    isPaid
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                                  }`}
+                                >
+                                  {isPaid ? (
+                                    <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                                  ) : (
+                                    <Clock className="w-2.5 h-2.5 shrink-0" />
+                                  )}
+                                  <span className="truncate">
+                                    {isPaid ? 'Đã chi' : 'Chưa chi'}
+                                    {isAllBuildingsMode && (row.totalBuildingsCount || 0) >= 2
+                                      ? ` (${row.paidBuildingsCount || 0}/${row.totalBuildingsCount})`
+                                      : ''}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+
+                            {canManageShareholders && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditShareholder(row)}
+                                  aria-label={`Sửa góp vốn của ${row.fullName}`}
+                                  title="Sửa"
+                                  className="w-[22px] h-[22px] sm:w-6 sm:h-6 inline-flex items-center justify-center rounded-md border border-[#D9EFF1] text-slate-600 hover:bg-[#E6F7F8] hover:text-[#0B8A93] transition-colors shrink-0"
+                                >
+                                  <Edit3 className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteShareholder(row)}
+                                  aria-label={`Xóa cổ đông ${row.fullName}`}
+                                  title="Xóa"
+                                  className="w-[22px] h-[22px] sm:w-6 sm:h-6 inline-flex items-center justify-center rounded-md border border-rose-200 text-rose-600 hover:bg-rose-50 transition-colors shrink-0"
+                                >
+                                  <Trash2 className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* Full-width Tổng cộng summary strip */}
+                <div className="col-span-2 md:col-span-3 lg:col-span-4 rounded-2xl border border-[#B2E5E8] bg-[#F4FAFB] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs min-w-0">
+                  <div className="min-w-0">
+                    <p className="font-bold text-[#0F292E]">Tổng cộng</p>
+                    <p className="text-slate-600 tabular-nums truncate">
+                      {formatVND(totalContributed)} ·{' '}
+                      <strong className="text-[#0B8A93]">{formatPercent(totalPercent)}</strong>
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums mt-0.5 truncate">
+                      Đã chi: {paidShareholderCount}/{profitRows.length} cổ đông
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <p className="text-[10px] text-slate-500">Tổng phân bổ</p>
+                    <p
+                      className={`text-sm font-bold tabular-nums ${
+                        totalDistributed < 0 ? 'text-rose-600' : 'text-[#0F292E]'
+                      }`}
+                    >
+                      {formatVND(totalDistributed)}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 'grid' mode: Excel-style Spreadsheet Table across all viewports */}
+            {shareholderViewMode === 'grid' && (() => {
+              const showActionsCol = isSuperAdmin && !isAllBuildingsMode;
+              const totalCols = showActionsCol ? 6 : 5;
+              return (
+                <div className="overflow-x-auto max-h-[70vh] overflow-y-auto rounded-xl border border-[#B2E5E8] bg-white min-w-0">
+                  <table className="w-full min-w-[600px] text-left border-collapse text-xs">
+                    <thead className="sticky top-0 z-10">
+                      <tr className="bg-[#E6F7F8] text-[#0F292E] font-bold">
+                        <th className="sticky left-0 z-20 bg-[#E6F7F8] px-2.5 py-2 border-b border-r border-[#B2E5E8] whitespace-nowrap">
+                          Cổ đông
+                        </th>
+                        <th className="px-2.5 py-2 border-b border-r border-[#B2E5E8] text-right whitespace-nowrap">
+                          Vốn góp
+                        </th>
+                        <th className="px-2.5 py-2 border-b border-r border-[#B2E5E8] text-right whitespace-nowrap">
+                          Tỷ lệ %
+                        </th>
+                        <th className="px-2.5 py-2 border-b border-r border-[#B2E5E8] text-right whitespace-nowrap">
+                          {isLoss ? 'Lỗ tháng' : 'Lãi tháng'}
+                        </th>
+                        <th
+                          className={`px-2.5 py-2 border-b border-[#B2E5E8] text-center whitespace-nowrap ${
+                            showActionsCol ? 'border-r' : ''
+                          }`}
+                        >
+                          Trạng thái
+                        </th>
+                        {showActionsCol && (
+                          <th className="px-2 py-2 border-b border-[#B2E5E8] text-center whitespace-nowrap">
+                            Thao tác
+                          </th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody className="text-[#0F292E]">
+                      {profitRows.map((row, idx) => {
+                        const linkedAccount = accountById.get(row.userId);
+                        const isMe = row.userId === activeAccount.id;
+                        const canMutateRow = isSuperAdmin && !isAllBuildingsMode;
+                        const isEditing = canMutateRow && editingShareholderId === row.id;
+                        const linkedIsSuper = linkedAccount
+                          ? isSuperAdminAccount(linkedAccount)
+                          : false;
+                        const isPaid = row.status === 'paid';
+                        const isBusy = Boolean(
+                          activeBuilding && togglingPayoutId === `${activeBuilding.id}:${row.id}`
+                        );
+                        const rowBgClass = isMe
+                          ? 'bg-[#E6F7F8]/40'
+                          : idx % 2 === 1
+                            ? 'bg-[#F8FCFC]'
+                            : 'bg-white';
+                        const stickyBgClass = isMe
+                          ? 'bg-[#EEF9FA]'
+                          : idx % 2 === 1
+                            ? 'bg-[#F8FCFC]'
+                            : 'bg-white';
+                        const roleLabel = linkedAccount
+                          ? linkedIsSuper
+                            ? 'Admin'
+                            : ACCOUNT_ROLE_META[linkedAccount.role]?.shortLabel ||
+                              linkedAccount.role
+                          : 'TK đã xóa';
+
+                        if (isEditing) {
+                          return (
+                            <tr key={row.id} className="bg-[#E6F7F8]/50">
+                              <td colSpan={totalCols} className="px-2.5 py-2.5 border-b border-[#B2E5E8]">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-bold text-[#0F292E] whitespace-nowrap">
+                                    {row.fullName}
+                                  </span>
+                                  <div className="relative w-36">
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      value={editAmountInput}
+                                      onChange={(e) =>
+                                        setEditAmountInput(
+                                          formatGroupedNumber(parseGroupedNumber(e.target.value))
+                                        )
+                                      }
+                                      placeholder="Số tiền góp vốn"
+                                      className="w-full min-h-[34px] pl-2.5 pr-9 py-1 rounded-lg border border-[#0FA9B3] bg-white text-xs font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                                    />
+                                    <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400">
+                                      đ
+                                    </span>
+                                  </div>
+                                  <input
+                                    type="text"
+                                    value={editNote}
+                                    onChange={(e) => setEditNote(e.target.value)}
+                                    placeholder="Ghi chú"
+                                    maxLength={200}
+                                    className="flex-1 min-w-[120px] min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                                  />
+                                  <div className="flex items-center gap-1 ml-auto">
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingShareholderId(null)}
+                                      className="min-h-[32px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-[11px] font-semibold text-slate-600 hover:bg-[#F4FAFB]"
+                                    >
+                                      Hủy
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleSaveEditShareholder(row)}
+                                      disabled={savingShareholder}
+                                      className="min-h-[32px] px-3 py-1 rounded-lg bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-60"
+                                    >
+                                      {savingShareholder ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Check className="w-3 h-3" />
+                                      )}
+                                      <span>Lưu</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        }
+
+                        return (
+                          <tr key={row.id} className={`${rowBgClass} hover:bg-[#E6F7F8]/45 transition-colors`}>
+                            <td
+                              className={`sticky left-0 z-[5] ${stickyBgClass} px-2.5 py-2 border-b border-r border-[#D9EFF1] min-w-[140px] max-w-[200px]`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenShareholderDetail(row.userId, row.fullName)
+                                }
+                                className="w-full text-left font-bold text-[#0F292E] hover:text-[#0B8A93] inline-flex items-center gap-0.5 min-w-0"
                               >
                                 <span className="truncate">{row.fullName}</span>
                                 <ChevronRight className="w-3 h-3 text-[#0FA9B3] shrink-0" />
@@ -3827,444 +5233,148 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                     Bạn
                                   </span>
                                 )}
-                                {isSuperAdmin && linkedAccount && (
-                                  <span className="px-1 py-0 rounded bg-slate-100 text-slate-600 text-[9px] font-semibold truncate max-w-full">
-                                    {linkedIsSuper
-                                      ? 'Super Admin'
-                                      : ACCOUNT_ROLE_META[linkedAccount.role]?.shortLabel ||
-                                        linkedAccount.role}
+                                {isSuperAdmin && (
+                                  <span
+                                    className={`text-[10px] font-medium truncate ${
+                                      linkedAccount ? 'text-slate-500' : 'text-rose-600'
+                                    }`}
+                                  >
+                                    {roleLabel}
                                   </span>
                                 )}
-                                {isSuperAdmin && !linkedAccount && (
-                                  <span className="px-1 py-0 rounded bg-rose-50 text-rose-700 text-[9px] font-semibold">
-                                    TK đã xóa
+                                {!isSuperAdmin && (
+                                  <span className="text-[10px] text-slate-500">Cổ đông</span>
+                                )}
+                                {(visibleBuildingCountByUserId.get(row.userId) || 0) >= 2 && (
+                                  <span className="text-[10px] font-semibold text-[#0B8A93] tabular-nums">
+                                    · {visibleBuildingCountByUserId.get(row.userId)} căn
                                   </span>
                                 )}
                               </div>
-                            </div>
-                          </div>
-
-                          {/* @username / note */}
-                          <p
-                            title={`${row.username ? `@${row.username}` : 'Cổ đông góp vốn'}${row.note ? ` · ${row.note}` : ''}`}
-                            className="text-[10px] text-slate-500 truncate"
-                          >
-                            {isSuperAdmin && row.username
-                              ? `@${row.username}`
-                              : 'Cổ đông góp vốn'}
-                            {(visibleBuildingCountByUserId.get(row.userId) || 0) >= 2
-                              ? ` · ${visibleBuildingCountByUserId.get(row.userId)} căn`
-                              : ''}
-                            {row.note ? ` · ${row.note}` : ''}
-                          </p>
-
-                          {/* Profit / Loss this month */}
-                          <div
-                            className={`rounded-lg px-2 py-1 flex items-center justify-between gap-1 text-[10px] tabular-nums min-w-0 ${
-                              row.shareAmount < 0
-                                ? 'bg-rose-50 border border-rose-200/80'
-                                : 'bg-[#E6F7F8]/65 border border-[#B2E5E8]/80'
-                            }`}
-                          >
-                            <span className="text-slate-600 shrink-0">
-                              {row.shareAmount < 0 ? 'Lỗ' : 'Lãi'}
-                            </span>
-                            <span
-                              className={`text-[11px] font-bold truncate ${
-                                row.shareAmount < 0 ? 'text-rose-600' : 'text-[#0B8A93]'
+                            </td>
+                            <td className="px-2.5 py-2 border-b border-r border-[#D9EFF1] text-right font-medium text-slate-700 tabular-nums whitespace-nowrap">
+                              {formatVND(row.contributedAmount)}
+                            </td>
+                            <td className="px-2.5 py-2 border-b border-r border-[#D9EFF1] text-right font-semibold text-[#0B8A93] tabular-nums whitespace-nowrap">
+                              {formatPercent(row.effectivePercentage)}
+                            </td>
+                            <td
+                              className={`px-2.5 py-2 border-b border-r border-[#D9EFF1] text-right font-bold tabular-nums whitespace-nowrap ${
+                                row.shareAmount < 0 ? 'text-rose-600' : 'text-[#0FA9B3]'
                               }`}
                             >
                               {formatVND(row.shareAmount)}
-                            </span>
-                          </div>
-
-                          {/* Contributed Amount & Equity % */}
-                          <div className="rounded-lg bg-[#F4FAFB] border border-[#D9EFF1]/80 px-2 py-1.5 space-y-0.5 text-[10px] tabular-nums min-w-0">
-                            <div className="flex items-center justify-between gap-1 min-w-0">
-                              <span className="text-slate-500 shrink-0">Góp</span>
-                              <span className="font-bold text-[#0F292E] truncate">
-                                {formatVND(row.contributedAmount)}
-                              </span>
-                            </div>
-                            <div className="flex items-center justify-between gap-1 min-w-0">
-                              <span className="text-slate-500 shrink-0">Tỷ lệ</span>
-                              <span className="font-bold text-[#0B8A93] truncate">
-                                {formatPercent(row.effectivePercentage)}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-
-                        {/* Footer: Status badge + Edit/Delete buttons */}
-                        <div className="pt-1 border-t border-slate-100 flex items-center justify-between gap-1 min-w-0">
-                          <div className="min-w-0">
-                            {isSuperAdmin ? (
-                              <button
-                                type="button"
-                                onClick={() => handleTogglePayout(row)}
-                                disabled={isBusy}
-                                title={isPaid && row.paidAt ? `Đã chi lúc ${formatPaidAt(row.paidAt)}` : undefined}
-                                className={`min-h-[28px] px-1.5 py-0.5 rounded-lg border text-[10px] font-semibold inline-flex items-center gap-1 transition-colors disabled:opacity-60 whitespace-nowrap ${
-                                  isPaid
-                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
-                                    : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
-                                }`}
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                                ) : isPaid ? (
-                                  <CheckCircle2 className="w-3 h-3 shrink-0" />
-                                ) : (
-                                  <Clock className="w-3 h-3 shrink-0" />
-                                )}
-                                <span>{isPaid ? 'Đã chi' : 'Chưa chi'}</span>
-                              </button>
-                            ) : (
-                              <span
-                                className={`px-1.5 py-0.5 rounded-lg border text-[10px] font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
-                                  isPaid
-                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                    : 'bg-amber-50 border-amber-200 text-amber-800'
-                                }`}
-                              >
-                                {isPaid ? (
-                                  <CheckCircle2 className="w-3 h-3 shrink-0" />
-                                ) : (
-                                  <Clock className="w-3 h-3 shrink-0" />
-                                )}
-                                <span>{isPaid ? 'Đã chi' : 'Chưa chi'}</span>
-                              </span>
-                            )}
-                          </div>
-
-                          {isSuperAdmin && (
-                            <div className="flex items-center gap-1 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleStartEditShareholder(row)}
-                                aria-label={`Sửa góp vốn của ${row.fullName}`}
-                                title="Sửa"
-                                className="w-7 h-7 inline-flex items-center justify-center rounded-lg border border-[#D9EFF1] text-slate-600 hover:bg-[#E6F7F8] hover:text-[#0B8A93] transition-colors"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteShareholder(row)}
-                                aria-label={`Xóa cổ đông ${row.fullName}`}
-                                title="Xóa"
-                                className="w-7 h-7 inline-flex items-center justify-center rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition-colors"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                );
-              })}
-
-              {/* Mobile Total Summary Card (full width across 2 columns) */}
-              <div className="col-span-2 rounded-2xl border border-[#B2E5E8] bg-[#F4FAFB] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs min-w-0">
-                <div className="min-w-0">
-                  <p className="font-bold text-[#0F292E]">Tổng cộng</p>
-                  <p className="text-slate-600 tabular-nums truncate">
-                    {formatVND(totalContributed)} ·{' '}
-                    <strong className="text-[#0B8A93]">{formatPercent(totalPercent)}</strong>
-                  </p>
-                  <p className="text-[11px] text-slate-500 tabular-nums mt-0.5 truncate">
-                    Đã chuyển khoản: {paidShareholderCount}/{profitRows.length} cổ đông
-                  </p>
-                </div>
-                <div className="text-right shrink-0">
-                  <p className="text-[10px] text-slate-500">Tổng phân bổ</p>
-                  <p
-                    className={`text-sm font-bold tabular-nums ${
-                      totalDistributed < 0 ? 'text-rose-600' : 'text-[#0F292E]'
-                    }`}
-                  >
-                    {formatVND(totalDistributed)}
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Desktop Unified Table */}
-            <div className="hidden md:block overflow-x-auto rounded-2xl border border-[#D9EFF1]">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="bg-[#F4FAFB] border-b border-[#D9EFF1] text-xs font-semibold text-slate-600">
-                    <th className="px-4 py-3">Họ tên / Tài khoản</th>
-                    <th className="px-4 py-3 text-right">Số tiền góp</th>
-                    <th className="px-4 py-3 text-right">Tỷ lệ (%)</th>
-                    <th className="px-4 py-3 text-right">
-                      {isLoss
-                        ? `Lỗ T${formatMonthLabel(selectedMonth)}`
-                        : `Lợi nhuận T${formatMonthLabel(selectedMonth)}`}
-                    </th>
-                    <th className="px-4 py-3 text-right">Trạng thái chi trả</th>
-                    {isSuperAdmin && <th className="px-3 py-3 text-right">Thao tác</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {profitRows.map((row) => {
-                    const linkedAccount = accountById.get(row.userId);
-                    const isMe = row.userId === activeAccount.id;
-                    const isEditing = isSuperAdmin && editingShareholderId === row.id;
-                    const linkedIsSuper = linkedAccount ? isSuperAdminAccount(linkedAccount) : false;
-                    const isPaid = row.status === 'paid';
-                    const isBusy = togglingPayoutId === `${activeBuilding.id}:${row.id}`;
-
-                    if (isEditing) {
-                      return (
-                        <tr key={row.id} className="bg-[#E6F7F8]/40">
-                          <td colSpan={isSuperAdmin ? 6 : 5} className="px-4 py-3.5">
-                            <div className="flex flex-wrap items-center gap-3">
-                              <div className="flex items-center gap-2 min-w-[180px]">
-                                <span className="w-8 h-8 rounded-xl bg-[#0FA9B3] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                                  {getInitials(row.fullName)}
-                                </span>
-                                <div className="min-w-0">
-                                  <p className="text-sm font-bold text-[#0F292E] truncate">
-                                    {row.fullName}
-                                  </p>
-                                  <p className="text-xs text-slate-500">@{row.username}</p>
-                                </div>
-                              </div>
-                              <div className="relative w-48">
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  value={editAmountInput}
-                                  onChange={(e) =>
-                                    setEditAmountInput(
-                                      formatGroupedNumber(parseGroupedNumber(e.target.value))
-                                    )
-                                  }
-                                  placeholder="Số tiền góp vốn"
-                                  className="w-full min-h-[38px] pl-3 pr-11 py-1.5 rounded-xl border border-[#0FA9B3] bg-white text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
-                                />
-                                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400">
-                                  VNĐ
-                                </span>
-                              </div>
-                              <input
-                                type="text"
-                                value={editNote}
-                                onChange={(e) => setEditNote(e.target.value)}
-                                placeholder="Ghi chú (tùy chọn)"
-                                maxLength={200}
-                                className="flex-1 min-w-[160px] min-h-[38px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
-                              />
-                              <div className="flex items-center gap-1.5 ml-auto">
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingShareholderId(null)}
-                                  className="min-h-[36px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs font-semibold text-slate-600 hover:bg-[#F4FAFB]"
-                                >
-                                  Hủy
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleSaveEditShareholder(row)}
-                                  disabled={savingShareholder}
-                                  className="min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-60"
-                                >
-                                  {savingShareholder ? (
-                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  ) : (
-                                    <Check className="w-3.5 h-3.5" />
-                                  )}
-                                  <span>Lưu</span>
-                                </button>
-                              </div>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    }
-
-                    return (
-                      <tr key={row.id} className={isMe ? 'bg-[#E6F7F8]/35' : 'bg-white'}>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-2.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenShareholderDetail(row.userId, row.fullName)}
-                              aria-label={`Xem thống kê từng căn nhà của ${row.fullName}`}
-                              className={`w-8 h-8 rounded-xl text-xs font-bold flex items-center justify-center shrink-0 transition-transform active:scale-95 ${
-                                isMe
-                                  ? 'bg-[#0FA9B3] text-white'
-                                  : 'bg-[#E6F7F8] text-[#0B8A93] border border-[#B2E5E8] hover:bg-[#D4F1F3]'
+                            </td>
+                            <td
+                              className={`px-2 py-2 border-b border-[#D9EFF1] text-center whitespace-nowrap ${
+                                showActionsCol ? 'border-r' : ''
                               }`}
                             >
-                              {getInitials(row.fullName)}
-                            </button>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5 flex-wrap">
+                              {canMutateRow ? (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    handleOpenShareholderDetail(row.userId, row.fullName)
+                                  onClick={() => handleTogglePayout(row)}
+                                  disabled={isBusy}
+                                  title={
+                                    isPaid && row.paidAt
+                                      ? `Đã chi lúc ${formatPaidAt(row.paidAt)}`
+                                      : 'Bấm để đổi trạng thái chi'
                                   }
-                                  title={`Xem thống kê từng căn nhà (${visibleBuildingCountByUserId.get(row.userId) || 1} căn)`}
-                                  className="font-bold text-[#0F292E] hover:text-[#0B8A93] underline decoration-[#0FA9B3]/50 underline-offset-2 hover:decoration-[#0FA9B3] inline-flex items-center gap-0.5 text-left transition-colors"
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 transition-colors disabled:opacity-60 whitespace-nowrap ${
+                                    isPaid
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                                      : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                                  }`}
                                 >
-                                  <span>{row.fullName}</span>
-                                  <ChevronRight className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
+                                  {isBusy ? (
+                                    <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                                  ) : isPaid ? (
+                                    <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                                  ) : (
+                                    <Clock className="w-2.5 h-2.5 shrink-0" />
+                                  )}
+                                  <span>{isPaid ? 'Đã chi' : 'Chưa chi'}</span>
                                 </button>
-                                {isMe && (
-                                  <span className="px-1.5 py-0.5 rounded-md bg-[#0FA9B3] text-white text-[10px] font-semibold">
-                                    Bạn
+                              ) : (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 whitespace-nowrap ${
+                                    isPaid
+                                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                                  }`}
+                                >
+                                  {isPaid ? (
+                                    <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                                  ) : (
+                                    <Clock className="w-2.5 h-2.5 shrink-0" />
+                                  )}
+                                  <span>
+                                    {isPaid ? 'Đã chi' : 'Chưa chi'}
+                                    {isAllBuildingsMode && (row.totalBuildingsCount || 0) >= 2
+                                      ? ` (${row.paidBuildingsCount || 0}/${row.totalBuildingsCount})`
+                                      : ''}
                                   </span>
-                                )}
-                                {isSuperAdmin && linkedAccount && (
-                                  <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-semibold">
-                                    {linkedIsSuper
-                                      ? 'Super Admin'
-                                      : ACCOUNT_ROLE_META[linkedAccount.role]?.shortLabel ||
-                                        linkedAccount.role}
-                                  </span>
-                                )}
-                                {isSuperAdmin && !linkedAccount && (
-                                  <span className="px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-700 text-[10px] font-semibold">
-                                    TK đã xóa
-                                  </span>
-                                )}
-                              </div>
-                              <p className="text-xs text-slate-500">
-                                {isSuperAdmin && row.username
-                                  ? `@${row.username}`
-                                  : 'Cổ đông góp vốn'}
-                                {(visibleBuildingCountByUserId.get(row.userId) || 0) >= 2
-                                  ? ` · ${visibleBuildingCountByUserId.get(row.userId)} căn`
-                                  : ''}
-                                {row.note ? ` · ${row.note}` : ''}
-                              </p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-right font-medium text-slate-700 tabular-nums whitespace-nowrap">
-                          {formatVND(row.contributedAmount)}
-                        </td>
-                        <td className="px-4 py-3 text-right font-semibold text-[#0B8A93] tabular-nums whitespace-nowrap">
-                          {formatPercent(row.effectivePercentage)}
-                        </td>
-                        <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">
-                          <span
-                            className={`font-bold ${
-                              row.shareAmount < 0 ? 'text-rose-600' : 'text-[#0FA9B3]'
-                            }`}
-                          >
-                            {formatVND(row.shareAmount)}
-                          </span>
-                          {row.shareAmount < 0 && (
-                            <p className="text-[11px] font-medium text-rose-600">
-                              Lỗ theo tỷ lệ
-                            </p>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex flex-col items-end gap-0.5">
-                            {isSuperAdmin ? (
-                              <button
-                                type="button"
-                                onClick={() => handleTogglePayout(row)}
-                                disabled={isBusy}
-                                className={`min-h-[34px] px-3 py-1 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-60 ${
-                                  isPaid
-                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
-                                    : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
-                                }`}
-                              >
-                                {isBusy ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                ) : isPaid ? (
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Clock className="w-3.5 h-3.5" />
-                                )}
-                                <span>{isPaid ? 'Đã chuyển khoản' : 'Chưa chi'}</span>
-                              </button>
-                            ) : (
-                              <span
-                                className={`px-3 py-1 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 ${
-                                  isPaid
-                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                                    : 'bg-amber-50 border-amber-200 text-amber-800'
-                                }`}
-                              >
-                                {isPaid ? (
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Clock className="w-3.5 h-3.5" />
-                                )}
-                                <span>{isPaid ? 'Đã chuyển khoản' : 'Chưa chi'}</span>
-                              </span>
+                                </span>
+                              )}
+                            </td>
+                            {showActionsCol && (
+                              <td className="px-2 py-2 border-b border-[#D9EFF1] text-center whitespace-nowrap">
+                                <div className="inline-flex items-center justify-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditShareholder(row)}
+                                    aria-label={`Sửa góp vốn của ${row.fullName}`}
+                                    title="Sửa"
+                                    className="w-6 h-6 inline-flex items-center justify-center rounded border border-[#D9EFF1] bg-white text-slate-600 hover:bg-[#E6F7F8] hover:text-[#0B8A93] transition-colors"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteShareholder(row)}
+                                    aria-label={`Xóa cổ đông ${row.fullName}`}
+                                    title="Xóa"
+                                    className="w-6 h-6 inline-flex items-center justify-center rounded border border-rose-200 bg-white text-rose-600 hover:bg-rose-50 transition-colors"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              </td>
                             )}
-                            {isPaid && row.paidAt && (
-                              <span className="text-[10px] text-slate-400 tabular-nums">
-                                {formatPaidAt(row.paidAt)}
-                              </span>
-                            )}
-                          </div>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="bg-[#F4FAFB] font-bold text-[#0F292E]">
+                        <td className="sticky left-0 z-[5] bg-[#F4FAFB] px-2.5 py-2 border-t border-r border-[#B2E5E8] whitespace-nowrap">
+                          Tổng cộng
                         </td>
-                        {isSuperAdmin && (
-                          <td className="px-3 py-3 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() => handleStartEditShareholder(row)}
-                                aria-label={`Sửa góp vốn của ${row.fullName}`}
-                                title="Sửa số tiền góp"
-                                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-[#D9EFF1] text-slate-600 hover:bg-[#E6F7F8] hover:text-[#0B8A93] transition-colors"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteShareholder(row)}
-                                aria-label={`Xóa cổ đông ${row.fullName}`}
-                                title="Xóa cổ đông"
-                                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 transition-colors"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        )}
+                        <td className="px-2.5 py-2 border-t border-r border-[#B2E5E8] text-right tabular-nums whitespace-nowrap">
+                          {formatVND(totalContributed)}
+                        </td>
+                        <td className="px-2.5 py-2 border-t border-r border-[#B2E5E8] text-right text-[#0B8A93] tabular-nums whitespace-nowrap">
+                          {formatPercent(totalPercent)}
+                        </td>
+                        <td
+                          className={`px-2.5 py-2 border-t border-r border-[#B2E5E8] text-right tabular-nums whitespace-nowrap ${
+                            totalDistributed < 0 ? 'text-rose-600' : 'text-[#0F292E]'
+                          }`}
+                        >
+                          {formatVND(totalDistributed)}
+                        </td>
+                        <td
+                          colSpan={showActionsCol ? 2 : 1}
+                          className="px-2.5 py-2 border-t border-[#B2E5E8] text-center text-[11px] font-semibold text-slate-600 tabular-nums whitespace-nowrap"
+                        >
+                          Đã chi: {paidShareholderCount}/{profitRows.length}
+                        </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-                <tfoot>
-                  <tr className="bg-[#F4FAFB] border-t border-[#D9EFF1] text-sm font-bold text-[#0F292E]">
-                    <td className="px-4 py-3">Tổng cộng</td>
-                    <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">
-                      {formatVND(totalContributed)}
-                    </td>
-                    <td className="px-4 py-3 text-right text-[#0B8A93] tabular-nums whitespace-nowrap">
-                      {formatPercent(totalPercent)}
-                    </td>
-                    <td
-                      className={`px-4 py-3 text-right tabular-nums whitespace-nowrap ${
-                        totalDistributed < 0 ? 'text-rose-600' : 'text-[#0F292E]'
-                      }`}
-                    >
-                      {formatVND(totalDistributed)}
-                    </td>
-                    <td
-                      colSpan={isSuperAdmin ? 2 : 1}
-                      className="px-4 py-3 text-right text-xs font-semibold text-slate-600 tabular-nums whitespace-nowrap"
-                    >
-                      Đã chuyển khoản: {paidShareholderCount}/{profitRows.length} cổ đông
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+                    </tfoot>
+                  </table>
+                </div>
+              );
+            })()}
 
             {savedTotalCapital > 0 && Math.abs(totalPercent - 100) > 0.01 && netProfit !== 0 && (
               <p className="text-xs text-slate-500 tabular-nums">
@@ -4274,400 +5384,6 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             )}
           </>
         )}
-      </section>
-
-      {/* SECTION 2: Monthly Revenue & 9 Operating Expenses */}
-      <section className="zin-card p-4 sm:p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base sm:text-lg font-bold text-[#0F292E]">
-              2. Doanh thu & Chi phí vận hành tháng {formatMonthLabel(selectedMonth)}
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Doanh thu tự động tổng hợp từ tiền phòng & dịch vụ đã thu thực tế trong tháng
-            </p>
-          </div>
-          {savedReport?.updatedAt && (
-            <span className="text-[11px] text-slate-400 tabular-nums self-start sm:self-auto">
-              Cập nhật: {formatPaidAt(savedReport.updatedAt)}
-            </span>
-          )}
-        </div>
-
-        {/* Auto-aggregated Revenue Block */}
-        <div className="rounded-2xl border border-[#B2E5E8] bg-[#E6F7F8]/55 p-3.5 sm:p-4 space-y-2.5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-xs font-semibold text-[#0B8A93]">
-                Tổng doanh thu tháng {formatMonthLabel(selectedMonth)}
-              </p>
-              <p className="text-lg sm:text-2xl font-bold text-[#0F292E] tabular-nums mt-0.5">
-                {formatVND(effectiveMonthRevenue)}
-              </p>
-              <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
-                {revenueSummary.paidCount > 0
-                  ? `Đã thu thực tế ${revenueSummary.paidCount}/${revenueSummary.totalRooms} phòng (${formatVND(revenueSummary.totalRevenue)})`
-                  : `Chưa có phòng nào ghi nhận đã thanh toán trong tháng ${formatMonthLabel(selectedMonth)}`}
-                {totalManualIncome > 0 && (
-                  <span className="font-semibold text-[#0B8A93]">
-                    {' '}
-                    + Thu bổ sung {formatVND(totalManualIncome)}
-                  </span>
-                )}
-                .
-              </p>
-            </div>
-            {revenueSummary.paidCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowRevenueDetails((prev) => !prev)}
-                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white border border-[#B2E5E8] text-[#0B8A93] text-xs font-semibold inline-flex items-center justify-center gap-1.5 self-start sm:self-auto shrink-0 hover:bg-[#F4FAFB] transition-colors"
-              >
-                <span>{showRevenueDetails ? 'Ẩn chi tiết' : 'Xem chi tiết phòng'}</span>
-                {showRevenueDetails ? (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
-          </div>
-
-          {showRevenueDetails && revenueSummary.paidItems.length > 0 && (
-            <div className="divide-y divide-[#D9EFF1] rounded-xl border border-[#B2E5E8] bg-white overflow-hidden">
-              {revenueSummary.paidItems.map((item) => (
-                <div
-                  key={item.roomId}
-                  className="px-3 py-2 flex items-center justify-between gap-3 text-xs"
-                >
-                  <div className="min-w-0">
-                    <span className="font-bold text-[#0F292E]">Phòng {item.roomCode}</span>
-                    <span className="text-slate-500"> · {item.tenantName}</span>
-                    <p className="text-[11px] text-slate-400">
-                      {item.sourceLabel}
-                      {item.paidAt ? ` · Thu ngày ${item.paidAt.slice(0, 10)}` : ''}
-                    </p>
-                  </div>
-                  <span className="font-bold text-[#0B8A93] tabular-nums shrink-0">
-                    {formatVND(item.amount)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Dynamic Cashflow (Chi / Thu) List */}
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-[#0F292E] flex items-center gap-2">
-              <span>Thu / Chi vận hành tháng</span>
-              <span className="px-2 py-0.5 rounded-lg bg-[#F4FAFB] border border-[#D9EFF1] text-[11px] font-semibold text-slate-600 tabular-nums">
-                {nonZeroEntryCount} mục
-              </span>
-            </h3>
-            <div className="flex items-center gap-2.5 flex-wrap text-xs sm:text-sm font-bold tabular-nums">
-              {totalManualIncome > 0 && (
-                <span className="text-[#0FA9B3]">+{formatVND(totalManualIncome)}</span>
-              )}
-              <span className="text-rose-600">-{formatVND(totalExpenses)}</span>
-            </div>
-          </div>
-
-          {autoLinkedMaintenanceExtra > 0 && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] sm:text-xs text-amber-800 flex items-start gap-2">
-              <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B] shrink-0 mt-0.5" />
-              <span className="tabular-nums">
-                Đã tự động cộng thêm{' '}
-                <strong className="font-bold">{formatVND(autoLinkedMaintenanceExtra)}</strong> từ sổ
-                Thu – Chi tháng {formatMonthLabel(selectedMonth)}
-                {autoLinkedBreakdown.rent > 0
-                  ? ` (gồm tiền thuê nhà theo HĐ: ${formatVND(autoLinkedBreakdown.rent)})`
-                  : ''}
-                {autoLinkedBreakdown.maintenance > 0
-                  ? `${autoLinkedBreakdown.rent > 0 ? ', ' : ' ('}bảo trì / sửa chữa: ${formatVND(autoLinkedBreakdown.maintenance)}${autoLinkedBreakdown.rent > 0 ? '' : ')'}`
-                  : ''}
-                {autoLinkedBreakdown.rent > 0 && autoLinkedBreakdown.maintenance > 0 ? ')' : ''} —
-                không cộng trùng với các mục đã nhập tay bên dưới.
-              </span>
-            </div>
-          )}
-
-          {isSuperAdmin ? (
-            <div className="space-y-2.5">
-              {cashflowDraft.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[#B2E5E8] bg-[#F4FAFB]/40 px-4 py-5 text-center text-xs text-slate-500">
-                  Chưa có khoản thu/chi bổ sung nào trong tháng {formatMonthLabel(selectedMonth)}.
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {cashflowDraft.map((entry) => {
-                    const cat = SHAREHOLDER_EXPENSE_CATEGORIES.find(
-                      (c) => c.key === entry.category
-                    );
-                    const catLabel = cat?.label || entry.category;
-                    const isIncome = entry.type === 'income';
-                    const isOther = entry.category === 'other';
-
-                    return (
-                      <div
-                        key={entry.id}
-                        className={`rounded-xl border p-2 sm:p-2.5 space-y-2 min-w-0 max-w-full transition-colors ${
-                          isIncome
-                            ? 'border-[#B2E5E8] bg-[#E6F7F8]/45'
-                            : 'border-[#D9EFF1] bg-[#F4FAFB]/60'
-                        }`}
-                      >
-                        {/* 3 required controls in exact order: Loại (Chi/Thu) | Hạng mục | Số tiền VNĐ (+ Xóa) */}
-                        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-                          {/* Ô 1: Combobox loại (Chi | Thu) */}
-                          <select
-                            aria-label="Loại khoản (Chi hoặc Thu)"
-                            value={entry.type}
-                            onChange={(e) =>
-                              handleCashflowTypeChange(
-                                entry.id,
-                                e.target.value as ShareholderCashflowType
-                              )
-                            }
-                            className={`w-[60px] sm:w-[74px] shrink-0 min-h-[40px] px-1.5 sm:px-2 py-1.5 rounded-xl border text-xs sm:text-sm font-bold focus:outline-none focus:ring-2 ${
-                              isIncome
-                                ? 'border-[#0FA9B3] bg-[#E6F7F8] text-[#0B8A93] focus:ring-[#0FA9B3]'
-                                : 'border-rose-200 bg-rose-50 text-rose-600 focus:ring-rose-400'
-                            }`}
-                          >
-                            <option value="expense">Chi</option>
-                            <option value="income">Thu</option>
-                          </select>
-
-                          {/* Ô 2: Combobox hạng mục */}
-                          <select
-                            aria-label="Hạng mục thu/chi"
-                            value={entry.category}
-                            onChange={(e) =>
-                              handleCashflowCategoryChange(
-                                entry.id,
-                                e.target.value as ShareholderExpenseKey
-                              )
-                            }
-                            className="flex-1 min-w-0 min-h-[40px] px-1.5 sm:px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-semibold text-[#0F292E] truncate focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
-                          >
-                            {SHAREHOLDER_EXPENSE_CATEGORIES.map((opt) => (
-                              <option key={opt.key} value={opt.key}>
-                                {opt.label}
-                              </option>
-                            ))}
-                          </select>
-
-                          {/* Ô 3: Ô nhập số tiền VNĐ */}
-                          <div className="w-[104px] sm:w-[158px] shrink-0 relative">
-                            <span
-                              className={`pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-xs font-bold ${
-                                isIncome ? 'text-[#0FA9B3]' : 'text-rose-500'
-                              }`}
-                            >
-                              {isIncome ? '+' : '-'}
-                            </span>
-                            <input
-                              id={`sh-cf-${entry.id}`}
-                              type="text"
-                              inputMode="numeric"
-                              value={formatGroupedNumber(entry.amount)}
-                              onChange={(e) =>
-                                handleCashflowAmountChange(entry.id, e.target.value)
-                              }
-                              placeholder="0"
-                              aria-label={`Số tiền ${isIncome ? 'Thu' : 'Chi'} ${catLabel}`}
-                              className={`w-full min-h-[40px] pl-4 pr-5 sm:pl-5 sm:pr-10 py-1.5 rounded-xl border bg-white text-right text-xs sm:text-sm font-semibold tabular-nums focus:outline-none focus:ring-2 ${
-                                isIncome
-                                  ? 'border-[#B2E5E8] text-[#0B8A93] focus:ring-[#0FA9B3]'
-                                  : 'border-[#D9EFF1] text-rose-600 focus:ring-[#0FA9B3]'
-                              }`}
-                            />
-                            <span className="sm:hidden pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400">
-                              đ
-                            </span>
-                            <span className="hidden sm:inline pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-400">
-                              VNĐ
-                            </span>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveCashflowRow(entry)}
-                            aria-label={`Xóa dòng ${isIncome ? 'Thu' : 'Chi'} ${catLabel}`}
-                            title={`Xóa ${isIncome ? 'Thu' : 'Chi'} · ${catLabel}`}
-                            className="w-8 sm:w-9 min-h-[40px] shrink-0 inline-flex items-center justify-center rounded-xl border border-rose-200/80 bg-white text-rose-500 hover:bg-rose-50 hover:text-rose-600 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                          </button>
-                        </div>
-
-                        {isOther && (
-                          <input
-                            id={`sh-cf-note-${entry.id}`}
-                            type="text"
-                            value={entry.note || ''}
-                            onChange={(e) => handleCashflowNoteChange(entry.id, e.target.value)}
-                            maxLength={1000}
-                            placeholder="Nội dung chi tiết..."
-                            aria-label={`Ghi chú chi tiết cho ${catLabel}`}
-                            className="w-full min-h-[36px] px-3 py-1.5 rounded-lg border border-dashed border-[#B2E5E8] bg-white text-xs sm:text-sm text-[#0F292E] placeholder:text-slate-400 focus:outline-none focus:border-solid focus:ring-2 focus:ring-[#0FA9B3]"
-                          />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={handleAddCashflowRow}
-                className="w-full sm:w-auto min-h-[40px] px-4 py-2 rounded-xl border border-dashed border-[#0FA9B3] bg-[#E6F7F8]/60 hover:bg-[#E6F7F8] text-[#0B8A93] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Thêm khoản thu / chi</span>
-              </button>
-            </div>
-          ) : (() => {
-            const visibleSaved = savedEntries.filter(
-              (e) => e.amount > 0 || Boolean((e.note || '').trim())
-            );
-            if (visibleSaved.length === 0) {
-              return (
-                <div className="rounded-xl border border-dashed border-[#B2E5E8] bg-[#F4FAFB]/40 px-4 py-5 text-center text-xs text-slate-500">
-                  Chưa có khoản thu/chi bổ sung nào trong tháng {formatMonthLabel(selectedMonth)}.
-                </div>
-              );
-            }
-            return (
-              <div className="divide-y divide-slate-100 rounded-xl border border-[#D9EFF1] bg-white overflow-hidden">
-                {visibleSaved.map((entry) => {
-                  const cat = SHAREHOLDER_EXPENSE_CATEGORIES.find((c) => c.key === entry.category);
-                  const isIncome = entry.type === 'income';
-                  return (
-                    <div
-                      key={entry.id}
-                      className="px-3.5 py-2.5 flex items-start justify-between gap-3 text-xs sm:text-sm"
-                    >
-                      <div className="min-w-0 flex items-start gap-2">
-                        <span
-                          className={`mt-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
-                            isIncome
-                              ? 'bg-[#E6F7F8] text-[#0B8A93]'
-                              : 'bg-rose-50 text-rose-600'
-                          }`}
-                        >
-                          {isIncome ? 'Thu' : 'Chi'}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="font-semibold text-[#0F292E] break-words">
-                            {cat?.label || entry.category}
-                          </p>
-                          {entry.note && (
-                            <p className="text-xs text-slate-500 mt-0.5 break-words whitespace-pre-wrap">
-                              {entry.note}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <span
-                        className={`font-bold tabular-nums shrink-0 ${
-                          isIncome ? 'text-[#0FA9B3]' : 'text-rose-600'
-                        }`}
-                      >
-                        {isIncome ? '+' : '-'}
-                        {formatVND(entry.amount)}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })()}
-
-          {/* Save Bar (Super Admin only) */}
-          {isSuperAdmin && (
-            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
-              <div className="text-xs">
-                {isExpensesDirty ? (
-                  <span className="inline-flex items-center gap-1.5 text-amber-700 font-semibold">
-                    <span className="w-2 h-2 rounded-full bg-[#F59E0B]" />
-                    Có thay đổi thu/chi chưa lưu lên Cloud
-                  </span>
-                ) : (
-                  <span className="text-slate-500">
-                    Số liệu thu/chi đã đồng bộ với Cloud Firestore
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                {isExpensesDirty && (
-                  <button
-                    type="button"
-                    onClick={handleResetExpenseDraft}
-                    disabled={savingExpenses}
-                    className="min-h-[40px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-xs sm:text-sm font-semibold text-slate-600 inline-flex items-center gap-1.5"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Hoàn tác</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleSaveExpenses()}
-                  disabled={savingExpenses || !isExpensesDirty}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:bg-slate-200 disabled:text-slate-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
-                >
-                  {savingExpenses ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <Save className="w-4 h-4" />
-                  )}
-                  <span>Lưu thu / chi tháng</span>
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Final Net Profit Summary Banner */}
-        <div
-          className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
-            isLoss
-              ? 'bg-rose-50 border-rose-200 text-rose-800'
-              : 'bg-[#E6F7F8]/70 border-[#B2E5E8] text-[#0F292E]'
-          }`}
-        >
-          <div className="space-y-0.5 min-w-0">
-            <p className="text-xs font-semibold flex items-center gap-1.5">
-              {isLoss ? (
-                <>
-                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span className="text-rose-700">Lợi nhuận cuối cùng (Cảnh báo lỗ trong tháng)</span>
-                </>
-              ) : (
-                <>
-                  <TrendingUp className="w-4 h-4 text-[#0FA9B3] shrink-0" />
-                  <span className="text-[#0B8A93]">Lợi nhuận cuối cùng (Tổng Thu − Tổng Chi)</span>
-                </>
-              )}
-            </p>
-            <p className="text-xs text-slate-600 tabular-nums">
-              {totalManualIncome > 0
-                ? `(${formatVND(revenueSummary.totalRevenue)} + ${formatVND(totalManualIncome)}) − ${formatVND(totalExpenses)}`
-                : `${formatVND(revenueSummary.totalRevenue)} − ${formatVND(totalExpenses)}`}
-            </p>
-          </div>
-          <p
-            className={`text-xl sm:text-2xl font-bold tabular-nums shrink-0 ${
-              isLoss ? 'text-rose-600' : netProfit > 0 ? 'text-[#0FA9B3]' : 'text-[#0F292E]'
-            }`}
-          >
-            {netProfit > 0 ? `+${formatVND(netProfit)}` : formatVND(netProfit)}
-          </p>
-        </div>
       </section>
     </div>
   );

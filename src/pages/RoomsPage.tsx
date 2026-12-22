@@ -37,12 +37,14 @@ import {
   getDefaultFloorLabel,
   getEffectiveBuildingDistrict,
   getEffectiveBuildingFloors,
+  formatDotNumberInput,
   getEffectiveFloorFeatures,
   getEffectiveVehicleCount,
   getResidenceWarning,
   getRoomBillingDueInfo,
   getRoomSeoAvailability,
   normalizeBillingDay,
+  parseDotNumberInput,
   parseFloorNameInput,
 } from '../types';
 import { ROOM_PRESET_IMAGES } from '../data/sampleData';
@@ -129,8 +131,8 @@ function formatCompactRent(price: number): string {
   return '0đ';
 }
 
-function getFloorPlanTileVisual(room: Room): TileVisualState {
-  const dueInfo = getRoomBillingDueInfo(room);
+function getFloorPlanTileVisual(room: Room, fallbackBillingDay?: number): TileVisualState {
+  const dueInfo = getRoomBillingDueInfo(room, new Date(), fallbackBillingDay);
   const contractInfo = getContractExpiryInfo(room);
 
   if (room.status === 'vacant') {
@@ -358,9 +360,10 @@ export function RoomsPage({
   const [rArea, setRArea] = useState('25');
   const [rOccupants, setROccupants] = useState('1');
   const [rVehicleCount, setRVehicleCount] = useState('1');
-  const [rPrice, setRPrice] = useState('4500000');
+  const [rPrice, setRPrice] = useState('4.500.000');
   const [rBillingDay, setRBillingDay] = useState('5');
-  const [rDepositAmount, setRDepositAmount] = useState('');
+  const [rDepositManual, setRDepositManual] = useState(false);
+  const [rDepositAmount, setRDepositAmount] = useState('4.500.000');
   const [rStatus, setRStatus] = useState<RoomStatus>('vacant');
   const [rPaymentStatus, setRPaymentStatus] = useState<RoomPaymentStatus>('upcoming');
   const [rTenantName, setRTenantName] = useState('');
@@ -396,18 +399,23 @@ export function RoomsPage({
   }, [rooms, activeBuilding]);
 
   const filteredRooms = useMemo(() => {
+    const defaultBillingDay = activeBuilding?.defaultBillingDay;
     if (isSortMode || statusFilter === 'all') return buildingRooms;
     if (statusFilter === 'payment_paid') {
-      return buildingRooms.filter((r) => getRoomBillingDueInfo(r)?.state === 'paid');
+      return buildingRooms.filter(
+        (r) => getRoomBillingDueInfo(r, new Date(), defaultBillingDay)?.state === 'paid'
+      );
     }
     if (statusFilter === 'payment_due') {
       return buildingRooms.filter((r) => {
-        const due = getRoomBillingDueInfo(r);
+        const due = getRoomBillingDueInfo(r, new Date(), defaultBillingDay);
         return due?.state === 'due_soon' || due?.state === 'upcoming';
       });
     }
     if (statusFilter === 'payment_overdue') {
-      return buildingRooms.filter((r) => getRoomBillingDueInfo(r)?.state === 'overdue');
+      return buildingRooms.filter(
+        (r) => getRoomBillingDueInfo(r, new Date(), defaultBillingDay)?.state === 'overdue'
+      );
     }
     if (statusFilter === 'contract_expiring') {
       return buildingRooms.filter((r) => Boolean(getContractExpiryInfo(r)?.isWarning));
@@ -416,9 +424,10 @@ export function RoomsPage({
       return buildingRooms.filter((r) => Boolean(getResidenceWarning(r)));
     }
     return buildingRooms.filter((r) => r.status === statusFilter);
-  }, [buildingRooms, statusFilter, isSortMode]);
+  }, [buildingRooms, activeBuilding?.defaultBillingDay, statusFilter, isSortMode]);
 
   const statusCounts = useMemo(() => {
+    const defaultBillingDay = activeBuilding?.defaultBillingDay;
     const counts: Record<RoomFilterOption, number> = {
       all: buildingRooms.length,
       vacant: 0,
@@ -433,7 +442,7 @@ export function RoomsPage({
     };
     buildingRooms.forEach((r) => {
       counts[r.status] += 1;
-      const due = getRoomBillingDueInfo(r);
+      const due = getRoomBillingDueInfo(r, new Date(), defaultBillingDay);
       if (due?.state === 'paid') counts.payment_paid += 1;
       if (due?.state === 'due_soon' || due?.state === 'upcoming') counts.payment_due += 1;
       if (due?.state === 'overdue') counts.payment_overdue += 1;
@@ -445,7 +454,7 @@ export function RoomsPage({
       }
     });
     return counts;
-  }, [buildingRooms]);
+  }, [buildingRooms, activeBuilding?.defaultBillingDay]);
 
   const buildingFloorConfigs = useMemo<BuildingFloorConfig[]>(() => {
     if (!activeBuilding) return [];
@@ -1313,9 +1322,10 @@ export function RoomsPage({
     setRArea('25');
     setROccupants('1');
     setRVehicleCount('1');
-    setRPrice('4500000');
-    setRBillingDay('5');
-    setRDepositAmount('');
+    setRPrice('4.500.000');
+    setRBillingDay(String(normalizeBillingDay(activeBuilding?.defaultBillingDay ?? 5)));
+    setRDepositManual(false);
+    setRDepositAmount('4.500.000');
     setRStatus('vacant');
     setRPaymentStatus('upcoming');
     setRTenantName('');
@@ -1386,7 +1396,7 @@ export function RoomsPage({
     const chargeableVehicles = Math.max(0, vehiclesCount - freeVehicles);
     const parsedCustomWaterPrice =
       rWaterMode !== 'building_default' && rCustomWaterPrice.trim() !== ''
-        ? Math.max(0, Number(rCustomWaterPrice) || 0)
+        ? parseDotNumberInput(rCustomWaterPrice)
         : undefined;
 
     const targetFloor =
@@ -1403,6 +1413,11 @@ export function RoomsPage({
           ) + 1
         : 0;
 
+    const cleanNewRent = parseDotNumberInput(rPrice);
+    const cleanNewDeposit = rDepositManual
+      ? parseDotNumberInput(rDepositAmount)
+      : parseDotNumberInput(rDepositAmount) || cleanNewRent;
+
     await saveRoom(
       {
         id: createSafeId('rm'),
@@ -1414,9 +1429,10 @@ export function RoomsPage({
         area: Math.max(1, Number(rArea) || 20),
         occupants: occupantsCount,
         vehicleCount: vehiclesCount,
-        rentPrice: Math.max(0, Number(rPrice) || 0),
+        rentPrice: cleanNewRent,
         billingDay: normalizeBillingDay(Number(rBillingDay)),
-        depositAmount: Math.max(0, Number(rDepositAmount) || 0),
+        depositAmount: cleanNewDeposit,
+        depositManual: rDepositManual,
         status: effectiveStatus,
         tenantName: rTenantName.trim(),
         tenantPhone: rTenantPhone.trim(),
@@ -1470,7 +1486,7 @@ export function RoomsPage({
   }, [dragState]);
 
   const renderRoomTile = (room: Room, floor: number, compactMobile = false) => {
-    const visual = getFloorPlanTileVisual(room);
+    const visual = getFloorPlanTileVisual(room, activeBuilding?.defaultBillingDay);
     const isBeingDragged =
       Boolean(dragState?.active) &&
       dragState?.kind === 'room' &&
@@ -2696,7 +2712,7 @@ export function RoomsPage({
 
       {/* Floating Drag Ghost Preview */}
       {dragState?.active && draggingRoom && (() => {
-        const ghostVisual = getFloorPlanTileVisual(draggingRoom);
+        const ghostVisual = getFloorPlanTileVisual(draggingRoom, activeBuilding?.defaultBillingDay);
         return (
           <div
             aria-hidden="true"
@@ -2836,17 +2852,31 @@ export function RoomsPage({
                   </select>
                 </div>
                 <div className="min-w-0">
-                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
-                    Tiền cọc hiện tại (VNĐ)
-                  </label>
+                  <div className="flex items-center justify-between gap-1 mb-1 min-w-0">
+                    <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight">
+                      Tiền cọc hiện tại (VNĐ)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRDepositManual(false);
+                        setRDepositAmount(rPrice);
+                      }}
+                      className="text-[10px] font-bold text-[#0B8A93] hover:underline whitespace-nowrap shrink-0"
+                    >
+                      = 1 tháng
+                    </button>
+                  </div>
                   <input
-                    type="number"
-                    min={0}
-                    step={100000}
+                    type="text"
+                    inputMode="numeric"
                     value={rDepositAmount}
-                    onChange={(e) => setRDepositAmount(e.target.value)}
-                    placeholder="VD: 4500000"
-                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    onChange={(e) => {
+                      setRDepositManual(true);
+                      setRDepositAmount(formatDotNumberInput(e.target.value));
+                    }}
+                    placeholder="VD: 4.500.000"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm font-semibold tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
 
@@ -2868,12 +2898,18 @@ export function RoomsPage({
                     Giá thuê (VNĐ/tháng)
                   </label>
                   <input
-                    type="number"
-                    min={0}
-                    step={50000}
+                    type="text"
+                    inputMode="numeric"
                     value={rPrice}
-                    onChange={(e) => setRPrice(e.target.value)}
-                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    onChange={(e) => {
+                      const formatted = formatDotNumberInput(e.target.value);
+                      setRPrice(formatted);
+                      if (!rDepositManual) {
+                        setRDepositAmount(formatted);
+                      }
+                    }}
+                    placeholder="VD: 4.500.000"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm font-semibold tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
 

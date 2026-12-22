@@ -154,7 +154,7 @@ export function getDefaultPersistedNavState(): PersistedNavState {
     seoDistrict: 'all',
     seoBuilding: 'all',
     seoPrice: 'all',
-    shBuilding: '',
+    shBuilding: 'all',
     shMonth: getCurrentMonthIso(),
     accRole: 'all',
     accStatus: 'all',

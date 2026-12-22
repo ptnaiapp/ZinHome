@@ -237,6 +237,7 @@ export function BuildingsPage({
       address: bAddress.trim(),
       district: resolvedDistrict,
       totalFloors: Math.max(1, Number(bFloors) || 3),
+      defaultBillingDay: 5,
       operationNote: '',
       defaultElecPrice: Math.max(0, Number(bElec) || 0),
       waterMode: bWaterMode,

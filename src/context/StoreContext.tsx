@@ -10,6 +10,7 @@ import React, {
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDocs,
   onSnapshot,
@@ -59,6 +60,7 @@ import {
   buildMasterRentExpenseId,
   buildParkingFeeIncomeId,
   buildPropertyManagementExpenseId,
+  buildRoomRentIncomeId,
   buildServiceFeeIncomeId,
   buildShareholderReportId,
   buildWaterFeeIncomeId,
@@ -105,6 +107,7 @@ import {
 import {
   computeBuildingElectricityAuto,
   computeBuildingParkingFeeAuto,
+  computeBuildingRoomRentAuto,
   computeBuildingServiceFeeAuto,
   computeBuildingWaterFeeAuto,
 } from '../lib/cashflowLedger';
@@ -355,7 +358,11 @@ interface StoreContextValue extends WorkspaceData {
     newPassword?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
 
-  saveBuilding: (building: Building, isNew: boolean) => Promise<void>;
+  saveBuilding: (
+    building: Building,
+    isNew: boolean,
+    options?: { applyBillingDayToAllRooms?: boolean }
+  ) => Promise<void>;
   updateBuildingSeoCommission: (buildingId: string, seoCommission: string) => Promise<void>;
   saveBuildingFloors: (
     buildingId: string,
@@ -488,14 +495,14 @@ interface StoreContextValue extends WorkspaceData {
     expenseId: string
   ) => Promise<{ ok: boolean; error?: string }>;
   saveAutoIncomeOverride: (
-    sourceType: 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
+    sourceType: 'room_rent_auto' | 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
     building: Building,
     monthKey: string,
     amount: number,
     note?: string
   ) => Promise<{ ok: boolean; error?: string }>;
   resetAutoIncomeToFormula: (
-    sourceType: 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
+    sourceType: 'room_rent_auto' | 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
     building: Building,
     monthKey: string
   ) => Promise<{ ok: boolean; error?: string }>;
@@ -645,6 +652,7 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
     address: resolvedAddress,
     district: rawDistrict,
     totalFloors: Math.max(1, Number(b.totalFloors) || fallback?.totalFloors || 3),
+    defaultBillingDay: normalizeBillingDay(b.defaultBillingDay ?? fallback?.defaultBillingDay ?? 5),
     floors: normalizeBuildingFloors(
       Array.isArray(b.floors) ? b.floors : fallback?.floors
     ),
@@ -1121,10 +1129,26 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
         : fallback?.residenceExpiry ?? '',
     paymentStatus,
     billingDay: normalizeBillingDay(r.billingDay ?? fallback?.billingDay ?? 5),
+    promoStartDate:
+      typeof r.promoStartDate === 'string' && r.promoStartDate.trim()
+        ? r.promoStartDate.trim()
+        : undefined,
+    promoEndDate:
+      typeof r.promoEndDate === 'string' && r.promoEndDate.trim()
+        ? r.promoEndDate.trim()
+        : undefined,
+    promoRentAmount:
+      r.promoRentAmount !== undefined &&
+      r.promoRentAmount !== null &&
+      Number(r.promoRentAmount) > 0
+        ? Math.max(0, Math.round(Number(r.promoRentAmount) || 0))
+        : undefined,
     depositAmount:
       r.depositAmount !== undefined
         ? Math.max(0, Number(r.depositAmount) || 0)
         : fallback?.depositAmount ?? 0,
+    depositManual:
+      typeof r.depositManual === 'boolean' ? r.depositManual : fallback?.depositManual,
     waterBillingMode: normalizeRoomWaterBillingMode(
       r.waterBillingType ??
         r.waterBillingMode ??
@@ -1165,6 +1189,10 @@ function normalizeRoomRecord(r: Partial<Room> & { id: string }, fallback?: Room)
       typeof r.seoCommission === 'string'
         ? r.seoCommission
         : fallback?.seoCommission ?? '',
+    seoCommissionOverride:
+      typeof r.seoCommissionOverride === 'boolean'
+        ? r.seoCommissionOverride
+        : fallback?.seoCommissionOverride,
     seoImages: Array.isArray(r.seoImages)
       ? r.seoImages.filter((u): u is string => typeof u === 'string' && Boolean(u.trim()))
       : fallback?.seoImages || (r.imageUrl ? [r.imageUrl] : []),
@@ -1335,6 +1363,45 @@ function normalizeAccountRecord(
     linkedBuildingId: resolvedLinkedBuildingId,
     linkedRoomId: resolvedLinkedRoomId,
     linkedMemberId: resolvedLinkedMemberId,
+    linkedRoomCode:
+      typeof a.linkedRoomCode === 'string' && a.linkedRoomCode.trim()
+        ? a.linkedRoomCode.trim()
+        : fallback?.linkedRoomCode,
+    linkedRentPrice:
+      typeof a.linkedRentPrice === 'number' && Number.isFinite(a.linkedRentPrice)
+        ? Math.max(0, Math.round(a.linkedRentPrice))
+        : fallback?.linkedRentPrice,
+    linkedDepositAmount:
+      typeof a.linkedDepositAmount === 'number' && Number.isFinite(a.linkedDepositAmount)
+        ? Math.max(0, Math.round(a.linkedDepositAmount))
+        : fallback?.linkedDepositAmount,
+    linkedPromoRentAmount:
+      typeof a.linkedPromoRentAmount === 'number' && Number.isFinite(a.linkedPromoRentAmount) && a.linkedPromoRentAmount > 0
+        ? Math.max(0, Math.round(a.linkedPromoRentAmount))
+        : undefined,
+    linkedPromoStartDate:
+      typeof a.linkedPromoStartDate === 'string' && a.linkedPromoStartDate.trim()
+        ? a.linkedPromoStartDate.trim()
+        : undefined,
+    linkedPromoEndDate:
+      typeof a.linkedPromoEndDate === 'string' && a.linkedPromoEndDate.trim()
+        ? a.linkedPromoEndDate.trim()
+        : undefined,
+    linkedContractStart:
+      typeof a.linkedContractStart === 'string'
+        ? a.linkedContractStart
+        : fallback?.linkedContractStart,
+    linkedContractEnd:
+      typeof a.linkedContractEnd === 'string'
+        ? a.linkedContractEnd
+        : fallback?.linkedContractEnd,
+    linkedRoomStatus: a.linkedRoomStatus ?? fallback?.linkedRoomStatus,
+    linkedBillingDay:
+      a.linkedBillingDay !== undefined
+        ? normalizeBillingDay(a.linkedBillingDay)
+        : fallback?.linkedBillingDay !== undefined
+          ? normalizeBillingDay(fallback.linkedBillingDay)
+          : undefined,
     activeSessionId: typeof a.activeSessionId === 'string' ? a.activeSessionId : fallback?.activeSessionId,
     lastLoginAt: typeof a.lastLoginAt === 'string' ? a.lastLoginAt : fallback?.lastLoginAt,
     lastDeviceInfo: typeof a.lastDeviceInfo === 'string' ? a.lastDeviceInfo : fallback?.lastDeviceInfo,
@@ -1355,10 +1422,10 @@ function buildInvoiceForRoom(
     customMonthKey && /^\d{4}-\d{2}$/.test(customMonthKey)
       ? customMonthKey
       : buildCurrentMonthKey();
-  const calc = calculateRoomMonthlyTotal(room, building);
+  const calc = calculateRoomMonthlyTotal(room, building, monthKey);
   const nowIso = new Date().toISOString();
   const isPaid = room.paymentStatus === 'paid' || room.isPaidThisMonth;
-  return {
+  return stripUndefined({
     id: `inv_${room.id}_${monthKey}`,
     ownerId: room.ownerId || DEFAULT_OWNER_ID,
     buildingId: room.buildingId,
@@ -1366,7 +1433,9 @@ function buildInvoiceForRoom(
     roomCode: room.code,
     monthKey,
     tenantName: room.tenantName || '',
-    rentPrice: Math.max(0, Number(room.rentPrice) || 0),
+    rentPrice: calc.effectiveRent,
+    originalRentPrice: calc.isPromoActive ? calc.originalRent : undefined,
+    isPromoApplied: calc.isPromoActive ? true : undefined,
     elecOld: Math.max(0, Number(room.elecOld) || 0),
     elecNew: Math.max(0, Number(room.elecNew) || 0),
     elecUsed: calc.elecUsed,
@@ -1396,7 +1465,7 @@ function buildInvoiceForRoom(
     paidAmount: isPaid ? Math.max(0, Number(room.paidAmount) || calc.total) : 0,
     paidAt: isPaid ? nowIso : '',
     updatedAt: nowIso,
-  };
+  });
 }
 
 function buildInitialInvoices(rooms: Room[], buildings: Building[]): RoomInvoice[] {
@@ -3951,7 +4020,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const saveAutoIncomeOverride = useCallback(
     async (
-      sourceType: 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
+      sourceType: 'room_rent_auto' | 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
       building: Building,
       monthKey: string,
       amount: number,
@@ -3965,25 +4034,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       const info =
-        sourceType === 'service_fee_auto'
-          ? computeBuildingServiceFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
-          : sourceType === 'parking_fee_auto'
-            ? computeBuildingParkingFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
-            : computeBuildingWaterFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey);
+        sourceType === 'room_rent_auto'
+          ? computeBuildingRoomRentAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
+          : sourceType === 'service_fee_auto'
+            ? computeBuildingServiceFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
+            : sourceType === 'parking_fee_auto'
+              ? computeBuildingParkingFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
+              : computeBuildingWaterFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey);
 
       const docId =
-        sourceType === 'service_fee_auto'
-          ? buildServiceFeeIncomeId(building.id, monthKey)
-          : sourceType === 'parking_fee_auto'
-            ? buildParkingFeeIncomeId(building.id, monthKey)
-            : buildWaterFeeIncomeId(building.id, monthKey);
+        sourceType === 'room_rent_auto'
+          ? buildRoomRentIncomeId(building.id, monthKey)
+          : sourceType === 'service_fee_auto'
+            ? buildServiceFeeIncomeId(building.id, monthKey)
+            : sourceType === 'parking_fee_auto'
+              ? buildParkingFeeIncomeId(building.id, monthKey)
+              : buildWaterFeeIncomeId(building.id, monthKey);
 
       const title =
-        sourceType === 'service_fee_auto'
-          ? 'Phí dịch vụ'
-          : sourceType === 'parking_fee_auto'
-            ? 'Phí xe'
-            : 'Thu tiền nước';
+        sourceType === 'room_rent_auto'
+          ? 'Thu tiền phòng'
+          : sourceType === 'service_fee_auto'
+            ? 'Phí dịch vụ'
+            : sourceType === 'parking_fee_auto'
+              ? 'Phí xe'
+              : 'Thu tiền nước';
       const category: ExpenseCategory =
         sourceType === 'water_fee_auto' ? 'electricity_water' : 'rent_service';
 
@@ -4001,6 +4076,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         monthKey,
         entryType: 'income',
         sourceType,
+        overrideRoomRent: sourceType === 'room_rent_auto' ? true : undefined,
         overrideServiceFee: sourceType === 'service_fee_auto' ? true : undefined,
         overrideParkingFee: sourceType === 'parking_fee_auto' ? true : undefined,
         overrideWaterFee: sourceType === 'water_fee_auto' ? true : undefined,
@@ -4038,7 +4114,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const resetAutoIncomeToFormula = useCallback(
     async (
-      sourceType: 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
+      sourceType: 'room_rent_auto' | 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto',
       building: Building,
       monthKey: string
     ): Promise<{ ok: boolean; error?: string }> => {
@@ -4050,25 +4126,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       const info =
-        sourceType === 'service_fee_auto'
-          ? computeBuildingServiceFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
-          : sourceType === 'parking_fee_auto'
-            ? computeBuildingParkingFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
-            : computeBuildingWaterFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey);
+        sourceType === 'room_rent_auto'
+          ? computeBuildingRoomRentAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
+          : sourceType === 'service_fee_auto'
+            ? computeBuildingServiceFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
+            : sourceType === 'parking_fee_auto'
+              ? computeBuildingParkingFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey)
+              : computeBuildingWaterFeeAuto(building, dataRef.current.rooms, dataRef.current.invoices, monthKey);
 
       const docId =
-        sourceType === 'service_fee_auto'
-          ? buildServiceFeeIncomeId(building.id, monthKey)
-          : sourceType === 'parking_fee_auto'
-            ? buildParkingFeeIncomeId(building.id, monthKey)
-            : buildWaterFeeIncomeId(building.id, monthKey);
+        sourceType === 'room_rent_auto'
+          ? buildRoomRentIncomeId(building.id, monthKey)
+          : sourceType === 'service_fee_auto'
+            ? buildServiceFeeIncomeId(building.id, monthKey)
+            : sourceType === 'parking_fee_auto'
+              ? buildParkingFeeIncomeId(building.id, monthKey)
+              : buildWaterFeeIncomeId(building.id, monthKey);
 
       const title =
-        sourceType === 'service_fee_auto'
-          ? 'Phí dịch vụ'
-          : sourceType === 'parking_fee_auto'
-            ? 'Phí xe'
-            : 'Thu tiền nước';
+        sourceType === 'room_rent_auto'
+          ? 'Thu tiền phòng'
+          : sourceType === 'service_fee_auto'
+            ? 'Phí dịch vụ'
+            : sourceType === 'parking_fee_auto'
+              ? 'Phí xe'
+              : 'Thu tiền nước';
       const prevExpenses = dataRef.current.expenses;
 
       setData((prev) => ({
@@ -4182,7 +4264,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const saveBuilding = useCallback(
-    async (building: Building, isNew: boolean) => {
+    async (
+      building: Building,
+      isNew: boolean,
+      options?: { applyBillingDayToAllRooms?: boolean }
+    ) => {
       const cleanImages = (building.images || [])
         .map((img) => clampStr(img.trim(), LIMITS.URL_MAX))
         .filter(Boolean)
@@ -4235,6 +4321,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         address: trimmedAddress,
         district: resolvedDistrict,
         totalFloors: computedTotalFloors,
+        defaultBillingDay: normalizeBillingDay(
+          building.defaultBillingDay ?? existingBuilding?.defaultBillingDay ?? 5
+        ),
         floors: cleanFloors,
         operationNote: clampStr((building.operationNote || '').trim(), LIMITS.OP_NOTE_MAX),
         defaultElecPrice: Math.max(0, Number(building.defaultElecPrice) || 0),
@@ -4295,11 +4384,67 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const shouldApplyBillingDay = Boolean(options?.applyBillingDayToAllRooms && !isNew);
+      const nextDefaultBillingDay = normalizeBillingDay(clean.defaultBillingDay);
+      const prevCommission = (existingBuilding?.seoCommission || '').trim();
+      const nextCommission = (clean.seoCommission || '').trim();
+      const shouldSyncSeoCommission = !isNew && prevCommission !== nextCommission;
+      const seoSyncRooms = shouldSyncSeoCommission
+        ? dataRef.current.rooms.filter((r) => {
+            if (r.buildingId !== clean.id) return false;
+            if (r.seoCommissionOverride === true) return false;
+            if (r.seoCommissionOverride === false) return true;
+            const rVal = (r.seoCommission || '').trim();
+            return !rVal || rVal === prevCommission;
+          })
+        : [];
+      const seoSyncRoomIdSet = new Set(seoSyncRooms.map((r) => r.id));
+
+      const affectedRooms = shouldApplyBillingDay
+        ? dataRef.current.rooms.filter((r) => r.buildingId === clean.id)
+        : [];
+      const affectedRoomIds = new Set(affectedRooms.map((r) => r.id));
+      const affectedTenantAccounts = shouldApplyBillingDay
+        ? dataRef.current.accounts.filter(
+            (acc) =>
+              acc.role === 'tenant' &&
+              !isSuperAdminAccount(acc) &&
+              (acc.linkedBuildingId === clean.id ||
+                Boolean(acc.linkedRoomId && affectedRoomIds.has(acc.linkedRoomId)))
+          )
+        : [];
+      const affectedTenantIds = new Set(affectedTenantAccounts.map((acc) => acc.id));
+
       setData((prev) => ({
         ...prev,
         buildings: isNew
           ? [...prev.buildings, clean]
           : prev.buildings.map((b) => (b.id === clean.id ? clean : b)),
+        rooms:
+          shouldApplyBillingDay || seoSyncRoomIdSet.size > 0
+            ? prev.rooms.map((r) => {
+                if (r.buildingId !== clean.id) return r;
+                let updated = r;
+                if (shouldApplyBillingDay) {
+                  updated = { ...updated, billingDay: nextDefaultBillingDay };
+                }
+                if (seoSyncRoomIdSet.has(r.id)) {
+                  updated = {
+                    ...updated,
+                    seoCommission: nextCommission,
+                    seoCommissionOverride: false,
+                  };
+                }
+                return updated;
+              })
+            : prev.rooms,
+        accounts: shouldApplyBillingDay
+          ? prev.accounts.map((acc) =>
+              affectedTenantIds.has(acc.id)
+                ? { ...acc, linkedBillingDay: nextDefaultBillingDay }
+                : acc
+            )
+          : prev.accounts,
       }));
 
       beginWrite();
@@ -4312,8 +4457,57 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           },
           { merge: true }
         );
+        if (
+          (shouldApplyBillingDay && (affectedRooms.length > 0 || affectedTenantAccounts.length > 0)) ||
+          seoSyncRooms.length > 0
+        ) {
+          const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+          const touchedRoomIds = new Set<string>([
+            ...affectedRoomIds,
+            ...seoSyncRoomIdSet,
+          ]);
+          touchedRoomIds.forEach((roomId) => {
+            const patch: Record<string, unknown> = { _updatedAt: serverTimestamp() };
+            if (shouldApplyBillingDay && affectedRoomIds.has(roomId)) {
+              patch.billingDay = nextDefaultBillingDay;
+            }
+            if (seoSyncRoomIdSet.has(roomId)) {
+              patch.seoCommission = nextCommission;
+              patch.seoCommissionOverride = false;
+            }
+            ops.push((b) => {
+              b.set(doc(db, FIRESTORE_COLLECTIONS.rooms, roomId), patch, { merge: true });
+            });
+          });
+          affectedTenantAccounts.forEach((acc) => {
+            ops.push((b) => {
+              b.set(
+                doc(db, FIRESTORE_COLLECTIONS.users, acc.id),
+                {
+                  linkedBillingDay: nextDefaultBillingDay,
+                  _updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+            });
+          });
+          const CHUNK_SIZE = 450;
+          for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+            const batch = writeBatch(db);
+            ops.slice(i, i + CHUNK_SIZE).forEach((fn) => fn(batch));
+            await batch.commit();
+          }
+        }
         endWrite();
-        showToast(isNew ? 'Đã thêm tòa nhà mới' : 'Đã lưu hồ sơ tòa nhà');
+        showToast(
+          isNew
+            ? 'Đã thêm tòa nhà mới'
+            : shouldApplyBillingDay && affectedRooms.length > 0
+              ? `Đã lưu hồ sơ & áp dụng ngày thu ${nextDefaultBillingDay} cho ${affectedRooms.length} phòng`
+              : seoSyncRooms.length > 0
+                ? `Đã lưu hồ sơ & đồng bộ hoa hồng mặc định cho ${seoSyncRooms.length} phòng`
+                : 'Đã lưu hồ sơ tòa nhà'
+        );
         // If electricity rate changed on an existing building, re-sync auto electricity income docs
         if (
           !isNew &&
@@ -4379,15 +4573,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const updateBuildingSeoCommission = useCallback(
     async (buildingId: string, seoCommission: string) => {
-      const target = data.buildings.find((b) => b.id === buildingId);
+      const target = dataRef.current.buildings.find((b) => b.id === buildingId);
       if (!target) return;
+      const prevCommission = (target.seoCommission || '').trim();
       const cleanCommission = clampStr(seoCommission.trim(), LIMITS.COMMISSION_MAX);
+
+      const syncRooms = dataRef.current.rooms.filter((r) => {
+        if (r.buildingId !== buildingId) return false;
+        if (r.seoCommissionOverride === true) return false;
+        if (r.seoCommissionOverride === false) return true;
+        const rVal = (r.seoCommission || '').trim();
+        return !rVal || rVal === prevCommission;
+      });
+      const syncRoomIds = new Set(syncRooms.map((r) => r.id));
 
       setData((prev) => ({
         ...prev,
         buildings: prev.buildings.map((b) =>
           b.id === buildingId ? { ...b, seoCommission: cleanCommission } : b
         ),
+        rooms:
+          syncRoomIds.size > 0
+            ? prev.rooms.map((r) =>
+                syncRoomIds.has(r.id)
+                  ? { ...r, seoCommission: cleanCommission, seoCommissionOverride: false }
+                  : r
+              )
+            : prev.rooms,
       }));
 
       beginWrite();
@@ -4401,13 +4613,35 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           }),
           { merge: true }
         );
+        if (syncRooms.length > 0) {
+          const CHUNK_SIZE = 450;
+          for (let i = 0; i < syncRooms.length; i += CHUNK_SIZE) {
+            const batch = writeBatch(db);
+            syncRooms.slice(i, i + CHUNK_SIZE).forEach((r) => {
+              batch.set(
+                doc(db, FIRESTORE_COLLECTIONS.rooms, r.id),
+                {
+                  seoCommission: cleanCommission,
+                  seoCommissionOverride: false,
+                  _updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+            });
+            await batch.commit();
+          }
+        }
         endWrite();
-        showToast('Đã cập nhật hoa hồng & thưởng nóng mặc định tòa nhà');
+        showToast(
+          syncRooms.length > 0
+            ? `Đã lưu hoa hồng mặc định & đồng bộ cho ${syncRooms.length} phòng`
+            : 'Đã cập nhật hoa hồng & thưởng nóng mặc định tòa nhà'
+        );
       } catch (err) {
         endWrite(err);
       }
     },
-    [data.buildings, beginWrite, endWrite, showToast]
+    [beginWrite, endWrite, showToast]
   );
 
   const saveBuildingFloors = useCallback(
@@ -5026,6 +5260,18 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           ? new Date().toISOString()
           : (room.seoUpdatedAt || previousRoom?.seoUpdatedAt || '');
 
+      const cleanPromoStart = clampStr((room.promoStartDate || '').trim(), LIMITS.DATE_MAX);
+      const cleanPromoEnd = clampStr((room.promoEndDate || '').trim(), LIMITS.DATE_MAX);
+      const rawPromoAmount = Math.max(0, Math.round(Number(room.promoRentAmount) || 0));
+      const hasValidPromo =
+        rawPromoAmount > 0 &&
+        (Boolean(cleanPromoStart) || Boolean(cleanPromoEnd)) &&
+        (!cleanPromoStart || !cleanPromoEnd || cleanPromoStart <= cleanPromoEnd);
+      const cleanDepositManual =
+        typeof room.depositManual === 'boolean'
+          ? room.depositManual
+          : previousRoom?.depositManual;
+
       const cleanDraft: Room = {
         ...room,
         status: resolvedStatus,
@@ -5037,11 +5283,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         occupants: cleanOccupants,
         vehicleCount: cleanVehicles,
         rentPrice: Math.max(0, Number(room.rentPrice) || 0),
-        billingDay: normalizeBillingDay(room.billingDay ?? previousRoom?.billingDay ?? 5),
+        promoStartDate: hasValidPromo ? cleanPromoStart || undefined : undefined,
+        promoEndDate: hasValidPromo ? cleanPromoEnd || undefined : undefined,
+        promoRentAmount: hasValidPromo ? rawPromoAmount : undefined,
+        billingDay: normalizeBillingDay(
+          room.billingDay ??
+            previousRoom?.billingDay ??
+            dataRef.current.buildings.find((b) => b.id === room.buildingId)?.defaultBillingDay ??
+            5
+        ),
         depositAmount: Math.max(
           0,
           Number(room.depositAmount ?? previousRoom?.depositAmount ?? 0) || 0
         ),
+        depositManual: cleanDepositManual,
         tenantName: nextTenantNameClean,
         tenantPhone: nextTenantPhoneClean,
         contractStart: clampStr((room.contractStart || '').trim(), LIMITS.DATE_MAX),
@@ -5065,6 +5320,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         paidAmount: cleanPaidAmount,
         seoEnabled: nextSeoEnabled,
         seoCommission: cleanSeoCommission,
+        seoCommissionOverride:
+          typeof room.seoCommissionOverride === 'boolean'
+            ? room.seoCommissionOverride
+            : previousRoom?.seoCommissionOverride,
         seoImages: finalSeoImages,
         seoUpdatedAt: nextSeoUpdatedAt,
         renewalConfirmed: nextRenewalConfirmed,
@@ -5072,6 +5331,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
       if (rawSortOrder === undefined) {
         delete cleanDraft.sortOrder;
+      }
+      if (!hasValidPromo) {
+        delete cleanDraft.promoStartDate;
+        delete cleanDraft.promoEndDate;
+        delete cleanDraft.promoRentAmount;
+      }
+      if (cleanDepositManual === undefined) {
+        delete cleanDraft.depositManual;
       }
       if (cleanCustomWaterPrice === undefined) {
         delete cleanDraft.customWaterPrice;
@@ -5185,113 +5452,167 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           (a.role === 'tenant' || hasTenantAccountMarkers(a))
       );
       const claimedTenantAccIds = new Set<string>();
-      const validMembersCount = clean.members.filter(
-        (m) => Boolean((m.id || '').trim() && (m.fullName || '').trim())
-      ).length;
+      // Strict rule: 1 room = 1 Người thuê account linked by buildingId + roomId
+      const existingRoomTenantAccounts = tenantAccountsPool.filter(
+        (acc) => acc.linkedRoomId === clean.id
+      );
 
-      for (const m of clean.members) {
-        const memberId = (m.id || '').trim();
-        const memberName = (m.fullName || '').trim();
-        if (!memberId || !memberName) continue;
-
-        const nextPhone = clampStr((m.phone || '').trim(), LIMITS.PHONE_MAX);
-        const linkedAcc = findMatchingTenantAccount(
-          tenantAccountsPool,
-          {
-            memberId,
-            fullName: memberName,
-            phone: nextPhone,
-            roomId: clean.id,
-            roomCode: clean.code,
-            buildingId: clean.buildingId,
-            isSoleRoomCandidate: validMembersCount === 1,
-          },
-          claimedTenantAccIds
-        );
-
-        if (linkedAcc) {
-          claimedTenantAccIds.add(linkedAcc.id);
-          const needsUpdate =
-            linkedAcc.role !== 'tenant' ||
-            linkedAcc.linkedBuildingId !== clean.buildingId ||
-            linkedAcc.linkedRoomId !== clean.id ||
-            linkedAcc.linkedMemberId !== memberId ||
-            linkedAcc.fullName !== memberName ||
-            (nextPhone && linkedAcc.phone !== nextPhone);
-          if (needsUpdate) {
-            updatedTenantAccounts.push(
-              stripUndefined({
-                ...linkedAcc,
-                role: 'tenant',
-                roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
-                isSuperAdmin: false,
-                seoTeamId: undefined,
-                fullName: memberName,
-                phone: nextPhone || linkedAcc.phone,
-                buildingScope: 'specific',
-                allowedBuildingIds: clean.buildingId ? [clean.buildingId] : [],
-                linkedBuildingId: clean.buildingId,
-                linkedRoomId: clean.id,
-                linkedMemberId: memberId,
-                permissions: getDefaultPermissionsForRole('tenant'),
-              })
-            );
-          }
-          continue;
+      if (clean.status === 'vacant' && !clean.tenantName && clean.members.length === 0) {
+        existingRoomTenantAccounts.forEach((acc) => {
+          deletedTenantAccountIds.push(acc.id);
+        });
+        if (previousRoom && prevMemberIds.size > 0) {
+          existingAccounts.forEach((acc) => {
+            if (
+              acc.role === 'tenant' &&
+              !isSuperAdminAccount(acc) &&
+              acc.linkedMemberId &&
+              prevMemberIds.has(acc.linkedMemberId) &&
+              !deletedTenantAccountIds.includes(acc.id)
+            ) {
+              deletedTenantAccountIds.push(acc.id);
+            }
+          });
         }
+      } else if (repMember && repMember.fullName.trim()) {
+        const repId = (repMember.id || `mem_${clean.id}_1`).trim();
+        const repName = clampStr(repMember.fullName.trim(), LIMITS.NAME_MAX);
+        const repPhone = clampStr((repMember.phone || clean.tenantPhone || '').trim(), LIMITS.PHONE_MAX);
 
-        // Only auto-create when member is newly added to this room (or on brand-new room)
-        if (!isNew && prevMemberIds.has(memberId)) continue;
+        // Pick existing primary tenant account for this room (preferring exact room link)
+        const primaryAcc =
+          existingRoomTenantAccounts.find((acc) => acc.linkedMemberId === repId) ||
+          existingRoomTenantAccounts[0] ||
+          findMatchingTenantAccount(
+            tenantAccountsPool,
+            {
+              memberId: repId,
+              fullName: repName,
+              phone: repPhone,
+              roomId: clean.id,
+              roomCode: clean.code,
+              buildingId: clean.buildingId,
+              isSoleRoomCandidate: true,
+            },
+            claimedTenantAccIds
+          );
 
-        const username = generateUniqueTenantUsername(
-          memberName,
-          clean.code,
-          usedUsernames,
-          nextPhone
+        const syncedNote = clampStr(
+          `TK khách thuê phòng ${clean.code}${
+            clean.contractEnd ? ` · HĐ đến ${clean.contractEnd}` : ''
+          }`,
+          LIMITS.NOTE_MAX
         );
-        usedUsernames.add(username);
 
-        const newTenantAcc: StaffAccount = stripUndefined({
-          id: `acc_ten_${memberId}`,
-          ownerId: clean.ownerId || DEFAULT_OWNER_ID,
-          fullName: memberName,
-          username,
-          email: '',
-          phone: nextPhone,
-          avatarUrl: '',
-          password: TENANT_DEFAULT_PASSWORD,
-          accessCode: TENANT_DEFAULT_PASSWORD,
-          role: 'tenant',
-          roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
-          isSuperAdmin: false,
-          status: 'active',
-          active: true,
-          buildingScope: 'specific',
-          allowedBuildingIds: clean.buildingId ? [clean.buildingId] : [],
+        const syncedRoomMeta = {
           linkedBuildingId: clean.buildingId,
           linkedRoomId: clean.id,
-          linkedMemberId: memberId,
-          permissions: getDefaultPermissionsForRole('tenant'),
-          note: `Tự động tạo cho khách thuê phòng ${clean.code}`,
-          createdAt: todayIso,
-          createdBy: activeAccountId || undefined,
-        });
-        tenantAccountsPool.push(newTenantAcc);
-        claimedTenantAccIds.add(newTenantAcc.id);
-        createdTenantAccounts.push(newTenantAcc);
-      }
+          linkedMemberId: repId,
+          linkedRoomCode: clean.code,
+          linkedRentPrice: Math.max(0, Math.round(clean.rentPrice || 0)),
+          linkedDepositAmount: Math.max(0, Math.round(clean.depositAmount || 0)),
+          linkedPromoRentAmount: clean.promoRentAmount,
+          linkedPromoStartDate: clean.promoStartDate,
+          linkedPromoEndDate: clean.promoEndDate,
+          linkedContractStart: clean.contractStart || '',
+          linkedContractEnd: clean.contractEnd || '',
+          linkedRoomStatus: clean.status,
+          linkedBillingDay: normalizeBillingDay(clean.billingDay),
+        };
 
-      if (previousRoom && prevMemberIds.size > 0) {
-        existingAccounts.forEach((acc) => {
-          if (
-            acc.role === 'tenant' &&
-            acc.linkedMemberId &&
-            prevMemberIds.has(acc.linkedMemberId) &&
-            !nextMemberIds.has(acc.linkedMemberId)
-          ) {
-            deletedTenantAccountIds.push(acc.id);
+        if (primaryAcc) {
+          claimedTenantAccIds.add(primaryAcc.id);
+          const nextAcc: StaffAccount = stripUndefined({
+            ...primaryAcc,
+            role: 'tenant',
+            roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
+            isSuperAdmin: false,
+            seoTeamId: undefined,
+            status: 'active',
+            active: true,
+            fullName: repName,
+            phone: repPhone || primaryAcc.phone,
+            buildingScope: 'specific',
+            allowedBuildingIds: clean.buildingId ? [clean.buildingId] : [],
+            ...syncedRoomMeta,
+            note: syncedNote,
+            permissions: getDefaultPermissionsForRole('tenant'),
+          });
+          if (!clean.promoRentAmount) {
+            delete nextAcc.linkedPromoRentAmount;
+            delete nextAcc.linkedPromoStartDate;
+            delete nextAcc.linkedPromoEndDate;
           }
-        });
+          const needsUpdate =
+            primaryAcc.role !== 'tenant' ||
+            primaryAcc.status !== 'active' ||
+            primaryAcc.fullName !== nextAcc.fullName ||
+            primaryAcc.phone !== nextAcc.phone ||
+            primaryAcc.linkedBuildingId !== nextAcc.linkedBuildingId ||
+            primaryAcc.linkedRoomId !== nextAcc.linkedRoomId ||
+            primaryAcc.linkedMemberId !== nextAcc.linkedMemberId ||
+            primaryAcc.linkedRoomCode !== nextAcc.linkedRoomCode ||
+            primaryAcc.linkedRentPrice !== nextAcc.linkedRentPrice ||
+            primaryAcc.linkedDepositAmount !== nextAcc.linkedDepositAmount ||
+            primaryAcc.linkedPromoRentAmount !== nextAcc.linkedPromoRentAmount ||
+            primaryAcc.linkedPromoStartDate !== nextAcc.linkedPromoStartDate ||
+            primaryAcc.linkedPromoEndDate !== nextAcc.linkedPromoEndDate ||
+            primaryAcc.linkedContractStart !== nextAcc.linkedContractStart ||
+            primaryAcc.linkedContractEnd !== nextAcc.linkedContractEnd ||
+            primaryAcc.linkedRoomStatus !== nextAcc.linkedRoomStatus ||
+            primaryAcc.linkedBillingDay !== nextAcc.linkedBillingDay ||
+            primaryAcc.note !== nextAcc.note;
+
+          if (needsUpdate) {
+            updatedTenantAccounts.push(nextAcc);
+          }
+
+          // Remove any extra duplicate tenant accounts linked to this same room
+          existingRoomTenantAccounts.forEach((acc) => {
+            if (acc.id !== primaryAcc.id && !deletedTenantAccountIds.includes(acc.id)) {
+              deletedTenantAccountIds.push(acc.id);
+            }
+          });
+        } else {
+          // Only create a new tenant account if we have an occupant on a new room or newly added tenant
+          const hadAnyTenantBefore = Boolean(previousRoom && prevMemberIds.size > 0);
+          if (isNew || !hadAnyTenantBefore || !prevMemberIds.has(repId)) {
+            const username = generateUniqueTenantUsername(
+              repName,
+              clean.code,
+              usedUsernames,
+              repPhone
+            );
+            usedUsernames.add(username);
+
+            const newTenantAcc: StaffAccount = stripUndefined({
+              id: `acc_ten_${repId}`,
+              ownerId: clean.ownerId || DEFAULT_OWNER_ID,
+              fullName: repName,
+              username,
+              email: '',
+              phone: repPhone,
+              avatarUrl: '',
+              password: TENANT_DEFAULT_PASSWORD,
+              accessCode: TENANT_DEFAULT_PASSWORD,
+              role: 'tenant',
+              roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
+              isSuperAdmin: false,
+              status: 'active',
+              active: true,
+              buildingScope: 'specific',
+              allowedBuildingIds: clean.buildingId ? [clean.buildingId] : [],
+              ...syncedRoomMeta,
+              permissions: getDefaultPermissionsForRole('tenant'),
+              note: syncedNote,
+              createdAt: todayIso,
+              createdBy: activeAccountId || undefined,
+            });
+            tenantAccountsPool.push(newTenantAcc);
+            claimedTenantAccIds.add(newTenantAcc.id);
+            createdTenantAccounts.push(newTenantAcc);
+          }
+        }
       }
 
       const deletedTenantAccSet = new Set(deletedTenantAccountIds);
@@ -5381,15 +5702,32 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updatedTenantAccounts.forEach((acc) => {
           batch.set(
             doc(db, FIRESTORE_COLLECTIONS.users, acc.id),
-            stripUndefined({
+            {
+              role: 'tenant',
+              roleLabel: ACCOUNT_ROLE_META.tenant.shortLabel,
+              isSuperAdmin: false,
+              status: 'active',
+              active: true,
               fullName: acc.fullName,
               phone: acc.phone,
               buildingScope: acc.buildingScope,
               allowedBuildingIds: acc.allowedBuildingIds,
               linkedBuildingId: acc.linkedBuildingId,
               linkedRoomId: acc.linkedRoomId,
+              linkedMemberId: acc.linkedMemberId ?? deleteField(),
+              linkedRoomCode: acc.linkedRoomCode ?? deleteField(),
+              linkedRentPrice: acc.linkedRentPrice ?? 0,
+              linkedDepositAmount: acc.linkedDepositAmount ?? 0,
+              linkedPromoRentAmount: acc.linkedPromoRentAmount ?? deleteField(),
+              linkedPromoStartDate: acc.linkedPromoStartDate ?? deleteField(),
+              linkedPromoEndDate: acc.linkedPromoEndDate ?? deleteField(),
+              linkedContractStart: acc.linkedContractStart ?? '',
+              linkedContractEnd: acc.linkedContractEnd ?? '',
+              linkedRoomStatus: acc.linkedRoomStatus ?? 'occupied',
+              linkedBillingDay: normalizeBillingDay(acc.linkedBillingDay ?? clean.billingDay),
+              note: acc.note || '',
               _updatedAt: serverTimestamp(),
-            }),
+            },
             { merge: true }
           );
         });
@@ -6273,6 +6611,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         contractEnd: '',
         residenceExpiry: '',
         depositAmount: 0,
+        depositManual: false,
+        promoStartDate: undefined,
+        promoEndDate: undefined,
+        promoRentAmount: undefined,
         members: [],
         paymentStatus: 'upcoming',
         isPaidThisMonth: false,
@@ -6285,9 +6627,24 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         newTenantDeposited: false,
       });
 
+      const checkoutDeleteAccountIds = dataRef.current.accounts
+        .filter(
+          (acc) =>
+            !isSuperAdminAccount(acc) &&
+            acc.username.toLowerCase() !== 'admin' &&
+            (acc.role === 'tenant' || hasTenantAccountMarkers(acc)) &&
+            acc.linkedRoomId === roomId
+        )
+        .map((acc) => acc.id);
+      const checkoutDeleteAccSet = new Set(checkoutDeleteAccountIds);
+
       setData((prev) => ({
         ...prev,
         rooms: prev.rooms.map((r) => (r.id === roomId ? resetRoom : r)),
+        accounts:
+          checkoutDeleteAccSet.size > 0
+            ? prev.accounts.filter((acc) => !checkoutDeleteAccSet.has(acc.id))
+            : prev.accounts,
         roomHistories: tenantHistoryEntry
           ? [tenantHistoryEntry, ...prev.roomHistories]
           : prev.roomHistories,
@@ -6300,10 +6657,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           doc(db, FIRESTORE_COLLECTIONS.rooms, roomId),
           {
             ...resetRoom,
+            promoStartDate: deleteField(),
+            promoEndDate: deleteField(),
+            promoRentAmount: deleteField(),
             _updatedAt: serverTimestamp(),
           },
           { merge: true }
         );
+        checkoutDeleteAccountIds.forEach((accId) => {
+          batch.delete(doc(db, FIRESTORE_COLLECTIONS.users, accId));
+        });
         if (tenantHistoryEntry) {
           batch.set(
             doc(db, FIRESTORE_COLLECTIONS.room_histories, tenantHistoryEntry.id),
@@ -6316,7 +6679,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
         await batch.commit();
         endWrite();
-        showToast(`Đã trả phòng ${targetRoom.code} và lưu lịch sử khách thuê`);
+        showToast(
+          checkoutDeleteAccountIds.length > 0
+            ? `Đã trả phòng ${targetRoom.code}, xóa tài khoản khách thuê & lưu lịch sử`
+            : `Đã trả phòng ${targetRoom.code} và lưu lịch sử khách thuê`
+        );
       } catch (err) {
         endWrite(err);
       }
@@ -8066,8 +8433,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       totalCapital: number,
       shareholders: BuildingShareholder[]
     ): Promise<boolean> => {
-      if (!isSuperAdminAccount(activeAccount)) {
-        showToast('Chỉ Super Admin mới có quyền chỉnh sửa vốn góp và danh sách cổ đông.');
+      if (!isSuperAdminAccount(activeAccount) && activeAccount.role !== 'admin') {
+        showToast('Chỉ tài khoản Admin mới có quyền chỉnh sửa vốn góp và danh sách cổ đông.');
         return false;
       }
       const target = dataRef.current.buildings.find((b) => b.id === buildingId);
@@ -8256,8 +8623,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       shareholderId: string,
       nextStatus: ShareholderPayoutStatus
     ): Promise<boolean> => {
-      if (!isSuperAdminAccount(activeAccount)) {
-        showToast('Chỉ Super Admin mới có quyền cập nhật trạng thái chi trả lợi nhuận.');
+      if (!isSuperAdminAccount(activeAccount) && activeAccount.role !== 'admin') {
+        showToast('Chỉ tài khoản Admin mới có quyền cập nhật trạng thái chi trả lợi nhuận.');
         return false;
       }
       if (!buildingId || !shareholderId || !/^\d{4}-\d{2}$/.test(monthKey)) {

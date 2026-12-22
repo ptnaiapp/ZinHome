@@ -71,7 +71,10 @@ export function TenantBillingPage() {
     [room, building]
   );
 
-  const dueInfo = useMemo(() => (room ? getRoomBillingDueInfo(room, now) : null), [room, now]);
+  const dueInfo = useMemo(
+    () => (room ? getRoomBillingDueInfo(room, now, building?.defaultBillingDay) : null),
+    [room, now, building?.defaultBillingDay]
+  );
   const paymentStatus = useMemo(() => (room ? getRoomPaymentStatus(room) : 'upcoming'), [room]);
 
   const statusMeta = useMemo(() => {
@@ -143,7 +146,9 @@ export function TenantBillingPage() {
       `Trạng thái: ${statusMeta.label}`,
       dueInfo ? `Hạn đóng: Ngày ${dueInfo.effectiveDay}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}` : null,
       '------------------------',
-      `1. Tiền phòng: ${formatVND(room.rentPrice || 0)}`,
+      billing.isPromoActive
+        ? `1. Tiền phòng (Đang giảm giá): ${formatVND(billing.effectiveRent)} (gốc ${formatVND(billing.originalRent)})`
+        : `1. Tiền phòng: ${formatVND(billing.effectiveRent)}`,
       `2. Tiền điện (${room.elecOld || 0} → ${room.elecNew || 0}, ${billing.elecUsed} kWh × ${formatVND(elecPrice)}): ${formatVND(billing.elecCost)}`,
       `3. Tiền nước (${waterDetailLabel}): ${formatVND(billing.waterCost)}`,
       room.serviceFee > 0 ? `4. Phí dịch vụ: ${formatVND(room.serviceFee)}` : null,
@@ -280,13 +285,25 @@ export function TenantBillingPage() {
             <div className="divide-y divide-[#E6F2F3] text-xs sm:text-sm">
               <div className="py-2.5 flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="font-semibold text-[#0F292E]">Tiền thuê phòng</p>
+                  <p className="font-semibold text-[#0F292E] flex items-center gap-1.5 flex-wrap">
+                    <span>Tiền thuê phòng</span>
+                    {billing.isPromoActive && (
+                      <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] border border-[#F59E0B]/45 text-[#92400E] text-[10px] font-bold">
+                        Đang giảm giá
+                      </span>
+                    )}
+                  </p>
                   <p className="text-[11px] text-slate-500">
                     Phòng {room.code} · {room.area ? `${room.area} m²` : 'Tiêu chuẩn'}
+                    {billing.isPromoActive && (
+                      <span className="ml-1.5 line-through text-slate-400 tabular-nums">
+                        Gốc: {formatVND(billing.originalRent)}
+                      </span>
+                    )}
                   </p>
                 </div>
                 <span className="font-bold text-[#0F292E] tabular-nums shrink-0">
-                  {formatVND(room.rentPrice || 0)}
+                  {formatVND(billing.effectiveRent)}
                 </span>
               </div>
 

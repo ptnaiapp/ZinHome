@@ -21,6 +21,7 @@ import {
   getDefaultFloorLabel,
   getEffectiveBuildingFloors,
   getRoomSeoImages,
+  normalizeBillingDay,
 } from '../types';
 import { useStore } from '../context/StoreContext';
 import { compressImageFile } from '../lib/documentStorage';
@@ -261,7 +262,12 @@ export function QuickSeoImportModal({
             seoImages: cleanImages,
             description: description.trim(),
             seoEnabled,
-            seoCommission: seoCommission.trim(),
+            seoCommission:
+              seoCommission.trim() || (selectedBuilding.seoCommission || '').trim(),
+            seoCommissionOverride:
+              !applyCommissionToBuilding &&
+              Boolean(seoCommission.trim()) &&
+              seoCommission.trim() !== (selectedBuilding.seoCommission || '').trim(),
             seoUpdatedAt: nowIso,
           },
           false
@@ -289,7 +295,7 @@ export function QuickSeoImportModal({
             occupants: 0,
             vehicleCount: 0,
             rentPrice: cleanRent,
-            billingDay: 5,
+            billingDay: normalizeBillingDay(selectedBuilding.defaultBillingDay ?? 5),
             depositAmount: cleanRent,
             status: 'vacant',
             tenantName: '',
@@ -313,7 +319,12 @@ export function QuickSeoImportModal({
             isPaidThisMonth: false,
             paidAmount: 0,
             seoEnabled,
-            seoCommission: seoCommission.trim(),
+            seoCommission:
+              seoCommission.trim() || (selectedBuilding.seoCommission || '').trim(),
+            seoCommissionOverride:
+              !applyCommissionToBuilding &&
+              Boolean(seoCommission.trim()) &&
+              seoCommission.trim() !== (selectedBuilding.seoCommission || '').trim(),
             seoUpdatedAt: nowIso,
           },
           true

@@ -38,12 +38,14 @@ import {
   getDefaultFloorLabel,
   getEffectiveBuildingDistrict,
   getEffectiveBuildingFloors,
+  getEffectiveRoomSeoCommission,
   getNextDayIso,
   hasTenantAccountMarkers,
   inferHcmcDistrict,
   isAdminOrSuperAdmin,
   isBuildingArchived,
   isSuperAdminAccount,
+  normalizeBillingDay,
   normalizeBuildingFloors,
   normalizeBuildingRentCycles,
 } from '../types';
@@ -209,6 +211,11 @@ export function BuildingDetailModal({
     String(Math.max(1, Number(building.totalFloors) || 1))
   );
   const [floorsError, setFloorsError] = useState<string>('');
+  const [billingDayInput, setBillingDayInput] = useState<string>(() =>
+    String(normalizeBillingDay(building.defaultBillingDay ?? 5))
+  );
+  const [billingDayError, setBillingDayError] = useState<string>('');
+  const [applyBillingDayToAllRooms, setApplyBillingDayToAllRooms] = useState<boolean>(false);
   const [slideIdx, setSlideIdx] = useState<number>(building.coverImageIndex || 0);
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [floorPlanUrlInput, setFloorPlanUrlInput] = useState('');
@@ -232,12 +239,15 @@ export function BuildingDetailModal({
     JSON.stringify({
       floors: liveBuilding.floors ?? null,
       totalFloors: liveBuilding.totalFloors,
+      defaultBillingDay: normalizeBillingDay(liveBuilding.defaultBillingDay ?? 5),
     })
   );
   useEffect(() => {
+    const incomingBillingDay = normalizeBillingDay(liveBuilding.defaultBillingDay ?? 5);
     const incomingSig = JSON.stringify({
       floors: liveBuilding.floors ?? null,
       totalFloors: liveBuilding.totalFloors,
+      defaultBillingDay: incomingBillingDay,
     });
     if (incomingSig === lastSyncedStructureRef.current) return;
     lastSyncedStructureRef.current = incomingSig;
@@ -245,15 +255,19 @@ export function BuildingDetailModal({
       ...prev,
       floors: liveBuilding.floors,
       totalFloors: liveBuilding.totalFloors,
+      defaultBillingDay: incomingBillingDay,
       freeVehiclesPerRoom: liveBuilding.freeVehiclesPerRoom ?? prev.freeVehiclesPerRoom,
       vehicleFee: liveBuilding.vehicleFee ?? liveBuilding.defaultParkingFee ?? prev.vehicleFee,
       defaultParkingFee: liveBuilding.defaultParkingFee,
     }));
     setFloorsInput(String(Math.max(1, Number(liveBuilding.totalFloors) || 1)));
     setFloorsError('');
+    setBillingDayInput(String(incomingBillingDay));
+    setBillingDayError('');
   }, [
     liveBuilding.floors,
     liveBuilding.totalFloors,
+    liveBuilding.defaultBillingDay,
     liveBuilding.freeVehiclesPerRoom,
     liveBuilding.vehicleFee,
     liveBuilding.defaultParkingFee,
@@ -420,6 +434,29 @@ export function BuildingDetailModal({
       return;
     }
 
+    const rawBillingDay = billingDayInput.trim();
+    const fallbackBillingDay = normalizeBillingDay(draft.defaultBillingDay ?? 5);
+    if (!rawBillingDay) {
+      setBillingDayInput(String(fallbackBillingDay));
+      setBillingDayError(
+        `Vui lòng nhập ngày thu tiền (1–31). Đã khôi phục ngày ${fallbackBillingDay}.`
+      );
+      setActiveTab('info');
+      showToast('Vui lòng nhập ngày thu tiền hàng tháng từ 1 đến 31');
+      return;
+    }
+    const parsedBillingDay = Math.round(Number(rawBillingDay));
+    if (!Number.isFinite(parsedBillingDay) || parsedBillingDay < 1 || parsedBillingDay > 31) {
+      const clampedDay = Number.isFinite(parsedBillingDay)
+        ? Math.min(31, Math.max(1, parsedBillingDay))
+        : fallbackBillingDay;
+      setBillingDayInput(String(clampedDay));
+      setBillingDayError('Ngày thu tiền hợp lệ từ 1 đến 31.');
+      setActiveTab('info');
+      showToast('Ngày thu tiền hàng tháng phải từ 1 đến 31');
+      return;
+    }
+
     const nextFloors = buildFloorsForTotal(parsedFloors);
     const normalizedCurrent = normalizeBuildingFloors(draft.floors);
     const currentBaseFloors = normalizedCurrent.length > 0 ? normalizedCurrent : effectiveFloors;
@@ -472,15 +509,18 @@ export function BuildingDetailModal({
           'Các tầng bị gỡ bỏ hiện không có phòng nào. Dữ liệu phòng và cư dân ở các tầng còn lại được giữ nguyên và đồng bộ lên Cloud Firestore.',
         onConfirm: async () => {
           setFloorsError('');
+          setBillingDayError('');
           await saveBuilding(
             {
               ...draft,
               totalFloors: parsedFloors,
+              defaultBillingDay: parsedBillingDay,
               floors: nextFloors,
               district: nextDistrict,
               floorPlanImage: cleanFloorPlanImage,
             },
-            false
+            false,
+            { applyBillingDayToAllRooms: applyBillingDayToAllRooms && buildingRooms.length > 0 }
           );
           onClose();
         },
@@ -497,15 +537,18 @@ export function BuildingDetailModal({
         ? trimmedFloorPlan
         : '';
     setFloorsError('');
+    setBillingDayError('');
     await saveBuilding(
       {
         ...draft,
         totalFloors: parsedFloors,
+        defaultBillingDay: parsedBillingDay,
         floors: nextFloors,
         district: nextDistrict,
         floorPlanImage: cleanFloorPlanImage,
       },
-      false
+      false,
+      { applyBillingDayToAllRooms: applyBillingDayToAllRooms && buildingRooms.length > 0 }
     );
     onClose();
   };
@@ -1271,8 +1314,8 @@ export function BuildingDetailModal({
           {/* TAB 2: THÔNG TIN CƠ BẢN & CẤU HÌNH GIÁ ĐIỆN, NƯỚC, DỊCH VỤ */}
           {activeTab === 'info' && (
             <fieldset disabled={!canEdit} className="space-y-6 disabled:opacity-90">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 min-w-0">
+                <div className="sm:col-span-2 min-w-0">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Tên tòa nhà / Cơ sở *
                   </label>
@@ -1281,56 +1324,117 @@ export function BuildingDetailModal({
                     required
                     value={draft.name}
                     onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Số tầng
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={3}
-                    value={floorsInput}
-                    placeholder="Nhập số tầng (1–100)"
-                    onChange={(e) => {
-                      const digitsOnly = e.target.value.replace(/\D+/g, '').slice(0, 3);
-                      setFloorsInput(digitsOnly);
-                      setFloorsError('');
-                    }}
-                    onBlur={() => {
-                      const fallbackTotal = Math.max(
-                        1,
-                        Math.min(100, Math.round(Number(draft.totalFloors) || 1))
-                      );
-                      const raw = floorsInput.trim();
-                      if (!raw) {
-                        setFloorsInput(String(fallbackTotal));
-                        setFloorsError(`Không được để trống. Đã khôi phục ${fallbackTotal} tầng.`);
-                        return;
-                      }
-                      const parsed = Math.round(Number(raw));
-                      if (!Number.isFinite(parsed) || parsed < 1) {
-                        setFloorsInput(String(fallbackTotal));
-                        setFloorsError('Số tầng tối thiểu là 1.');
-                        return;
-                      }
-                      const clamped = Math.min(100, parsed);
-                      setFloorsInput(String(clamped));
-                      if (parsed > 100) {
-                        setFloorsError('Số tầng tối đa là 100.');
-                      }
-                    }}
-                    className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-sm tabular-nums focus:outline-none transition-colors ${
-                      floorSafetyInfo.isBelowOccupied || floorsError
-                        ? 'border-[#F59E0B] focus:border-[#D97706] bg-amber-50/40'
-                        : 'border-[#D9EFF1] focus:border-[#0FA9B3]'
-                    }`}
-                  />
+                <div className="sm:col-span-2 min-w-0 space-y-2">
+                  <div className="grid grid-cols-2 gap-2 sm:gap-3 min-w-0">
+                    <div className="min-w-0">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">
+                        Số tầng
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={3}
+                        value={floorsInput}
+                        placeholder="Nhập số tầng (1–100)"
+                        onChange={(e) => {
+                          const digitsOnly = e.target.value.replace(/\D+/g, '').slice(0, 3);
+                          setFloorsInput(digitsOnly);
+                          setFloorsError('');
+                        }}
+                        onBlur={() => {
+                          const fallbackTotal = Math.max(
+                            1,
+                            Math.min(100, Math.round(Number(draft.totalFloors) || 1))
+                          );
+                          const raw = floorsInput.trim();
+                          if (!raw) {
+                            setFloorsInput(String(fallbackTotal));
+                            setFloorsError(
+                              `Không được để trống. Đã khôi phục ${fallbackTotal} tầng.`
+                            );
+                            return;
+                          }
+                          const parsed = Math.round(Number(raw));
+                          if (!Number.isFinite(parsed) || parsed < 1) {
+                            setFloorsInput(String(fallbackTotal));
+                            setFloorsError('Số tầng tối thiểu là 1.');
+                            return;
+                          }
+                          const clamped = Math.min(100, parsed);
+                          setFloorsInput(String(clamped));
+                          if (parsed > 100) {
+                            setFloorsError('Số tầng tối đa là 100.');
+                          }
+                        }}
+                        className={`w-full min-w-0 min-h-[42px] px-3 py-2 rounded-xl border text-sm tabular-nums focus:outline-none transition-colors ${
+                          floorSafetyInfo.isBelowOccupied || floorsError
+                            ? 'border-[#F59E0B] focus:border-[#D97706] bg-amber-50/40'
+                            : 'border-[#D9EFF1] focus:border-[#0FA9B3]'
+                        }`}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">
+                        Ngày thu tiền (1–31)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={2}
+                        value={billingDayInput}
+                        placeholder="Mặc định 5"
+                        onChange={(e) => {
+                          const digitsOnly = e.target.value.replace(/\D+/g, '').slice(0, 2);
+                          setBillingDayInput(digitsOnly);
+                          setBillingDayError('');
+                          const parsed = Math.round(Number(digitsOnly));
+                          if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 31) {
+                            setDraft((prev) => ({ ...prev, defaultBillingDay: parsed }));
+                          }
+                        }}
+                        onBlur={() => {
+                          const fallbackDay = normalizeBillingDay(
+                            liveBuilding.defaultBillingDay ?? 5
+                          );
+                          const raw = billingDayInput.trim();
+                          if (!raw) {
+                            setBillingDayInput(String(fallbackDay));
+                            setDraft((prev) => ({ ...prev, defaultBillingDay: fallbackDay }));
+                            setBillingDayError(
+                              `Không được để trống. Đã khôi phục ngày ${fallbackDay}.`
+                            );
+                            return;
+                          }
+                          const parsed = Math.round(Number(raw));
+                          if (!Number.isFinite(parsed) || parsed < 1) {
+                            setBillingDayInput('1');
+                            setDraft((prev) => ({ ...prev, defaultBillingDay: 1 }));
+                            setBillingDayError('Ngày thu tối thiểu là 1.');
+                            return;
+                          }
+                          const clamped = Math.min(31, parsed);
+                          setBillingDayInput(String(clamped));
+                          setDraft((prev) => ({ ...prev, defaultBillingDay: clamped }));
+                          if (parsed > 31) {
+                            setBillingDayError('Ngày thu tối đa là 31.');
+                          }
+                        }}
+                        className={`w-full min-w-0 min-h-[42px] px-3 py-2 rounded-xl border text-sm tabular-nums focus:outline-none transition-colors ${
+                          billingDayError
+                            ? 'border-[#F59E0B] focus:border-[#D97706] bg-amber-50/40'
+                            : 'border-[#D9EFF1] focus:border-[#0FA9B3]'
+                        }`}
+                      />
+                    </div>
+                  </div>
+
                   {floorSafetyInfo.isBelowOccupied ? (
-                    <p className="mt-1.5 text-[11px] font-medium text-[#B45309] leading-snug flex items-start gap-1">
+                    <p className="text-[11px] font-medium text-[#B45309] leading-snug flex items-start gap-1">
                       <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B] shrink-0 mt-0.5" />
                       <span>
                         Đang có phòng ở tầng cao hơn (
@@ -1342,16 +1446,53 @@ export function BuildingDetailModal({
                       </span>
                     </p>
                   ) : floorsError ? (
-                    <p className="mt-1.5 text-[11px] font-medium text-[#B45309] leading-snug">
+                    <p className="text-[11px] font-medium text-[#B45309] leading-snug">
                       {floorsError}
                     </p>
                   ) : floorSafetyInfo.affectedEmptyFloors.length > 0 ? (
-                    <p className="mt-1.5 text-[11px] font-medium text-[#0B8A93] leading-snug">
+                    <p className="text-[11px] font-medium text-[#0B8A93] leading-snug">
                       Khi lưu sẽ gỡ {floorSafetyInfo.affectedEmptyFloors.length} tầng trống (
                       {floorSafetyInfo.affectedEmptyFloors.map((fl) => fl.name).join(', ')}) khỏi
                       sơ đồ.
                     </p>
                   ) : null}
+
+                  {billingDayError && (
+                    <p className="text-[11px] font-medium text-[#B45309] leading-snug">
+                      {billingDayError}
+                    </p>
+                  )}
+
+                  {canEdit && buildingRooms.length > 0 && (() => {
+                    const savedDay = normalizeBillingDay(liveBuilding.defaultBillingDay ?? 5);
+                    const previewDay = normalizeBillingDay(
+                      Number(billingDayInput) || draft.defaultBillingDay || savedDay
+                    );
+                    const isChanged = previewDay !== savedDay;
+                    return (
+                      <label
+                        className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-[11px] sm:text-xs cursor-pointer transition-colors min-w-0 ${
+                          applyBillingDayToAllRooms
+                            ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0B6B73]'
+                            : isChanged
+                              ? 'bg-amber-50/70 border-[#F59E0B]/60 text-[#92400E]'
+                              : 'bg-[#F6FBFB] border-[#D9EFF1] text-slate-600'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={applyBillingDayToAllRooms}
+                          onChange={(e) => setApplyBillingDayToAllRooms(e.target.checked)}
+                          className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-[#0FA9B3] focus:ring-[#0FA9B3] shrink-0"
+                        />
+                        <span className="leading-snug min-w-0">
+                          Áp dụng <strong>ngày thu {previewDay}</strong> cho toàn bộ{' '}
+                          <strong className="tabular-nums">{buildingRooms.length} phòng</strong>{' '}
+                          hiện tại (các phòng vẫn chỉnh riêng được khi cần).
+                        </span>
+                      </label>
+                    );
+                  })()}
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1400,32 +1541,32 @@ export function BuildingDetailModal({
                 </div>
 
                 {/* Water Calculation Mode Switcher */}
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-2 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
                     <span className="block text-xs font-semibold text-slate-700">
                       Cách tính nước mặc định của tòa nhà
                     </span>
                     <span className="text-[11px] text-slate-500">
-                      Từng phòng vẫn có thể chọn cách tính riêng
+                      Từng phòng vẫn chỉnh riêng được
                     </span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-3 gap-1.5 sm:gap-2 min-w-0">
                     {(
                       [
                         {
                           id: 'meter' as WaterMode,
                           title: 'Theo khối (m³)',
-                          desc: '(Số mới - Số cũ) × Đơn giá m³.',
+                          desc: 'Mới − cũ × giá m³',
                         },
                         {
                           id: 'per_person' as WaterMode,
                           title: 'Khoán theo người',
-                          desc: 'Số người ở × Đơn giá người/tháng.',
+                          desc: 'Số người × đơn giá',
                         },
                         {
                           id: 'per_room' as WaterMode,
                           title: 'Khoán theo phòng',
-                          desc: 'Cố định hàng tháng theo phòng.',
+                          desc: 'Cố định / phòng',
                         },
                       ] as const
                     ).map((opt) => {
@@ -1435,42 +1576,53 @@ export function BuildingDetailModal({
                           key={opt.id}
                           type="button"
                           onClick={() => setDraft({ ...draft, waterMode: opt.id })}
-                          className={`p-3 rounded-xl border text-left transition-all flex items-start justify-between gap-2.5 ${
+                          className={`min-w-0 p-2 sm:p-3 rounded-xl border text-left transition-all flex flex-col justify-between gap-1.5 ${
                             active
-                              ? 'border-[#0FA9B3] bg-[#E6F7F8]/70 ring-2 ring-[#0FA9B3]/20'
+                              ? 'border-[#0FA9B3] bg-[#E6F7F8]/75 ring-2 ring-[#0FA9B3]/20'
                               : 'border-[#D9EFF1] bg-white hover:bg-slate-50'
                           }`}
                         >
-                          <div className="space-y-0.5">
-                            <p className="text-sm font-semibold text-[#0F292E]">{opt.title}</p>
-                            <p className="text-xs text-slate-600 leading-relaxed">{opt.desc}</p>
+                          <div className="flex items-start justify-between gap-1 min-w-0">
+                            <p className="text-[11px] sm:text-[13px] font-semibold text-[#0F292E] leading-tight min-w-0 break-words">
+                              {opt.title}
+                            </p>
+                            <span
+                              className={`w-4 h-4 sm:w-5 sm:h-5 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
+                                active
+                                  ? 'border-[#0FA9B3] bg-[#0FA9B3] text-white'
+                                  : 'border-slate-300 bg-white'
+                              }`}
+                            >
+                              {active && <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3" />}
+                            </span>
                           </div>
-                          <span
-                            className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 mt-0.5 ${
-                              active ? 'border-[#0FA9B3] bg-[#0FA9B3] text-white' : 'border-slate-300'
-                            }`}
-                          >
-                            {active && <Check className="w-3 h-3" />}
-                          </span>
+                          <p className="text-[10px] sm:text-[11px] text-slate-600 leading-snug min-w-0">
+                            {opt.desc}
+                          </p>
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
-                {/* Parallel Water Rates (All available simultaneously for mixed rooms) */}
-                <div className="p-3.5 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                {/* Parallel Water Rates & Utility Pricing Grid (2 columns per row) */}
+                <div className="p-3 sm:p-3.5 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] space-y-3 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
                     <span className="text-xs font-bold text-[#0F292E]">
-                      Bảng đơn giá nước song song của tòa nhà
+                      Bảng đơn giá nước song song & định mức
                     </span>
                     <span className="text-[11px] text-slate-500">
                       Dùng cho cả phòng theo khối và phòng khoán
                     </span>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+
+                  <div className="grid grid-cols-2 gap-2 sm:gap-3 min-w-0">
+                    {/* Hàng 1: Nước theo khối | Khoán theo người */}
+                    <div className="min-w-0">
+                      <label
+                        title="Nước theo khối (đ/m³)"
+                        className="block text-[11px] sm:text-xs font-semibold text-slate-700 mb-1 truncate"
+                      >
                         Nước theo khối (đ/m³)
                       </label>
                       <input
@@ -1484,15 +1636,18 @@ export function BuildingDetailModal({
                             defaultWaterPrice: Math.max(0, Number(e.target.value) || 0),
                           })
                         }
-                        className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3] ${
+                        className={`w-full min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border text-xs sm:text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3] ${
                           draft.waterMode === 'meter'
-                            ? 'border-[#0FA9B3] bg-white'
+                            ? 'border-[#0FA9B3] bg-white ring-1 ring-[#0FA9B3]/20'
                             : 'border-[#D9EFF1] bg-white'
                         }`}
                       />
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    <div className="min-w-0">
+                      <label
+                        title="Khoán theo người (đ/ng/tháng)"
+                        className="block text-[11px] sm:text-xs font-semibold text-slate-700 mb-1 truncate"
+                      >
                         Khoán theo người (đ/ng/tháng)
                       </label>
                       <input
@@ -1506,15 +1661,20 @@ export function BuildingDetailModal({
                             waterPerPersonPrice: Math.max(0, Number(e.target.value) || 0),
                           })
                         }
-                        className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3] ${
+                        className={`w-full min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border text-xs sm:text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3] ${
                           draft.waterMode === 'per_person'
-                            ? 'border-[#0FA9B3] bg-white'
+                            ? 'border-[#0FA9B3] bg-white ring-1 ring-[#0FA9B3]/20'
                             : 'border-[#D9EFF1] bg-white'
                         }`}
                       />
                     </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+
+                    {/* Hàng 2: Khoán theo phòng | Đơn giá điện */}
+                    <div className="min-w-0">
+                      <label
+                        title="Khoán theo phòng (đ/phòng/tháng)"
+                        className="block text-[11px] sm:text-xs font-semibold text-slate-700 mb-1 truncate"
+                      >
                         Khoán theo phòng (đ/phòng/tháng)
                       </label>
                       <input
@@ -1528,66 +1688,83 @@ export function BuildingDetailModal({
                             waterPerRoomPrice: Math.max(0, Number(e.target.value) || 0),
                           })
                         }
-                        className={`w-full min-h-[42px] px-3 py-2 rounded-xl border text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3] ${
+                        className={`w-full min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border text-xs sm:text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3] ${
                           draft.waterMode === 'per_room'
-                            ? 'border-[#0FA9B3] bg-white'
+                            ? 'border-[#0FA9B3] bg-white ring-1 ring-[#0FA9B3]/20'
                             : 'border-[#D9EFF1] bg-white'
                         }`}
                       />
                     </div>
-                  </div>
-                </div>
+                    <div className="min-w-0">
+                      <label
+                        title="Đơn giá điện (đ/kWh)"
+                        className="block text-[11px] sm:text-xs font-semibold text-slate-700 mb-1 truncate"
+                      >
+                        Đơn giá điện (đ/kWh)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={100}
+                        value={draft.defaultElecPrice}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            defaultElecPrice: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-full min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                      />
+                    </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Đơn giá điện (đ/kWh)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={100}
-                      value={draft.defaultElecPrice}
-                      onChange={(e) =>
-                        setDraft({ ...draft, defaultElecPrice: Math.max(0, Number(e.target.value) || 0) })
-                      }
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Phí dịch vụ / sinh hoạt mặc định (đ/tháng)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={10000}
-                      value={draft.defaultServiceFee}
-                      onChange={(e) =>
-                        setDraft({ ...draft, defaultServiceFee: Math.max(0, Number(e.target.value) || 0) })
-                      }
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1">
-                      Đơn giá gửi xe (đ/xe/tháng)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={10000}
-                      value={draft.vehicleFee ?? draft.defaultParkingFee}
-                      onChange={(e) => {
-                        const val = Math.max(0, Number(e.target.value) || 0);
-                        setDraft({ ...draft, vehicleFee: val, defaultParkingFee: val });
-                      }}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                    />
-                  </div>
-                  <div className="sm:col-span-2 p-3.5 rounded-xl bg-[#E6F7F8]/50 border border-[#B2E5E8]/80 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-800 mb-1">
+                    {/* Hàng 3: Phí dịch vụ / sinh hoạt mặc định | Đơn giá gửi xe */}
+                    <div className="min-w-0">
+                      <label
+                        title="Phí dịch vụ / sinh hoạt mặc định (đ/tháng)"
+                        className="block text-[11px] sm:text-xs font-semibold text-slate-700 mb-1 truncate"
+                      >
+                        Phí dịch vụ / sinh hoạt mặc định
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10000}
+                        value={draft.defaultServiceFee}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            defaultServiceFee: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        className="w-full min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label
+                        title="Đơn giá gửi xe (đ/xe/tháng)"
+                        className="block text-[11px] sm:text-xs font-semibold text-slate-700 mb-1 truncate"
+                      >
+                        Đơn giá gửi xe (đ/xe/tháng)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={10000}
+                        value={draft.vehicleFee ?? draft.defaultParkingFee}
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          setDraft({ ...draft, vehicleFee: val, defaultParkingFee: val });
+                        }}
+                        className="w-full min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                      />
+                    </div>
+
+                    {/* Hàng 4: Số xe miễn phí / phòng (xe) | Ghi chú cân đối */}
+                    <div className="min-w-0">
+                      <label
+                        title="Số xe miễn phí / phòng (xe)"
+                        className="block text-[11px] sm:text-xs font-semibold text-slate-800 mb-1 truncate"
+                      >
                         Số xe miễn phí / phòng (xe)
                       </label>
                       <input
@@ -1605,35 +1782,44 @@ export function BuildingDetailModal({
                             ),
                           })
                         }
-                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                        className="w-full min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
-                    <div className="text-xs text-slate-600 leading-relaxed tabular-nums">
-                      <span className="font-semibold text-[#0F292E] block mb-0.5">
-                        Chính sách tính phí xe tự động:
-                      </span>
-                      {(draft.freeVehiclesPerRoom ?? 0) > 0 ? (
-                        <span>
-                          Miễn phí{' '}
-                          <strong className="text-[#0B8A93]">
-                            {draft.freeVehiclesPerRoom} xe/phòng
-                          </strong>
-                          . Từ xe thứ {(draft.freeVehiclesPerRoom ?? 0) + 1} trở đi tính{' '}
-                          <strong className="text-[#0F292E]">
-                            {formatVND(draft.vehicleFee ?? draft.defaultParkingFee)}
-                          </strong>
-                          /xe/tháng.
-                        </span>
-                      ) : (
-                        <span>
-                          Chưa miễn phí xe (0 xe). Mỗi xe tính{' '}
-                          <strong className="text-[#0F292E]">
-                            {formatVND(draft.vehicleFee ?? draft.defaultParkingFee)}
-                          </strong>
-                          /xe/tháng.
-                        </span>
-                      )}
+                    <div className="min-w-0 flex flex-col justify-end">
+                      <div className="min-h-[42px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/80 border border-dashed border-[#B2E5E8] flex items-center text-[11px] text-slate-600 leading-tight tabular-nums">
+                        {(draft.freeVehiclesPerRoom ?? 0) > 0
+                          ? `Miễn ${draft.freeVehiclesPerRoom} xe · Thu từ xe thứ ${(draft.freeVehiclesPerRoom ?? 0) + 1}`
+                          : '0 = thu phí từ chiếc xe đầu tiên'}
+                      </div>
                     </div>
+                  </div>
+
+                  {/* Dòng tóm tắt chính sách tính phí xe tự động */}
+                  <div className="p-2.5 sm:p-3 rounded-xl bg-[#E6F7F8]/70 border border-[#B2E5E8]/80 text-[11px] sm:text-xs text-slate-600 leading-relaxed tabular-nums min-w-0">
+                    <span className="font-semibold text-[#0F292E]">
+                      Chính sách tính phí xe tự động:{' '}
+                    </span>
+                    {(draft.freeVehiclesPerRoom ?? 0) > 0 ? (
+                      <span>
+                        Miễn phí{' '}
+                        <strong className="text-[#0B8A93]">
+                          {draft.freeVehiclesPerRoom} xe/phòng
+                        </strong>
+                        . Từ xe thứ {(draft.freeVehiclesPerRoom ?? 0) + 1} trở đi tính{' '}
+                        <strong className="text-[#0F292E]">
+                          {formatVND(draft.vehicleFee ?? draft.defaultParkingFee)}
+                        </strong>
+                        /xe/tháng.
+                      </span>
+                    ) : (
+                      <span>
+                        Chưa miễn phí xe (0 xe). Mỗi xe tính{' '}
+                        <strong className="text-[#0F292E]">
+                          {formatVND(draft.vehicleFee ?? draft.defaultParkingFee)}
+                        </strong>
+                        /xe/tháng.
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1728,7 +1914,13 @@ export function BuildingDetailModal({
                                   Phòng {rm.code} · {formatVND(rm.rentPrice)}
                                 </p>
                                 <p className="text-[11px] text-slate-500 truncate">
-                                  {rm.seoCommission || draft.seoCommission || 'Chưa ghi hoa hồng riêng'}
+                                  {getEffectiveRoomSeoCommission(rm, draft) ||
+                                    'Chưa ghi hoa hồng riêng'}
+                                  {rm.seoCommissionOverride === true && (
+                                    <span className="ml-1 text-[10px] font-semibold text-amber-700">
+                                      (Mức riêng)
+                                    </span>
+                                  )}
                                 </p>
                               </div>
                               <button
@@ -1796,9 +1988,13 @@ export function BuildingDetailModal({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+              <div className="grid grid-cols-2 gap-2 sm:gap-3 min-w-0">
+                {/* Hàng 1: Họ tên chủ nhà | Số điện thoại chủ nhà */}
+                <div className="min-w-0">
+                  <label
+                    title="Họ tên chủ nhà"
+                    className="block text-[11px] sm:text-xs font-semibold text-slate-700 mb-1 truncate"
+                  >
                     Họ tên chủ nhà
                   </label>
                   <input
@@ -1806,27 +2002,30 @@ export function BuildingDetailModal({
                     value={draft.landlordName}
                     onChange={(e) => setDraft({ ...draft, landlordName: e.target.value })}
                     placeholder="Ông/Bà..."
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <div className="min-w-0">
+                  <label
+                    title="Số điện thoại chủ nhà"
+                    className="block text-[11px] sm:text-xs font-semibold text-slate-700 mb-1 truncate"
+                  >
                     Số điện thoại chủ nhà
                   </label>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
                     <input
                       type="tel"
                       value={draft.landlordPhone}
                       onChange={(e) => setDraft({ ...draft, landlordPhone: e.target.value })}
                       placeholder="09xx xxx xxx"
-                      className="flex-1 min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                      className="flex-1 min-w-0 min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                     {draft.landlordPhone && (
                       <>
                         <a
                           href={`tel:${draft.landlordPhone.replace(/\s+/g, '')}`}
                           aria-label="Gọi chủ nhà"
-                          className="min-h-[42px] px-3 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] hover:bg-teal-100 inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+                          className="min-h-[42px] w-9 sm:w-auto sm:px-2.5 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] hover:bg-teal-100 inline-flex items-center justify-center gap-1 text-xs font-semibold shrink-0"
                         >
                           <Phone className="w-3.5 h-3.5" />
                           <span className="hidden sm:inline">Gọi</span>
@@ -1835,33 +2034,45 @@ export function BuildingDetailModal({
                           type="button"
                           onClick={handleCopyPhone}
                           aria-label="Sao chép SĐT chủ nhà"
-                          className="min-h-[42px] px-3 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-slate-700 inline-flex items-center gap-1 text-xs font-semibold shrink-0"
+                          className="hidden sm:inline-flex min-h-[42px] px-2.5 rounded-xl border border-[#D9EFF1] hover:bg-slate-50 text-slate-700 items-center justify-center gap-1 text-xs font-semibold shrink-0"
                         >
-                          {copiedPhone ? <Check className="w-3.5 h-3.5 text-[#0FA9B3]" /> : <Copy className="w-3.5 h-3.5" />}
+                          {copiedPhone ? (
+                            <Check className="w-3.5 h-3.5 text-[#0FA9B3]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
                         </button>
                       </>
                     )}
                   </div>
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Ngày bắt đầu thuê nguyên căn
+
+                {/* Hàng 2: Ngày bắt đầu thuê nguyên căn | Ngày hết hạn hợp đồng nguyên căn */}
+                <div className="min-w-0">
+                  <label
+                    title="Ngày bắt đầu thuê nguyên căn"
+                    className="block text-[11px] sm:text-xs font-semibold text-slate-700 mb-1 truncate"
+                  >
+                    Ngày bắt đầu thuê
                   </label>
                   <input
                     type="date"
                     value={draft.leaseStart}
                     onChange={(e) => setDraft({ ...draft, leaseStart: e.target.value })}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 min-h-[42px] px-2 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-slate-700">
-                      Ngày hết hạn hợp đồng nguyên căn
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-1 mb-1 min-w-0">
+                    <label
+                      title="Ngày hết hạn hợp đồng nguyên căn"
+                      className="text-[11px] sm:text-xs font-semibold text-slate-700 truncate"
+                    >
+                      Ngày hết hạn HĐ
                     </label>
                     {alerts.leaseDaysLeft !== null && (
                       <span
-                        className={`text-xs font-semibold tabular-nums ${
+                        className={`text-[10px] sm:text-xs font-semibold tabular-nums whitespace-nowrap shrink-0 ${
                           alerts.leaseSeverity === 'danger'
                             ? 'text-rose-600'
                             : alerts.leaseSeverity === 'warning'
@@ -1871,7 +2082,7 @@ export function BuildingDetailModal({
                       >
                         {alerts.leaseDaysLeft >= 0
                           ? `Còn ${alerts.leaseDaysLeft} ngày`
-                          : `Quá hạn ${Math.abs(alerts.leaseDaysLeft)} ngày`}
+                          : `Quá hạn ${Math.abs(alerts.leaseDaysLeft)}n`}
                       </span>
                     )}
                   </div>
@@ -1879,13 +2090,15 @@ export function BuildingDetailModal({
                     type="date"
                     value={draft.leaseEnd}
                     onChange={(e) => setDraft({ ...draft, leaseEnd: e.target.value })}
-                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    className="w-full min-w-0 min-h-[42px] px-2 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
-                <div className="sm:col-span-2 min-w-0">
+
+                {/* Hàng 3: Tiền cọc thuê nguyên căn (VNĐ) */}
+                <div className="col-span-2 min-w-0">
                   <label
                     htmlFor="building-master-deposit"
-                    className="block text-xs font-semibold text-slate-700 mb-1"
+                    className="block text-[11px] sm:text-xs font-semibold text-slate-700 mb-1"
                   >
                     Tiền cọc thuê nguyên căn (VNĐ)
                   </label>
@@ -1909,7 +2122,7 @@ export function BuildingDetailModal({
                         setDraft({ ...draft, masterDeposit: parsed });
                       }}
                       placeholder="0"
-                      className="w-full min-h-[42px] pl-3 pr-12 py-2 rounded-xl border border-[#D9EFF1] text-sm font-semibold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                      className="w-full min-w-0 min-h-[42px] pl-3 pr-12 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                     />
                     <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">
                       VNĐ
@@ -1958,7 +2171,7 @@ export function BuildingDetailModal({
                   };
 
                   return (
-                    <div className="sm:col-span-2 rounded-2xl border border-[#D9EFF1] bg-[#F9FCFD] p-3 space-y-2.5 min-w-0">
+                    <div className="col-span-2 rounded-2xl border border-[#D9EFF1] bg-[#F9FCFD] p-3 space-y-2.5 min-w-0">
                       <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                         <div className="min-w-0">
                           <h4 className="text-xs sm:text-sm font-bold text-[#0F292E]">

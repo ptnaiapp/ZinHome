@@ -44,7 +44,9 @@ import {
   ROOM_STATUS_META,
   ResidenceRecord,
   Room,
+  SeoAndVacantBuildingGroup,
   SeoAndVacantRoomEntry,
+  buildTenantSeoRoomListingText,
   calculateRoomMonthlyTotal,
   createSafeId,
   formatSeoVacantCountLabel,
@@ -52,6 +54,7 @@ import {
   getDaysUntil,
   getEffectiveBuildingDistrict,
   getEffectiveOccupants,
+  getEffectiveRoomSeoCommission,
   getRoomSeoAvailability,
   getSeoAndVacantRooms,
   isAdminOrSuperAdmin,
@@ -939,61 +942,18 @@ export function OverviewPage({
     showToast(`Đã tạo hợp đồng thuê cho phòng ${targetRoom.code}`);
   };
 
-  const handleCopyListing = async (entry: SeoAndVacantRoomEntry) => {
-    const { room, building: bld } = entry;
-    const isExpiringSoon = entry.seoKind === 'expiring_soon';
-    const serviceFeeValue = entry.serviceFee > 0 ? entry.serviceFee : bld.defaultServiceFee || 0;
-    const serviceText = serviceFeeValue > 0 ? `${formatVND(serviceFeeValue)}/tháng` : 'Miễn phí';
-    const parkingFee = Math.max(0, Number(bld.vehicleFee ?? bld.defaultParkingFee ?? 0) || 0);
-    const freeVehicles = Math.max(0, Math.round(Number(bld.freeVehiclesPerRoom ?? 0) || 0));
-    const parkingText =
-      freeVehicles > 0 && parkingFee > 0
-        ? `Miễn phí ${freeVehicles} xe · Thêm ${formatVND(parkingFee)}/xe`
-        : freeVehicles > 0
-          ? `Miễn phí ${freeVehicles} xe`
-          : parkingFee > 0
-            ? `${formatVND(parkingFee)}/xe`
-            : 'Miễn phí';
-
-    const moveInLine = isExpiringSoon
-      ? entry.daysLeft !== null && entry.availableFromDisplay
-        ? `Có thể dọn vào: Từ ngày ${entry.availableFromDisplay} (${
-            entry.daysLeft === 0 ? 'hôm nay' : `còn ${entry.daysLeft} ngày`
-          })`
-        : entry.availableFromDisplay
-          ? `Có thể dọn vào: Từ ngày ${entry.availableFromDisplay}`
-          : 'Tình trạng: Phòng sắp trống (liên hệ xác nhận ngày nhận phòng)'
-      : 'Tình trạng: Phòng trống, có thể dọn vào ở ngay';
-
-    const listingText = [
-      isExpiringSoon
-        ? `CHO THUÊ PHÒNG SẮP TRỐNG ${room.code} — ${bld.name || 'Zin Home'}`
-        : `CHO THUÊ PHÒNG TRỐNG ${room.code} — ${bld.name || 'Zin Home'}`,
-      bld.address ? `Địa chỉ: ${bld.address}` : null,
-      moveInLine,
-      `Vị trí & Diện tích: ${entry.floorLabel}${entry.area > 0 ? ` · ${entry.area} m²` : ''}`,
-      `Giá thuê: ${formatVND(entry.rentPrice)}/tháng`,
-      `Chi phí minh bạch: Điện ${formatVND(bld.defaultElecPrice || 3800)}/kWh · Nước ${entry.waterLabel} · Dịch vụ ${serviceText} · Gửi xe ${parkingText}`,
-      `Tiện ích: ${
-        entry.description ||
-        bld.operationNote ||
-        'Phòng sạch đẹp, thoáng mát, khóa vân tay, giờ giấc tự do.'
-      }`,
-      `Liên hệ xem phòng trực tiếp ngay hôm nay!`,
-    ]
-      .filter(Boolean)
-      .join('\n');
+  const handleCopyListing = async (
+    group: SeoAndVacantBuildingGroup,
+    entry: SeoAndVacantRoomEntry
+  ) => {
+    const listingText = buildTenantSeoRoomListingText(group, entry);
 
     try {
       await navigator.clipboard.writeText(listingText);
-      setCopiedRoomId(room.id);
-      showToast(
-        isExpiringSoon
-          ? `Đã sao chép tin đăng phòng sắp trống ${room.code}`
-          : `Đã sao chép tin đăng Zalo/Facebook phòng ${room.code}`
-      );
+      setCopiedRoomId(entry.room.id);
+      showToast(`Đã copy tin chuẩn SEO phòng ${entry.room.code} (đã ẩn hoa hồng)`);
       setTimeout(() => {
-        setCopiedRoomId((prev) => (prev === room.id ? null : prev));
+        setCopiedRoomId((prev) => (prev === entry.room.id ? null : prev));
       }, 2200);
     } catch {
       showToast('Không thể truy cập bộ nhớ tạm trên trình duyệt này');
@@ -1124,13 +1084,15 @@ export function OverviewPage({
     });
   };
 
+  const unifiedQuickIconClass =
+    'bg-[#F8FCFC] border-[#DCEEEF] text-[#0FA9B3] group-hover:bg-[#E6F7F8]/70 group-hover:border-[#0FA9B3]/45';
+
   const quickActions = [
-    // Hàng 1: QL phòng, Chốt điện nước, Thu chi lãi lỗ, Thông tin SEO
+    // Hàng 1: QL phòng, Chốt điện, Thu – Chi, Thông tin SEO, Tạm trú & CCCD
     {
       id: 'rooms',
       label: 'QL phòng',
       icon: LayoutGrid,
-      boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
       onClick: () => {
         if (!canViewRooms) {
           showToast('Tài khoản chưa được cấp quyền xem Quản lý phòng');
@@ -1141,9 +1103,8 @@ export function OverviewPage({
     },
     {
       id: 'excel_billing',
-      label: 'Chốt điện nước',
+      label: 'Chốt điện',
       icon: Zap,
-      boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
       onClick: () => {
         if (!canViewRooms) {
           openQuickBillingModal('meters');
@@ -1160,9 +1121,8 @@ export function OverviewPage({
     },
     {
       id: 'finance',
-      label: 'Thu – Chi & Lãi/Lỗ',
+      label: 'Thu – Chi',
       icon: Wallet,
-      boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
       onClick: () => {
         if (canViewFinance || isAdminOrSuperAdmin(activeAccount)) {
           onNavigate('cashflow_report');
@@ -1175,8 +1135,6 @@ export function OverviewPage({
       id: 'seo_portal',
       label: 'Thông tin SEO',
       icon: Megaphone,
-      boxClass:
-        'bg-gradient-to-br from-[#E6F7F8] via-[#F4FAFB] to-amber-50 text-[#0FA9B3] border-[#F59E0B]/60',
       onClick: () => {
         if (!canViewSeoPortal) {
           showToast('Tài khoản chưa được cấp quyền xem Thông tin SEO');
@@ -1185,12 +1143,10 @@ export function OverviewPage({
         onNavigate('seo_portal');
       },
     },
-    // Hàng 2+: Tạm trú & CCCD, Lịch sử phòng, Tòa nhà, Cổ đông, Tài khoản của tôi
     {
       id: 'residence',
       label: 'Tạm trú & CCCD',
       icon: FileCheck2,
-      boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
       onClick: () => {
         if (!canViewResidence) {
           showToast('Tài khoản chưa được cấp quyền xem Tạm trú & Giấy tờ');
@@ -1199,11 +1155,11 @@ export function OverviewPage({
         onNavigate('residence');
       },
     },
+    // Hàng 2: Lịch sử phòng, Tòa nhà, Tài sản, Cổ đông, Tài khoản của tôi
     {
       id: 'room_history',
       label: 'Lịch sử phòng',
       icon: CalendarRange,
-      boxClass: 'bg-amber-50 text-[#F59E0B] border-amber-200/80',
       onClick: () => {
         if (!canViewRooms) {
           showToast('Tài khoản chưa được cấp quyền xem Lịch sử phòng');
@@ -1216,7 +1172,6 @@ export function OverviewPage({
       id: 'buildings',
       label: 'Tòa nhà',
       icon: Building2,
-      boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
       onClick: () => {
         if (canViewBuildings) {
           onNavigate('buildings');
@@ -1227,34 +1182,34 @@ export function OverviewPage({
         }
       },
     },
-    ...(canViewAssets
-      ? [
-          {
-            id: 'assets',
-            label: 'Tài sản',
-            icon: Package,
-            boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
-            onClick: () => onNavigate('assets'),
-          },
-        ]
-      : []),
-    ...(canAccessShareholders
-      ? [
-          {
-            id: 'shareholders',
-            label: 'Cổ đông',
-            icon: PieChart,
-            boxClass:
-              'bg-gradient-to-br from-amber-50 via-[#FFFBEB] to-[#E6F7F8] text-[#0B8A93] border-[#F59E0B]/60',
-            onClick: () => onNavigate('shareholders'),
-          },
-        ]
-      : []),
+    {
+      id: 'assets',
+      label: 'Tài sản',
+      icon: Package,
+      onClick: () => {
+        if (!canViewAssets) {
+          showToast('Tài khoản chưa được cấp quyền xem Quản lý tài sản');
+          return;
+        }
+        onNavigate('assets');
+      },
+    },
+    {
+      id: 'shareholders',
+      label: 'Cổ đông',
+      icon: PieChart,
+      onClick: () => {
+        if (!canAccessShareholders) {
+          showToast('Tài khoản chưa được cấp quyền xem Cổ đông & Góp vốn');
+          return;
+        }
+        onNavigate('shareholders');
+      },
+    },
     {
       id: 'my_profile',
       label: 'Tài khoản của tôi',
       icon: UserCircle2,
-      boxClass: 'bg-[#E6F7F8] text-[#0FA9B3] border-[#B2E5E8]/80',
       onClick: () => onNavigate('profile'),
     },
   ];
@@ -1508,18 +1463,13 @@ export function OverviewPage({
 
       {/* MAIN BODY CONTENT (padded cleanly on mobile below full-bleed header) */}
       <div className="px-4 md:px-0 space-y-6">
-        {/* CHỨC NĂNG NHANH (lưới 4 icon/hàng trên cả Mobile & Desktop) */}
+        {/* CHỨC NĂNG NHANH (lưới 5 cột × 2 hàng = đủ 10 chức năng, đồng bộ 1 hệ màu #0FA9B3) */}
         <section
           aria-label="Chức năng nhanh"
-          className="zin-card max-w-full overflow-hidden px-3 py-4 sm:p-5 space-y-3.5"
+          className="zin-card max-w-full overflow-hidden px-3 py-3.5 sm:p-5 space-y-3"
         >
           <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="min-w-0">
-              <h2 className="text-base font-bold text-[#0F292E]">Chức năng nhanh</h2>
-              <p className="text-xs text-slate-500 leading-snug">
-                Truy cập 1 chạm tới các nghiệp vụ quản lý hằng ngày
-              </p>
-            </div>
+            <h2 className="text-base font-bold text-[#0F292E] truncate">Chức năng nhanh</h2>
             {canManageContracts && (
               <button
                 type="button"
@@ -1532,7 +1482,7 @@ export function OverviewPage({
             )}
           </div>
 
-          <div className="grid grid-cols-4 gap-2 sm:gap-3">
+          <div className="grid grid-cols-5 gap-1.5 sm:gap-2.5 min-w-0">
             {quickActions.map((item) => {
               const Icon = item.icon;
               return (
@@ -1540,14 +1490,14 @@ export function OverviewPage({
                   key={item.id}
                   type="button"
                   onClick={item.onClick}
-                  className="group min-w-0 flex flex-col items-center text-center gap-1.5 sm:gap-2 px-1 py-1.5 sm:p-2.5 rounded-2xl hover:bg-[#F4FAFB] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
+                  className="group min-w-0 flex flex-col items-center text-center gap-1.5 px-0.5 py-1.5 sm:p-2 rounded-xl hover:bg-[#F4FAFB] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
                 >
                   <span
-                    className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl border flex items-center justify-center shrink-0 transition-transform group-hover:-translate-y-0.5 group-active:scale-95 ${item.boxClass}`}
+                    className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl border flex items-center justify-center shrink-0 transition-all group-hover:-translate-y-0.5 group-active:scale-95 ${unifiedQuickIconClass}`}
                   >
-                    <Icon className="w-5 h-5 sm:w-[22px] sm:h-[22px]" />
+                    <Icon className="w-[18px] h-[18px] sm:w-5 sm:h-5" strokeWidth={1.75} />
                   </span>
-                  <span className="text-[11px] sm:text-xs font-semibold text-[#0F292E] leading-tight line-clamp-2 max-w-full break-words">
+                  <span className="text-[10.5px] sm:text-xs font-semibold text-[#0F292E] leading-tight line-clamp-2 max-w-full break-words">
                     {item.label}
                   </span>
                 </button>
@@ -1572,8 +1522,8 @@ export function OverviewPage({
               <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
                 Tỷ lệ lấp phòng
               </span>
-              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
-                <Users className="w-4 h-4" />
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#E6F7F8] border border-[#0FA9B3]/15 text-[#0FA9B3] flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4" strokeWidth={1.75} />
               </div>
             </div>
             <div className="w-full min-w-0">
@@ -1596,8 +1546,8 @@ export function OverviewPage({
                 <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
                   Thực thu tháng này
                 </span>
-                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center shrink-0">
-                  <Wallet className="w-4 h-4" />
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#E6F7F8] border border-[#0FA9B3]/15 text-[#0FA9B3] flex items-center justify-center shrink-0">
+                  <Wallet className="w-4 h-4" strokeWidth={1.75} />
                 </div>
               </div>
               <div className="space-y-1.5 min-w-0">
@@ -1648,8 +1598,8 @@ export function OverviewPage({
                     <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
                       Tiến độ đóng tiền
                     </span>
-                    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-50 text-[#0FA9B3] flex items-center justify-center shrink-0">
-                      <Wallet className="w-4 h-4" />
+                    <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#E6F7F8] border border-[#0FA9B3]/15 text-[#0FA9B3] flex items-center justify-center shrink-0">
+                      <Wallet className="w-4 h-4" strokeWidth={1.75} />
                     </div>
                   </div>
                   <div className="space-y-1.5 min-w-0">
@@ -1698,8 +1648,8 @@ export function OverviewPage({
                 <span className="text-xs sm:text-sm font-medium text-slate-500 leading-snug">
                   Tổng chi phí tháng
                 </span>
-                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-                  <Receipt className="w-4 h-4" />
+                <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-[#FFFBEB] border border-[#F59E0B]/25 text-[#F59E0B] flex items-center justify-center shrink-0">
+                  <Receipt className="w-4 h-4" strokeWidth={1.75} />
                 </div>
               </div>
               <div className="w-full min-w-0">
@@ -1721,13 +1671,13 @@ export function OverviewPage({
                   Lợi nhuận tạm tính
                 </span>
                 <div
-                  className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  className={`w-8 h-8 sm:w-9 sm:h-9 rounded-xl border flex items-center justify-center shrink-0 ${
                     stats.netProfit >= 0
-                      ? 'bg-emerald-50 text-[#0FA9B3]'
-                      : 'bg-rose-50 text-rose-600'
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3]/15 text-[#0FA9B3]'
+                      : 'bg-[#FFFBEB] border-[#F59E0B]/25 text-[#F59E0B]'
                   }`}
                 >
-                  <TrendingUp className="w-4 h-4" />
+                  <TrendingUp className="w-4 h-4" strokeWidth={1.75} />
                 </div>
               </div>
               <div className="min-w-0">
@@ -2661,11 +2611,25 @@ export function OverviewPage({
                                 <p className="text-sm sm:text-base font-bold text-[#0FA9B3] tabular-nums pt-0.5 truncate">
                                   {formatVND(entry.rentPrice)}
                                 </p>
+                                {(() => {
+                                  const effectiveSeoCommission =
+                                    entry.seoCommission ||
+                                    getEffectiveRoomSeoCommission(room, group.building);
+                                  if (!effectiveSeoCommission) return null;
+                                  return (
+                                    <p
+                                      title={`Hoa hồng SEO: ${effectiveSeoCommission}`}
+                                      className="text-[10.5px] font-semibold text-[#92400E] bg-[#FFFBEB] border border-[#F59E0B]/35 rounded-md px-1.5 py-0.5 tabular-nums truncate"
+                                    >
+                                      HH SEO: {effectiveSeoCommission}
+                                    </p>
+                                  );
+                                })()}
                               </div>
 
                               <button
                                 type="button"
-                                onClick={() => handleCopyListing(entry)}
+                                onClick={() => handleCopyListing(group, entry)}
                                 className={`w-full min-h-[38px] px-2.5 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
                                   isCopied
                                     ? 'bg-emerald-600 text-white'

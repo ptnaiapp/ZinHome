@@ -14,6 +14,7 @@ export type CashflowEntryType = 'income' | 'expense';
 export type ExpenseSourceType =
   | 'manual'
   | 'maintenance'
+  | 'room_rent_auto'
   | 'electricity_auto'
   | 'service_fee_auto'
   | 'parking_fee_auto'
@@ -135,6 +136,16 @@ export interface StaffAccount {
   linkedBuildingId?: string;
   linkedRoomId?: string;
   linkedMemberId?: string;
+  linkedRoomCode?: string;
+  linkedRentPrice?: number;
+  linkedDepositAmount?: number;
+  linkedPromoRentAmount?: number;
+  linkedPromoStartDate?: string;
+  linkedPromoEndDate?: string;
+  linkedContractStart?: string;
+  linkedContractEnd?: string;
+  linkedRoomStatus?: RoomStatus;
+  linkedBillingDay?: number;
   activeSessionId?: string;
   lastLoginAt?: string;
   lastDeviceInfo?: string;
@@ -202,6 +213,7 @@ export interface Building {
   address: string;
   district?: string;
   totalFloors: number;
+  defaultBillingDay?: number;
   floors?: BuildingFloorConfig[];
   operationNote: string;
   defaultElecPrice: number;
@@ -474,8 +486,12 @@ export interface Room {
   occupants: number;
   vehicleCount: number;
   rentPrice: number;
+  promoStartDate?: string;
+  promoEndDate?: string;
+  promoRentAmount?: number;
   billingDay?: number;
   depositAmount?: number;
+  depositManual?: boolean;
   status: RoomStatus;
   tenantName: string;
   tenantPhone: string;
@@ -503,6 +519,7 @@ export interface Room {
   paidAmount: number;
   seoEnabled?: boolean;
   seoCommission?: string;
+  seoCommissionOverride?: boolean;
   seoImages?: string[];
   seoUpdatedAt?: string;
   renewalConfirmed?: boolean;
@@ -539,6 +556,8 @@ export interface RoomHistoryRecord {
   waterCost?: number;
   waterCostOverride?: number;
   rentPrice?: number;
+  originalRentPrice?: number;
+  isPromoApplied?: boolean;
   serviceFee?: number;
   parkingFee?: number;
   occupants?: number;
@@ -581,6 +600,7 @@ export interface Expense {
   note?: string;
   overrideRent?: boolean;
   rentCycleLabel?: string;
+  overrideRoomRent?: boolean;
   overrideElectricity?: boolean;
   overrideServiceFee?: boolean;
   overrideParkingFee?: boolean;
@@ -598,6 +618,8 @@ export interface RoomInvoice {
   monthKey: string;
   tenantName: string;
   rentPrice: number;
+  originalRentPrice?: number;
+  isPromoApplied?: boolean;
   elecOld: number;
   elecNew: number;
   elecUsed: number;
@@ -1298,7 +1320,125 @@ export function calculateRoomParkingFee(
   return { vehicleCount, freeVehicles, chargeableVehicles, unitFee, parkingFee };
 }
 
-export function calculateRoomMonthlyTotal(room: Room, building?: Building): {
+export function formatDotNumberInput(value: string | number | null | undefined): string {
+  if (value === null || value === undefined) return '';
+  const raw = String(value);
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  return Number(digits).toLocaleString('vi-VN');
+}
+
+export function parseDotNumberInput(raw: string | number | null | undefined): number {
+  if (raw === null || raw === undefined) return 0;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : 0;
+  }
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return 0;
+  return Math.max(0, Math.round(Number(digits) || 0));
+}
+
+export interface EffectiveRoomRentInfo {
+  effectiveRent: number;
+  originalRent: number;
+  isPromoActive: boolean;
+  promoRentAmount: number;
+  promoStartDate: string;
+  promoEndDate: string;
+  promoStatus: 'none' | 'active' | 'upcoming' | 'expired';
+}
+
+export function resolveEffectiveRoomRent(
+  room: Pick<Room, 'rentPrice' | 'promoStartDate' | 'promoEndDate' | 'promoRentAmount'>,
+  targetDateOrMonthKey?: string
+): EffectiveRoomRentInfo {
+  const originalRent = Math.max(0, Math.round(Number(room.rentPrice) || 0));
+  const promoRentAmount = Math.max(0, Math.round(Number(room.promoRentAmount) || 0));
+  const promoStartDate = (room.promoStartDate || '').trim();
+  const promoEndDate = (room.promoEndDate || '').trim();
+
+  if (promoRentAmount <= 0 || (!promoStartDate && !promoEndDate)) {
+    return {
+      effectiveRent: originalRent,
+      originalRent,
+      isPromoActive: false,
+      promoRentAmount: 0,
+      promoStartDate,
+      promoEndDate,
+      promoStatus: 'none',
+    };
+  }
+
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+  const ref = (targetDateOrMonthKey || todayIso).trim();
+
+  const lowerBound = promoStartDate && /^\d{4}-\d{2}-\d{2}$/.test(promoStartDate) ? promoStartDate : '0000-01-01';
+  const upperBound = promoEndDate && /^\d{4}-\d{2}-\d{2}$/.test(promoEndDate) ? promoEndDate : '9999-12-31';
+
+  if (lowerBound > upperBound) {
+    return {
+      effectiveRent: originalRent,
+      originalRent,
+      isPromoActive: false,
+      promoRentAmount,
+      promoStartDate,
+      promoEndDate,
+      promoStatus: 'none',
+    };
+  }
+
+  let isMatched = false;
+  let promoStatus: 'none' | 'active' | 'upcoming' | 'expired' = 'none';
+
+  if (/^\d{4}-\d{2}$/.test(ref)) {
+    const [yStr, mStr] = ref.split('-');
+    const year = Number(yStr);
+    const month = Number(mStr);
+    const lastDay = new Date(year, month, 0).getDate();
+    const monthStart = `${ref}-01`;
+    const monthEnd = `${ref}-${String(lastDay).padStart(2, '0')}`;
+    isMatched = monthEnd >= lowerBound && monthStart <= upperBound;
+    if (isMatched) {
+      promoStatus = 'active';
+    } else if (monthEnd < lowerBound) {
+      promoStatus = 'upcoming';
+    } else {
+      promoStatus = 'expired';
+    }
+  } else {
+    const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(ref) ? ref : todayIso;
+    isMatched = dateKey >= lowerBound && dateKey <= upperBound;
+    if (isMatched) {
+      promoStatus = 'active';
+    } else if (dateKey < lowerBound) {
+      promoStatus = 'upcoming';
+    } else {
+      promoStatus = 'expired';
+    }
+  }
+
+  return {
+    effectiveRent: isMatched ? promoRentAmount : originalRent,
+    originalRent,
+    isPromoActive: isMatched,
+    promoRentAmount,
+    promoStartDate,
+    promoEndDate,
+    promoStatus,
+  };
+}
+
+export function calculateRoomMonthlyTotal(
+  room: Room,
+  building?: Building,
+  targetDateOrMonthKey?: string
+): {
+  effectiveRent: number;
+  originalRent: number;
+  isPromoActive: boolean;
   elecUsed: number;
   elecCost: number;
   waterUsed: number;
@@ -1308,6 +1448,7 @@ export function calculateRoomMonthlyTotal(room: Room, building?: Building): {
   occupants: number;
   total: number;
 } {
+  const rentInfo = resolveEffectiveRoomRent(room, targetDateOrMonthKey);
   const elecPrice = building?.defaultElecPrice ?? 3800;
   const waterConfig = resolveRoomWaterConfig(room, building);
   const waterMode = waterConfig.mode;
@@ -1336,13 +1477,16 @@ export function calculateRoomMonthlyTotal(room: Room, building?: Building): {
       ? room.waterCostOverride
       : autoWaterCost;
   const total =
-    (room.rentPrice || 0) +
+    rentInfo.effectiveRent +
     elecCost +
     waterCost +
     (room.serviceFee || 0) +
     (room.parkingFee || 0);
 
   return {
+    effectiveRent: rentInfo.effectiveRent,
+    originalRent: rentInfo.originalRent,
+    isPromoActive: rentInfo.isPromoActive,
     elecUsed,
     elecCost,
     waterUsed,
@@ -1538,7 +1682,8 @@ export interface RoomBillingDueInfo {
 
 export function getRoomBillingDueInfo(
   room: Room,
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  fallbackBillingDay?: number
 ): RoomBillingDueInfo | null {
   const hasActiveOccupancy =
     room.status === 'occupied' ||
@@ -1550,7 +1695,7 @@ export function getRoomBillingDueInfo(
     return null;
   }
 
-  const billingDay = normalizeBillingDay(room.billingDay);
+  const billingDay = normalizeBillingDay(room.billingDay ?? fallbackBillingDay ?? 5);
   const year = referenceDate.getFullYear();
   const month = referenceDate.getMonth();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -2215,6 +2360,12 @@ export interface MaintenanceReport {
 export function buildMaintenanceExpenseId(reportId: string): string {
   const safeId = reportId.replace(/[^a-zA-Z0-9_-]/g, '_');
   return `exp_mr_${safeId}`;
+}
+
+export function buildRoomRentIncomeId(buildingId: string, monthKey: string): string {
+  const safeBld = buildingId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeMonth = monthKey.replace(/[^0-9-]/g, '');
+  return `inc_rrent_${safeBld}_${safeMonth}`;
 }
 
 export function buildElectricityIncomeId(buildingId: string, monthKey: string): string {
@@ -3468,12 +3619,97 @@ export function getSeoAndVacantRooms(
 }
 
 export function getEffectiveRoomSeoCommission(
-  room?: Pick<Room, 'seoCommission'> | null,
+  room?: Pick<Room, 'seoCommission' | 'seoCommissionOverride'> | null,
   building?: Pick<Building, 'seoCommission'> | null
 ): string {
+  const buildingVal = (building?.seoCommission || '').trim();
   const roomVal = (room?.seoCommission || '').trim();
+  if (room?.seoCommissionOverride === true) {
+    return roomVal || buildingVal;
+  }
+  if (room?.seoCommissionOverride === false) {
+    return buildingVal || roomVal;
+  }
   if (roomVal) return roomVal;
-  return (building?.seoCommission || '').trim();
+  return buildingVal;
+}
+
+export function sanitizeBuildingParkingLabel(
+  parkingFee: number,
+  freeVehiclesPerRoom: number
+): string {
+  if (freeVehiclesPerRoom > 0 && parkingFee > 0) {
+    return `Miễn phí ${freeVehiclesPerRoom} xe · Thêm ${formatVND(parkingFee)}/xe`;
+  }
+  if (freeVehiclesPerRoom > 0 && parkingFee <= 0) {
+    return `Miễn phí ${freeVehiclesPerRoom} xe`;
+  }
+  if (parkingFee <= 0) {
+    return 'Miễn phí';
+  }
+  return `${formatVND(parkingFee)}/xe`;
+}
+
+/**
+ * Shared tenant-facing listing copy for both Overview ("Danh sách phòng trống")
+ * and "Thông tin SEO". STRICTLY strips internal SEO commission & hot bonus.
+ */
+export function buildTenantSeoRoomListingText(
+  group: Pick<
+    SeoAndVacantBuildingGroup,
+    'name' | 'address' | 'elecPrice' | 'serviceFee' | 'parkingFee' | 'freeVehiclesPerRoom' | 'amenitiesNote'
+  >,
+  room: Pick<
+    SeoAndVacantRoomEntry,
+    | 'code'
+    | 'seoKind'
+    | 'daysLeft'
+    | 'availableFromDisplay'
+    | 'floorLabel'
+    | 'area'
+    | 'rentPrice'
+    | 'waterLabel'
+    | 'serviceFee'
+    | 'description'
+  >
+): string {
+  const parkingText = sanitizeBuildingParkingLabel(
+    group.parkingFee,
+    group.freeVehiclesPerRoom
+  );
+  const serviceFeeValue = room.serviceFee > 0 ? room.serviceFee : group.serviceFee;
+  const serviceText =
+    serviceFeeValue > 0 ? `${formatVND(serviceFeeValue)}/tháng` : 'Miễn phí';
+
+  const isExpiringSoon = room.seoKind === 'expiring_soon';
+  const moveInLine = isExpiringSoon
+    ? room.daysLeft !== null && room.availableFromDisplay
+      ? `Thời gian nhận phòng: Từ ngày ${room.availableFromDisplay} (${
+          room.daysLeft === 0 ? 'hôm nay' : `còn ${room.daysLeft} ngày`
+        })`
+      : room.availableFromDisplay
+        ? `Thời gian nhận phòng: Từ ngày ${room.availableFromDisplay}`
+        : 'Tình trạng: Phòng sắp trống (liên hệ xác nhận ngày nhận phòng)'
+    : null;
+
+  return [
+    isExpiringSoon
+      ? `CHO THUÊ PHÒNG SẮP TRỐNG ${room.code} — ${group.name}`
+      : `CHO THUÊ PHÒNG TRỐNG ${room.code} — ${group.name}`,
+    group.address ? `Địa chỉ: ${group.address}` : null,
+    moveInLine,
+    `Vị trí & Diện tích: ${room.floorLabel}${room.area > 0 ? ` · ${room.area} m²` : ''}`,
+    `Giá thuê: ${formatVND(room.rentPrice)}/tháng`,
+    `Phí dịch vụ chuẩn: Điện ${formatVND(group.elecPrice)}/kWh · Nước ${room.waterLabel} · Dịch vụ ${serviceText} · Gửi xe ${parkingText}`,
+    `Nội thất & Tiện ích: ${
+      room.description ||
+      group.amenitiesNote ||
+      'Phòng sạch đẹp, thoáng mát, khóa vân tay an ninh, giờ giấc tự do.'
+    }`,
+    `Liên hệ xem phòng trực tiếp ngay hôm nay!`,
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function getRoomSeoImages(

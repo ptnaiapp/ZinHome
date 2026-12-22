@@ -8,6 +8,7 @@ import {
   Droplets,
   Edit3,
   FileText,
+  Home,
   Layers,
   Plus,
   RotateCcw,
@@ -230,6 +231,7 @@ export function CashflowReportPage() {
         const rowsForMonth = s.allRows.filter((r) => {
           const rSrc = getLedgerSourceType(r);
           if (rSrc === 'master_rent_auto' && r.amount === 0 && !r.overrideRent) return false;
+          if (rSrc === 'room_rent_auto' && r.amount === 0 && !r.overrideRoomRent) return false;
           if (rSrc === 'service_fee_auto' && r.amount === 0 && !r.overrideServiceFee) return false;
           if (rSrc === 'parking_fee_auto' && r.amount === 0 && !r.overrideParkingFee) return false;
           if (rSrc === 'water_fee_auto' && r.amount === 0 && !r.overrideWaterFee) return false;
@@ -365,6 +367,7 @@ export function CashflowReportPage() {
       const rowsForMonth = s.allRows.filter((r) => {
         const rSrc = getLedgerSourceType(r);
         if (rSrc === 'master_rent_auto' && r.amount === 0 && !r.overrideRent) return false;
+        if (rSrc === 'room_rent_auto' && r.amount === 0 && !r.overrideRoomRent) return false;
         if (rSrc === 'service_fee_auto' && r.amount === 0 && !r.overrideServiceFee) return false;
         if (rSrc === 'parking_fee_auto' && r.amount === 0 && !r.overrideParkingFee) return false;
         if (rSrc === 'water_fee_auto' && r.amount === 0 && !r.overrideWaterFee) return false;
@@ -472,7 +475,7 @@ export function CashflowReportPage() {
         ? 'master_rent'
         : src === 'electricity_auto' || src === 'water_fee_auto' || src === 'electricity_bill_manual'
           ? 'electricity_water'
-          : src === 'service_fee_auto' || src === 'parking_fee_auto'
+          : src === 'room_rent_auto' || src === 'service_fee_auto' || src === 'parking_fee_auto'
             ? 'rent_service'
             : src === 'property_management_fee_manual'
               ? 'management'
@@ -507,7 +510,10 @@ export function CashflowReportPage() {
     const isMasterRent = src === 'master_rent_auto';
     const isAutoElec = src === 'electricity_auto';
     const isOtherAutoIncome =
-      src === 'service_fee_auto' || src === 'parking_fee_auto' || src === 'water_fee_auto';
+      src === 'room_rent_auto' ||
+      src === 'service_fee_auto' ||
+      src === 'parking_fee_auto' ||
+      src === 'water_fee_auto';
     const isEndMonthManual = isEndOfMonthManualSourceType(src);
     const isMaint = src === 'maintenance';
     const isCanonicalOrAuto =
@@ -689,17 +695,20 @@ export function CashflowReportPage() {
     }
 
     if (
+      src === 'room_rent_auto' ||
       src === 'service_fee_auto' ||
       src === 'parking_fee_auto' ||
       src === 'water_fee_auto'
     ) {
       const autoAmount = Math.max(0, Math.round(Number(entry.autoOriginalAmount) || 0));
       const label =
-        src === 'service_fee_auto'
-          ? 'Phí dịch vụ'
-          : src === 'parking_fee_auto'
-            ? 'Phí xe'
-            : 'Thu tiền nước';
+        src === 'room_rent_auto'
+          ? 'Thu tiền phòng'
+          : src === 'service_fee_auto'
+            ? 'Phí dịch vụ'
+            : src === 'parking_fee_auto'
+              ? 'Phí xe'
+              : 'Thu tiền nước';
       requestConfirm({
         title: `Khôi phục ${label} tự động`,
         subtitle: `${activeDetail.building.name} · ${formatMonthKeyVi(mk)}`,
@@ -707,7 +716,10 @@ export function CashflowReportPage() {
         tone: 'teal',
         confirmLabel: 'Đồng ý',
         cancelLabel: 'Không đồng ý',
-        description: `Gỡ cờ ghi đè và tính lại ${label} theo đúng cấu hình tòa nhà & danh sách phòng đang ở.`,
+        description:
+          src === 'room_rent_auto'
+            ? 'Gỡ cờ ghi đè và tính lại Thu tiền phòng theo danh sách phòng đang ở (ưu tiên giá giảm tạm thời nếu giao với tháng đang xem).'
+            : `Gỡ cờ ghi đè và tính lại ${label} theo đúng cấu hình tòa nhà & danh sách phòng đang ở.`,
         onConfirm: async () => {
           const res = await resetAutoIncomeToFormula(src, activeDetail.building, mk);
           if (res.ok && closeFormAfter) resetForm();
@@ -761,7 +773,8 @@ export function CashflowReportPage() {
   const isEntryOverridden = (entry: Expense): boolean => {
     const src = getLedgerSourceType(entry);
     return Boolean(
-      (src === 'electricity_auto' && entry.overrideElectricity) ||
+      (src === 'room_rent_auto' && entry.overrideRoomRent) ||
+        (src === 'electricity_auto' && entry.overrideElectricity) ||
         (src === 'service_fee_auto' && entry.overrideServiceFee) ||
         (src === 'parking_fee_auto' && entry.overrideParkingFee) ||
         (src === 'water_fee_auto' && entry.overrideWaterFee) ||
@@ -782,6 +795,20 @@ export function CashflowReportPage() {
       </span>
     ) : null;
 
+    if (src === 'room_rent_auto') {
+      return (
+        <span className="inline-flex items-center gap-1 shrink-0">
+          <span
+            title="Thu tiền phòng tự động (ưu tiên chu kỳ giảm giá nếu có)"
+            className="inline-flex items-center gap-0.5 px-1.5 py-px rounded bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[10px] font-bold leading-tight whitespace-nowrap"
+          >
+            <Home className="w-2.5 h-2.5 shrink-0" />
+            Phòng tự động
+          </span>
+          {overriddenBadge}
+        </span>
+      );
+    }
     if (src === 'electricity_auto') {
       return (
         <span className="inline-flex items-center gap-1 shrink-0">
@@ -1084,7 +1111,7 @@ export function CashflowReportPage() {
     })();
 
     return (
-      <div className="min-h-screen space-y-3 min-w-0 max-w-full pb-28 md:pb-24">
+      <div className="min-h-screen space-y-3 min-w-0 max-w-full pb-8">
         {/* Full Page Compact Header with Quick Building Switcher */}
         <div className="zin-card p-3 sm:p-3.5 space-y-2.5 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
@@ -1520,22 +1547,23 @@ export function CashflowReportPage() {
                   </div>
                 )}
               </div>
+
+              {canEdit && !showAddForm && (
+                <div className="flex justify-end pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={openAddRow}
+                    aria-label="Thêm dòng Thu hoặc Chi"
+                    className="min-h-[38px] px-4 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] active:scale-[0.98] text-white text-xs sm:text-sm font-bold shadow-sm inline-flex items-center gap-1.5 transition-all"
+                  >
+                    <Plus className="w-4 h-4 stroke-[2.5]" />
+                    <span>Thêm</span>
+                  </button>
+                </div>
+              )}
             </div>
           );
         })()}
-
-        {/* Fixed Floating Action Button (+ Thêm) at bottom-right above mobile bottom nav */}
-        {canEdit && !showAddForm && (
-          <button
-            type="button"
-            onClick={openAddRow}
-            aria-label="Thêm dòng Thu hoặc Chi"
-            className="fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-6 z-30 min-h-[44px] px-4 rounded-full bg-[#0FA9B3] hover:bg-[#0B8A93] active:scale-[0.98] text-white text-sm font-bold shadow-[0_6px_20px_rgba(15,169,179,0.4)] inline-flex items-center gap-1.5 transition-all"
-          >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
-            <span>Thêm</span>
-          </button>
-        )}
       </div>
     );
   }
@@ -1549,7 +1577,7 @@ export function CashflowReportPage() {
           <span className="truncate">Báo cáo Thu – Chi & Lãi/Lỗ</span>
         </h1>
         <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-          Tự động tính Thu điện, Phí dịch vụ, Phí xe, Thu nước, Phí thuê mặt bằng và liên thông bảo trì, Chi điện & Phí quản lý hộ.
+          Tự động tính Thu tiền phòng, Thu điện, Phí dịch vụ, Phí xe, Thu nước, Phí thuê mặt bằng và liên thông bảo trì, Chi điện & Phí quản lý hộ.
         </p>
       </div>
 

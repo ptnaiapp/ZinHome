@@ -13,6 +13,7 @@ import {
   buildMasterRentExpenseId,
   buildParkingFeeIncomeId,
   buildPropertyManagementExpenseId,
+  buildRoomRentIncomeId,
   buildServiceFeeIncomeId,
   buildWaterFeeIncomeId,
   createEmptyShareholderExpenses,
@@ -20,6 +21,7 @@ import {
   getEffectiveOccupants,
   getEffectiveVehicleCount,
   isBuildingArchived,
+  resolveEffectiveRoomRent,
   resolveRentForMonth,
   resolveRoomWaterConfig,
 } from '../types';
@@ -30,8 +32,14 @@ export function isRoomOccupiedForBilling(room: Room): boolean {
 
 export function isAutoIncomeSourceType(
   src: ExpenseSourceType
-): src is 'electricity_auto' | 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto' {
+): src is
+  | 'room_rent_auto'
+  | 'electricity_auto'
+  | 'service_fee_auto'
+  | 'parking_fee_auto'
+  | 'water_fee_auto' {
   return (
+    src === 'room_rent_auto' ||
     src === 'electricity_auto' ||
     src === 'service_fee_auto' ||
     src === 'parking_fee_auto' ||
@@ -61,6 +69,8 @@ export function getLedgerEntryType(exp: Expense): CashflowEntryType {
   }
   if (
     exp.entryType === 'income' ||
+    exp.sourceType === 'room_rent_auto' ||
+    exp.id.startsWith('inc_rrent_') ||
     exp.sourceType === 'electricity_auto' ||
     exp.id.startsWith('inc_elec_') ||
     exp.sourceType === 'service_fee_auto' ||
@@ -76,6 +86,9 @@ export function getLedgerEntryType(exp: Expense): CashflowEntryType {
 }
 
 export function getLedgerSourceType(exp: Expense): ExpenseSourceType {
+  if (exp.sourceType === 'room_rent_auto' || exp.id.startsWith('inc_rrent_')) {
+    return 'room_rent_auto';
+  }
   if (exp.sourceType === 'electricity_auto' || exp.id.startsWith('inc_elec_')) {
     return 'electricity_auto';
   }
@@ -114,6 +127,21 @@ export function getLedgerMonthKey(exp: Expense): string {
     return exp.expenseDate.slice(0, 7);
   }
   return '';
+}
+
+function matchesDocForMonth(
+  exp: Expense,
+  buildingId: string,
+  docId: string,
+  sourceType: ExpenseSourceType,
+  monthKey: string
+): boolean {
+  if (exp.buildingId !== buildingId) return false;
+  const eMk = getLedgerMonthKey(exp);
+  if (exp.id === docId) {
+    return !eMk || eMk === monthKey;
+  }
+  return getLedgerSourceType(exp) === sourceType && eMk === monthKey;
 }
 
 export function mapExpenseCategoryToShareholderKey(
@@ -202,12 +230,8 @@ export function computeBuildingElectricityAuto(
       ? `Tổng ${roundedKwh.toLocaleString('vi-VN')} kWh × ${elecRate.toLocaleString('vi-VN')} đ/kWh`
       : '';
 
-  const matchingDocs = (expenses || []).filter(
-    (e) =>
-      e.buildingId === building.id &&
-      (e.id === docId ||
-        (getLedgerSourceType(e) === 'electricity_auto' &&
-          getLedgerMonthKey(e) === monthKey))
+  const matchingDocs = (expenses || []).filter((e) =>
+    matchesDocForMonth(e, building.id, docId, 'electricity_auto', monthKey)
   );
   const overriddenDoc = matchingDocs.find((e) => Boolean(e.overrideElectricity));
 
@@ -302,12 +326,8 @@ export function computeBuildingMasterRentAuto(
   const resolved = resolveRentForMonth(building, monthKey);
 
   // Locate any stored master_rent_auto doc for this building + monthKey
-  const matchingDocs = expenses.filter(
-    (e) =>
-      e.buildingId === building.id &&
-      (e.id === docId ||
-        (getLedgerSourceType(e) === 'master_rent_auto' &&
-          getLedgerMonthKey(e) === monthKey))
+  const matchingDocs = expenses.filter((e) =>
+    matchesDocForMonth(e, building.id, docId, 'master_rent_auto', monthKey)
   );
   // Prefer an overridden doc if multiple stale docs ever existed
   const overriddenDoc = matchingDocs.find((e) => Boolean(e.overrideRent));
@@ -417,7 +437,7 @@ export function computeBuildingMasterRentAuto(
 
 export interface BuildingAutoIncomeInfo {
   docId: string;
-  sourceType: 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto';
+  sourceType: 'room_rent_auto' | 'service_fee_auto' | 'parking_fee_auto' | 'water_fee_auto';
   title: string;
   autoAmount: number;
   amount: number;
@@ -425,6 +445,15 @@ export interface BuildingAutoIncomeInfo {
   note: string;
   paidInInvoices: number;
   entry: Expense | null;
+}
+
+export interface BuildingRoomRentAutoInfo extends BuildingAutoIncomeInfo {
+  sourceType: 'room_rent_auto';
+  activeRoomsCount: number;
+  promoRoomsCount: number;
+  promoRoomCodes: string[];
+  originalTotal: number;
+  totalDiscount: number;
 }
 
 export interface BuildingServiceFeeAutoInfo extends BuildingAutoIncomeInfo {
@@ -459,6 +488,182 @@ function getOccupiedBuildingRooms(building: Building, rooms: Room[]): Room[] {
     .sort((a, b) => (a.code || '').localeCompare(b.code || '', 'vi', { numeric: true }));
 }
 
+function getCurrentMonthKeyLocal(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function computeBuildingRoomRentAuto(
+  building: Building,
+  rooms: Room[],
+  invoices: RoomInvoice[],
+  monthKey: string,
+  expenses?: Expense[]
+): BuildingRoomRentAutoInfo {
+  const docId = buildRoomRentIncomeId(building.id, monthKey);
+  const occupiedRooms = getOccupiedBuildingRooms(building, rooms);
+  const bldInvoices = invoices.filter(
+    (inv) => inv.buildingId === building.id && inv.monthKey === monthKey
+  );
+  const invoicedRoomIds = new Set<string>();
+  const processedRoomIds = new Set<string>();
+
+  let paidInInvoices = 0;
+  for (const inv of bldInvoices) {
+    invoicedRoomIds.add(inv.roomId);
+    const isPaid =
+      inv.isPaid || inv.paymentStatus === 'paid' || (Number(inv.paidAmount) || 0) > 0;
+    if (isPaid) {
+      paidInInvoices += Math.max(0, Math.round(Number(inv.rentPrice) || 0));
+    }
+  }
+
+  let autoAmount = 0;
+  let originalTotal = 0;
+  let activeRoomsCount = 0;
+  let promoRoomsCount = 0;
+  const promoRoomCodes: string[] = [];
+  const isCurrentMonth = monthKey === getCurrentMonthKeyLocal();
+
+  for (const room of occupiedRooms) {
+    processedRoomIds.add(room.id);
+    const rentInfo = resolveEffectiveRoomRent(room, monthKey);
+    activeRoomsCount += 1;
+    autoAmount += rentInfo.effectiveRent;
+    originalTotal += rentInfo.originalRent;
+    if (rentInfo.isPromoActive) {
+      promoRoomsCount += 1;
+      if (room.code) promoRoomCodes.push(room.code);
+    }
+
+    // Match ShareholdersPage direct-paid current-month fallback (rooms marked paid without invoice yet)
+    if (
+      isCurrentMonth &&
+      !invoicedRoomIds.has(room.id) &&
+      (room.isPaidThisMonth || room.paymentStatus === 'paid')
+    ) {
+      paidInInvoices += rentInfo.effectiveRent;
+    }
+  }
+
+  // Include invoices from rooms that checked out after being billed in this month
+  for (const inv of bldInvoices) {
+    if (processedRoomIds.has(inv.roomId)) continue;
+    const invRent = Math.max(0, Math.round(Number(inv.rentPrice) || 0));
+    if (invRent <= 0) continue;
+    const invOrig = Math.max(
+      invRent,
+      Math.round(Number(inv.originalRentPrice ?? inv.rentPrice) || 0)
+    );
+    activeRoomsCount += 1;
+    autoAmount += invRent;
+    originalTotal += invOrig;
+    if (inv.isPromoApplied || invOrig > invRent) {
+      promoRoomsCount += 1;
+      if (inv.roomCode) promoRoomCodes.push(inv.roomCode);
+    }
+  }
+
+  const totalDiscount = Math.max(0, originalTotal - autoAmount);
+  const promoPreview =
+    promoRoomCodes.length > 0
+      ? promoRoomCodes.length <= 3
+        ? `: ${promoRoomCodes.join(', ')}`
+        : `: ${promoRoomCodes.slice(0, 3).join(', ')}...`
+      : '';
+  const autoNote =
+    activeRoomsCount === 0
+      ? 'Chưa có phòng đang ở / có HĐ hiệu lực trong kỳ'
+      : promoRoomsCount > 0
+        ? `${activeRoomsCount} phòng (${promoRoomsCount} phòng giảm giá${promoPreview}${
+            totalDiscount > 0 ? ` · giảm ${formatVND(totalDiscount)}` : ''
+          })`
+        : `${activeRoomsCount} phòng đang ở · theo giá thuê gốc`;
+
+  const matchingDocs = (expenses || []).filter((e) =>
+    matchesDocForMonth(e, building.id, docId, 'room_rent_auto', monthKey)
+  );
+  const overriddenDoc = matchingDocs.find((e) => Boolean(e.overrideRoomRent));
+
+  if (overriddenDoc) {
+    const overrideAmount = Math.max(0, Math.round(Number(overriddenDoc.amount) || 0));
+    const overrideNote =
+      overriddenDoc.note !== undefined && overriddenDoc.note.trim() !== ''
+        ? overriddenDoc.note.trim()
+        : autoNote;
+    const entry: Expense = {
+      ...overriddenDoc,
+      id: docId,
+      ownerId: building.ownerId || overriddenDoc.ownerId || '',
+      buildingId: building.id,
+      title: 'Thu tiền phòng',
+      category: 'rent_service',
+      amount: overrideAmount,
+      expenseDate: `${monthKey}-01`,
+      monthKey,
+      entryType: 'income',
+      sourceType: 'room_rent_auto',
+      overrideRoomRent: true,
+      autoOriginalAmount: autoAmount,
+      note: overrideNote,
+    };
+    return {
+      docId,
+      sourceType: 'room_rent_auto',
+      title: 'Thu tiền phòng',
+      activeRoomsCount,
+      promoRoomsCount,
+      promoRoomCodes,
+      originalTotal,
+      totalDiscount,
+      autoAmount,
+      amount: overrideAmount,
+      isOverridden: true,
+      note: overrideNote,
+      paidInInvoices,
+      entry,
+    };
+  }
+
+  const showRow =
+    autoAmount > 0 ||
+    (!isBuildingArchived(building) && /^\d{4}-\d{2}$/.test(monthKey));
+  const entry: Expense | null = showRow
+    ? {
+        id: docId,
+        ownerId: building.ownerId || '',
+        buildingId: building.id,
+        title: 'Thu tiền phòng',
+        category: 'rent_service',
+        amount: autoAmount,
+        expenseDate: `${monthKey}-01`,
+        monthKey,
+        entryType: 'income',
+        sourceType: 'room_rent_auto',
+        overrideRoomRent: false,
+        autoOriginalAmount: autoAmount,
+        note: autoNote,
+      }
+    : null;
+
+  return {
+    docId,
+    sourceType: 'room_rent_auto',
+    title: 'Thu tiền phòng',
+    activeRoomsCount,
+    promoRoomsCount,
+    promoRoomCodes,
+    originalTotal,
+    totalDiscount,
+    autoAmount,
+    amount: autoAmount,
+    isOverridden: false,
+    note: autoNote,
+    paidInInvoices,
+    entry,
+  };
+}
+
 export function computeBuildingServiceFeeAuto(
   building: Building,
   rooms: Room[],
@@ -489,12 +694,8 @@ export function computeBuildingServiceFeeAuto(
         ? 'Chưa có phòng đang ở trong tháng'
         : 'Chưa cấu hình phí dịch vụ tòa nhà';
 
-  const matchingDocs = (expenses || []).filter(
-    (e) =>
-      e.buildingId === building.id &&
-      (e.id === docId ||
-        (getLedgerSourceType(e) === 'service_fee_auto' &&
-          getLedgerMonthKey(e) === monthKey))
+  const matchingDocs = (expenses || []).filter((e) =>
+    matchesDocForMonth(e, building.id, docId, 'service_fee_auto', monthKey)
   );
   const overriddenDoc = matchingDocs.find((e) => Boolean(e.overrideServiceFee));
 
@@ -629,12 +830,8 @@ export function computeBuildingParkingFeeAuto(
         ? `${totalVehicles} xe · Chưa cấu hình đơn giá xe`
         : `${totalVehicles} xe${ruleSuffix} → ${chargeableVehicles} xe tính phí × ${formatVND(unitFee)}/xe`;
 
-  const matchingDocs = (expenses || []).filter(
-    (e) =>
-      e.buildingId === building.id &&
-      (e.id === docId ||
-        (getLedgerSourceType(e) === 'parking_fee_auto' &&
-          getLedgerMonthKey(e) === monthKey))
+  const matchingDocs = (expenses || []).filter((e) =>
+    matchesDocForMonth(e, building.id, docId, 'parking_fee_auto', monthKey)
   );
   const overriddenDoc = matchingDocs.find((e) => Boolean(e.overrideParkingFee));
 
@@ -868,12 +1065,8 @@ export function computeBuildingWaterFeeAuto(
         ? 'Chưa có phòng đang ở trong tháng'
         : 'Chưa có chỉ số nước hoặc định mức nước khoán';
 
-  const matchingDocs = (expenses || []).filter(
-    (e) =>
-      e.buildingId === building.id &&
-      (e.id === docId ||
-        (getLedgerSourceType(e) === 'water_fee_auto' &&
-          getLedgerMonthKey(e) === monthKey))
+  const matchingDocs = (expenses || []).filter((e) =>
+    matchesDocForMonth(e, building.id, docId, 'water_fee_auto', monthKey)
   );
   const overriddenDoc = matchingDocs.find((e) => Boolean(e.overrideWaterFee));
 
@@ -976,11 +1169,8 @@ export function computeEndOfMonthExpenseRow(
     ? 'Tiền điện thực tế đóng cho điện lực'
     : 'Tiền công người trông coi / quản lý hộ';
 
-  const matching = expenses.find(
-    (e) =>
-      e.buildingId === building.id &&
-      (e.id === docId ||
-        (getLedgerSourceType(e) === sourceType && getLedgerMonthKey(e) === monthKey))
+  const matching = expenses.find((e) =>
+    matchesDocForMonth(e, building.id, docId, sourceType, monthKey)
   );
 
   if (matching) {
@@ -1031,6 +1221,7 @@ export function computeEndOfMonthExpenseRow(
 export interface BuildingMonthCashflowSummary {
   buildingId: string;
   monthKey: string;
+  autoRoomRent: BuildingRoomRentAutoInfo;
   autoElectricity: BuildingElectricityAutoInfo;
   autoServiceFee: BuildingServiceFeeAutoInfo;
   autoParkingFee: BuildingParkingFeeAutoInfo;
@@ -1044,6 +1235,7 @@ export interface BuildingMonthCashflowSummary {
   allRows: Expense[];
   totalIncome: number;
   manualIncomeTotal: number;
+  autoRoomRentAmount: number;
   autoElectricityAmount: number;
   autoServiceFeeAmount: number;
   autoParkingFeeAmount: number;
@@ -1058,6 +1250,12 @@ export interface BuildingMonthCashflowSummary {
   expenseByShareholderKey: Record<ShareholderExpenseKey, number>;
   /** Extra income NOT already counted in paid room invoices baseRevenue */
   extraIncomeForShareholders: number;
+  /** Recorded non-rent expenses saved for this exact monthKey (excludes auto projected master rent) */
+  actualNonRentExpenseTotal: number;
+  /** Whether any paid invoice, manual income/expense, saved end-of-month doc, or overridden auto doc exists in this exact monthKey */
+  hasRecordedActivityInMonth: boolean;
+  /** Paid amounts inside room invoices for reconciliation */
+  paidInInvoicesTotal: number;
   rowCount: number;
 }
 
@@ -1068,6 +1266,7 @@ export function getBuildingMonthCashflowSummary(
   monthKey: string,
   rooms: Room[] = []
 ): BuildingMonthCashflowSummary {
+  const autoRoomRent = computeBuildingRoomRentAuto(building, rooms, invoices, monthKey, expenses);
   const autoElectricity = computeBuildingElectricityAuto(building, invoices, monthKey, expenses);
   const autoServiceFee = computeBuildingServiceFeeAuto(building, rooms, invoices, monthKey, expenses);
   const autoParkingFee = computeBuildingParkingFeeAuto(building, rooms, invoices, monthKey, expenses);
@@ -1098,6 +1297,8 @@ export function getBuildingMonthCashflowSummary(
     const src = getLedgerSourceType(exp);
     // Ignore stored canonical docs so there is NEVER a duplicate or stale amount
     if (
+      src === 'room_rent_auto' ||
+      exp.id === autoRoomRent.docId ||
       src === 'electricity_auto' ||
       exp.id === autoElectricity.docId ||
       src === 'service_fee_auto' ||
@@ -1148,11 +1349,13 @@ export function getBuildingMonthCashflowSummary(
     (sum, r) => sum + Math.max(0, Math.round(Number(r.amount) || 0)),
     0
   );
+  const autoRoomRentAmount = autoRoomRent.amount;
   const autoElectricityAmount = autoElectricity.amount;
   const autoServiceFeeAmount = autoServiceFee.amount;
   const autoParkingFeeAmount = autoParkingFee.amount;
   const autoWaterFeeAmount = autoWaterFee.amount;
   const totalIncome =
+    autoRoomRentAmount +
     autoElectricityAmount +
     autoServiceFeeAmount +
     autoParkingFeeAmount +
@@ -1192,6 +1395,7 @@ export function getBuildingMonthCashflowSummary(
   }
 
   const allRows: Expense[] = [
+    ...(autoRoomRent.entry ? [autoRoomRent.entry] : []),
     ...(autoElectricity.entry ? [autoElectricity.entry] : []),
     ...(autoServiceFee.entry ? [autoServiceFee.entry] : []),
     ...(autoParkingFee.entry ? [autoParkingFee.entry] : []),
@@ -1204,21 +1408,50 @@ export function getBuildingMonthCashflowSummary(
     ...manualExpenseRows,
   ];
 
-  // For ShareholdersPage: baseRevenue already contains paid invoices' elec/service/parking/water fees,
+  // For ShareholdersPage: baseRevenue already contains paid invoices' room rent + elec/service/parking/water fees,
   // so only add the delta (unpaid/room-configured difference or admin override delta) + manual Thu entries.
   const calcExtra = (info: { isOverridden: boolean; amount: number }, paidInInv: number) =>
     info.isOverridden ? info.amount - paidInInv : Math.max(0, info.amount - paidInInv);
 
   const extraIncomeForShareholders =
     manualIncomeTotal +
+    calcExtra(autoRoomRent, autoRoomRent.paidInInvoices) +
     calcExtra(autoElectricity, autoElectricity.paidElecInInvoices) +
     calcExtra(autoServiceFee, autoServiceFee.paidInInvoices) +
     calcExtra(autoParkingFee, autoParkingFee.paidInInvoices) +
     calcExtra(autoWaterFee, autoWaterFee.paidInInvoices);
 
+  const paidInInvoicesTotal =
+    autoRoomRent.paidInInvoices +
+    autoElectricity.paidElecInInvoices +
+    autoServiceFee.paidInInvoices +
+    autoParkingFee.paidInInvoices +
+    autoWaterFee.paidInInvoices;
+
+  const actualNonRentExpenseTotal =
+    (electricityBillManual.isSaved ? electricityBillAmount : 0) +
+    (propertyManagementFeeManual.isSaved ? propertyManagementFeeAmount : 0) +
+    maintenanceTotal +
+    manualExpenseTotal;
+
+  const hasAnyOverriddenAuto =
+    autoRoomRent.isOverridden ||
+    autoElectricity.isOverridden ||
+    autoServiceFee.isOverridden ||
+    autoParkingFee.isOverridden ||
+    autoWaterFee.isOverridden ||
+    autoMasterRent.isOverridden;
+
+  const hasRecordedActivityInMonth =
+    paidInInvoicesTotal > 0 ||
+    manualIncomeTotal > 0 ||
+    actualNonRentExpenseTotal > 0 ||
+    hasAnyOverriddenAuto;
+
   return {
     buildingId: building.id,
     monthKey,
+    autoRoomRent,
     autoElectricity,
     autoServiceFee,
     autoParkingFee,
@@ -1232,6 +1465,7 @@ export function getBuildingMonthCashflowSummary(
     allRows,
     totalIncome,
     manualIncomeTotal,
+    autoRoomRentAmount,
     autoElectricityAmount,
     autoServiceFeeAmount,
     autoParkingFeeAmount,
@@ -1245,6 +1479,9 @@ export function getBuildingMonthCashflowSummary(
     netProfit: totalIncome - totalExpense,
     expenseByShareholderKey,
     extraIncomeForShareholders,
+    actualNonRentExpenseTotal,
+    hasRecordedActivityInMonth,
+    paidInInvoicesTotal,
     rowCount: allRows.length,
   };
 }

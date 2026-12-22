@@ -27,6 +27,7 @@ import {
   getRoomPaymentStatus,
   normalizeBuildingWaterMode,
   normalizeRoomWaterBillingMode,
+  resolveEffectiveRoomRent,
   resolveRoomWaterConfig,
 } from '../types';
 import { BatchRoomBillingUpdate, useStore } from '../context/StoreContext';
@@ -144,7 +145,7 @@ function getRoomBaselineForMonth(
         room.waterCostOverride !== undefined && room.waterCostOverride >= 0
           ? room.waterCostOverride
           : null,
-      rentPrice: Math.max(0, room.rentPrice || 0),
+      rentPrice: resolveEffectiveRoomRent(room, billingMonth).effectiveRent,
       serviceFeeBase: currentServiceBase,
       parkingFee: parkingFeePolicy,
       serviceTotal: Math.max(0, currentServiceTotal),
@@ -276,7 +277,9 @@ function getRoomBaselineForMonth(
         bestPrior.waterQuota ?? bestPrior.occupants ?? roomOccupants
       ),
       waterCostOverride: null,
-      rentPrice: Math.max(0, bestPrior.rentPrice ?? room.rentPrice),
+      rentPrice: resolveEffectiveRoomRent(room, billingMonth).isPromoActive
+        ? resolveEffectiveRoomRent(room, billingMonth).effectiveRent
+        : Math.max(0, bestPrior.rentPrice ?? room.rentPrice),
       serviceFeeBase: priorBaseService,
       parkingFee: parkingFeePolicy,
       serviceTotal: Math.max(0, priorBaseService + parkingFeePolicy),
@@ -295,7 +298,7 @@ function getRoomBaselineForMonth(
     waterNew: Math.max(0, room.waterNew || 0),
     waterQuota: Math.max(0, roomOccupants),
     waterCostOverride: null,
-    rentPrice: Math.max(0, room.rentPrice || 0),
+    rentPrice: resolveEffectiveRoomRent(room, billingMonth).effectiveRent,
     serviceFeeBase: currentServiceBase,
     parkingFee: parkingFeePolicy,
     serviceTotal: Math.max(0, currentServiceTotal),
@@ -466,6 +469,7 @@ export function RoomsExcelTable({
       const waterInvalid = isMeterWater && waterNew < waterOld;
       const hasInvalid = elecInvalid || waterInvalid;
 
+      const promoInfo = resolveEffectiveRoomRent(room, billingMonth);
       const calc = calculateRoomMonthlyTotal(
         {
           ...room,
@@ -483,11 +487,17 @@ export function RoomsExcelTable({
           waterCostOverride:
             activeWaterCostOverride !== null ? activeWaterCostOverride : undefined,
           rentPrice,
+          promoStartDate: undefined,
+          promoEndDate: undefined,
+          promoRentAmount: undefined,
           serviceFee: serviceTotal,
           parkingFee: 0,
         },
-        building
+        building,
+        billingMonth
       );
+      const isPromoRow =
+        promoInfo.isPromoActive && rentPrice === promoInfo.effectiveRent;
 
       const isDirty =
         draft !== undefined &&
@@ -504,7 +514,7 @@ export function RoomsExcelTable({
           activeWaterCostOverride !== baseline.waterCostOverride);
 
       const paymentStatus = getRoomPaymentStatus(room);
-      const dueInfo = getRoomBillingDueInfo(room);
+      const dueInfo = getRoomBillingDueInfo(room, new Date(), building?.defaultBillingDay);
 
       return {
         room,
@@ -532,6 +542,8 @@ export function RoomsExcelTable({
         activeWaterCostOverride,
         isWaterOverridden,
         rentPrice,
+        isPromoRow,
+        promoOriginalRent: promoInfo.originalRent,
         serviceTotal,
         roomAndServiceTotal,
         elecInvalid,
@@ -1496,6 +1508,16 @@ export function RoomsExcelTable({
                       </p>
                       <p className="text-[10px] text-slate-500 leading-snug mt-0.5">
                         P {formatVND(rentPrice)}
+                        {row.isPromoRow && (
+                          <span className="ml-1 inline-flex items-center px-1 py-px rounded bg-[#FEF3C7] text-[#92400E] text-[9px] font-bold">
+                            Đang giảm giá
+                          </span>
+                        )}
+                        {row.isPromoRow && row.promoOriginalRent > 0 && (
+                          <span className="ml-1 line-through text-slate-400">
+                            {formatVND(row.promoOriginalRent)}
+                          </span>
+                        )}
                         {baseline.serviceFeeBase > 0
                           ? ` · DV ${formatVND(baseline.serviceFeeBase)}`
                           : ''}

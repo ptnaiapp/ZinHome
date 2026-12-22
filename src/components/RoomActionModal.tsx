@@ -44,6 +44,7 @@ import {
   dedupeInvoiceRoomHistories,
   findMatchingResidenceForMember,
   formatBuildingWaterDefaultLabel,
+  formatDotNumberInput,
   formatVND,
   generateUniqueTenantUsername,
   getContractExpiryInfo,
@@ -59,6 +60,8 @@ import {
   isAdminOrSuperAdmin,
   normalizeBillingDay,
   normalizeRoomWaterBillingMode,
+  parseDotNumberInput,
+  resolveEffectiveRoomRent,
   resolveRoomWaterConfig,
 } from '../types';
 import { ROOM_PRESET_IMAGES } from '../data/sampleData';
@@ -150,11 +153,29 @@ export function RoomActionModal({
   const [code, setCode] = useState(room.code);
   const [floor, setFloor] = useState(String(room.floor));
   const [area, setArea] = useState(String(room.area));
-  const [rentPrice, setRentPrice] = useState(String(room.rentPrice));
-  const [billingDay, setBillingDay] = useState(String(normalizeBillingDay(room.billingDay)));
-  const [depositAmount, setDepositAmount] = useState(
-    room.depositAmount ? String(room.depositAmount) : ''
+  const [rentPrice, setRentPrice] = useState(() => formatDotNumberInput(room.rentPrice));
+  const [promoStartDate, setPromoStartDate] = useState(room.promoStartDate || '');
+  const [promoEndDate, setPromoEndDate] = useState(room.promoEndDate || '');
+  const [promoRentAmount, setPromoRentAmount] = useState(() =>
+    room.promoRentAmount && room.promoRentAmount > 0
+      ? formatDotNumberInput(room.promoRentAmount)
+      : ''
   );
+  const [billingDay, setBillingDay] = useState(
+    String(normalizeBillingDay(room.billingDay ?? building?.defaultBillingDay ?? 5))
+  );
+  const [depositManual, setDepositManual] = useState<boolean>(() => {
+    if (typeof room.depositManual === 'boolean') return room.depositManual;
+    const savedDeposit = Math.max(0, Math.round(Number(room.depositAmount) || 0));
+    const savedRent = Math.max(0, Math.round(Number(room.rentPrice) || 0));
+    return savedDeposit > 0 && savedDeposit !== savedRent;
+  });
+  const [depositAmount, setDepositAmount] = useState(() => {
+    const savedDeposit = Math.max(0, Math.round(Number(room.depositAmount) || 0));
+    if (savedDeposit > 0) return formatDotNumberInput(savedDeposit);
+    if (room.depositManual === true) return '';
+    return room.rentPrice > 0 ? formatDotNumberInput(room.rentPrice) : '';
+  });
   const [status, setStatus] = useState<RoomStatus>(room.status);
   const [paymentStatus, setPaymentStatus] = useState<RoomPaymentStatus>(
     getRoomPaymentStatus(room)
@@ -169,7 +190,7 @@ export function RoomActionModal({
   );
   const [customWaterPrice, setCustomWaterPrice] = useState(
     room.customWaterPrice !== undefined && room.customWaterPrice !== null
-      ? String(room.customWaterPrice)
+      ? formatDotNumberInput(room.customWaterPrice)
       : ''
   );
   const [imageUrl, setImageUrl] = useState(
@@ -179,7 +200,20 @@ export function RoomActionModal({
   const [seoEnabled, setSeoEnabled] = useState<boolean>(
     room.status === 'vacant' ? room.seoEnabled !== false : false
   );
-  const [seoCommission, setSeoCommission] = useState(room.seoCommission || '');
+  const [seoCommissionOverride, setSeoCommissionOverride] = useState<boolean>(() => {
+    if (typeof room.seoCommissionOverride === 'boolean') return room.seoCommissionOverride;
+    const rVal = (room.seoCommission || '').trim();
+    const bVal = (building.seoCommission || '').trim();
+    return Boolean(rVal) && rVal !== bVal;
+  });
+  const [seoCommission, setSeoCommission] = useState<string>(() => {
+    const rVal = (room.seoCommission || '').trim();
+    const bVal = (building.seoCommission || '').trim();
+    if (room.seoCommissionOverride === true) return room.seoCommission || '';
+    if (room.seoCommissionOverride === false) return bVal || rVal;
+    if (rVal) return rVal;
+    return bVal;
+  });
   const [renewalConfirmed, setRenewalConfirmed] = useState<boolean>(
     Boolean(room.renewalConfirmed)
   );
@@ -205,8 +239,8 @@ export function RoomActionModal({
   // Checkout states
   const todayIso = new Date().toISOString().slice(0, 10);
   const [checkoutDate, setCheckoutDate] = useState(todayIso);
-  const [checkoutDeposit, setCheckoutDeposit] = useState(
-    String(room.depositAmount || room.rentPrice || 0)
+  const [checkoutDeposit, setCheckoutDeposit] = useState(() =>
+    formatDotNumberInput(room.depositAmount || room.rentPrice || 0)
   );
   const [checkoutNote, setCheckoutNote] = useState('');
 
@@ -322,8 +356,8 @@ export function RoomActionModal({
         : room.vehicleCount || 0
     )
   );
-  const [serviceFee, setServiceFee] = useState(String(room.serviceFee));
-  const [parkingFee, setParkingFee] = useState(String(room.parkingFee));
+  const [serviceFee, setServiceFee] = useState(() => formatDotNumberInput(room.serviceFee));
+  const [parkingFee, setParkingFee] = useState(() => formatDotNumberInput(room.parkingFee));
 
   // History filter & add maintenance states
   const [historyTypeFilter, setHistoryTypeFilter] = useState<'all' | RoomHistoryType>('all');
@@ -605,10 +639,27 @@ export function RoomActionModal({
     });
   };
 
+  const parsedRentPrice = parseDotNumberInput(rentPrice);
+  const parsedDepositAmount = parseDotNumberInput(depositAmount);
+  const parsedPromoRentAmount = parseDotNumberInput(promoRentAmount);
+  const parsedServiceFee = parseDotNumberInput(serviceFee);
+  const parsedParkingFee = parseDotNumberInput(parkingFee);
+
   const parsedCustomWaterPrice =
     waterBillingMode !== 'building_default' && customWaterPrice.trim() !== ''
-      ? Math.max(0, Number(customWaterPrice) || 0)
+      ? parseDotNumberInput(customWaterPrice)
       : undefined;
+
+  const livePromoInfo = useMemo(
+    () =>
+      resolveEffectiveRoomRent({
+        rentPrice: parsedRentPrice,
+        promoStartDate: promoStartDate.trim(),
+        promoEndDate: promoEndDate.trim(),
+        promoRentAmount: parsedPromoRentAmount > 0 ? parsedPromoRentAmount : undefined,
+      }),
+    [parsedRentPrice, promoStartDate, promoEndDate, parsedPromoRentAmount]
+  );
 
   const resolvedWaterConfig = useMemo(() => {
     return resolveRoomWaterConfig(
@@ -640,7 +691,10 @@ export function RoomActionModal({
         ...room,
         status,
         members,
-        rentPrice: Math.max(0, Number(rentPrice) || 0),
+        rentPrice: parsedRentPrice,
+        promoStartDate: promoStartDate.trim() || undefined,
+        promoEndDate: promoEndDate.trim() || undefined,
+        promoRentAmount: parsedPromoRentAmount > 0 ? parsedPromoRentAmount : undefined,
         occupants: syncedCounts.occupants,
         elecOld: Number(elecOld) || 0,
         elecNew: Number(elecNew) || 0,
@@ -649,8 +703,8 @@ export function RoomActionModal({
         waterBillingMode,
         waterBillingType: waterBillingMode,
         customWaterPrice: parsedCustomWaterPrice,
-        serviceFee: Number(serviceFee) || 0,
-        parkingFee: Number(parkingFee) || 0,
+        serviceFee: parsedServiceFee,
+        parkingFee: parsedParkingFee,
       },
       building
     );
@@ -659,7 +713,10 @@ export function RoomActionModal({
     building,
     status,
     members,
-    rentPrice,
+    parsedRentPrice,
+    promoStartDate,
+    promoEndDate,
+    parsedPromoRentAmount,
     syncedCounts.occupants,
     elecOld,
     elecNew,
@@ -667,8 +724,8 @@ export function RoomActionModal({
     waterNew,
     waterBillingMode,
     parsedCustomWaterPrice,
-    serviceFee,
-    parkingFee,
+    parsedServiceFee,
+    parsedParkingFee,
   ]);
 
   const draftContractInfo = useMemo(() => {
@@ -697,15 +754,19 @@ export function RoomActionModal({
   );
 
   const draftDueInfo = useMemo(() => {
-    return getRoomBillingDueInfo({
-      ...room,
-      status,
-      tenantName,
-      paymentStatus,
-      isPaidThisMonth: paymentStatus === 'paid',
-      billingDay: normalizeBillingDay(Number(billingDay)),
-    });
-  }, [room, status, tenantName, paymentStatus, billingDay]);
+    return getRoomBillingDueInfo(
+      {
+        ...room,
+        status,
+        tenantName,
+        paymentStatus,
+        isPaidThisMonth: paymentStatus === 'paid',
+        billingDay: normalizeBillingDay(Number(billingDay)),
+      },
+      new Date(),
+      building?.defaultBillingDay
+    );
+  }, [room, status, tenantName, paymentStatus, billingDay, building?.defaultBillingDay]);
 
   const liveResidenceExpiry = useMemo(() => {
     if (members.length > 0) {
@@ -781,15 +842,18 @@ export function RoomActionModal({
           : `3. Tiền nước: ${waterNew} - ${waterOld} = ${billingCalc.waterUsed} m³ × ${formatVND(billingCalc.waterUnitPrice)} = ${formatVND(billingCalc.waterCost)}`;
 
     const effectiveDueDay = normalizeBillingDay(Number(billingDay));
+    const rentBillLine = billingCalc.isPromoActive
+      ? `1. Tiền thuê phòng (Đang giảm giá): ${formatVND(billingCalc.effectiveRent)} (gốc ${formatVND(billingCalc.originalRent)})`
+      : `1. Tiền thuê phòng: ${formatVND(billingCalc.effectiveRent)}`;
     const lines = [
       `PHIẾU BÁO TIỀN PHÒNG ${code || room.code} — ${building.name}`,
       tenantName ? `Khách thuê: ${tenantName}` : null,
       `--------------------------------`,
-      `1. Tiền thuê phòng: ${formatVND(Number(rentPrice) || room.rentPrice)}`,
+      rentBillLine,
       `2. Tiền điện: ${elecNew} - ${elecOld} = ${billingCalc.elecUsed} kWh x ${formatVND(building.defaultElecPrice)} = ${formatVND(billingCalc.elecCost)}`,
       waterLine,
-      `4. Phí sinh hoạt: ${formatVND(Number(serviceFee) || 0)}`,
-      `5. Phí gửi xe (${syncedCounts.vehicles} xe): ${formatVND(Number(parkingFee) || 0)}`,
+      `4. Phí sinh hoạt: ${formatVND(parsedServiceFee)}`,
+      `5. Phí gửi xe (${syncedCounts.vehicles} xe): ${formatVND(parsedParkingFee)}`,
       `--------------------------------`,
       `TỔNG CỘNG THANH TOÁN: ${formatVND(billingCalc.total)}`,
       `Vui lòng thanh toán trước ngày ${String(effectiveDueDay).padStart(2, '0')} hàng tháng. Xin cảm ơn!`,
@@ -823,8 +887,8 @@ export function RoomActionModal({
       waterBillingMode,
       waterBillingType: waterBillingMode,
       customWaterPrice: parsedCustomWaterPrice ?? null,
-      serviceFee: Math.max(0, Number(serviceFee) || 0),
-      parkingFee: Math.max(0, Number(parkingFee) || 0),
+      serviceFee: parsedServiceFee,
+      parkingFee: parsedParkingFee,
       paymentStatus: nextPaymentStatus,
       isPaidThisMonth: isPaid,
       paidAmount: isPaid ? billingCalc.total : 0,
@@ -929,7 +993,7 @@ export function RoomActionModal({
           },
           building
         ).parkingFee
-      : Math.max(0, Number(parkingFee) || 0);
+      : parsedParkingFee;
 
     let resolvedResidenceExpiry =
       resolvedStatus === 'vacant' && !hasOccupantNow ? '' : liveResidenceExpiry;
@@ -957,6 +1021,17 @@ export function RoomActionModal({
       !pendingMember && resolvedStatus === 'vacant' && !hasOccupantNow ? 0 : nextVehicles;
 
     const cleanCode = code.trim();
+    const cleanPromoStart = promoStartDate.trim();
+    const cleanPromoEnd = promoEndDate.trim();
+    if (cleanPromoStart && cleanPromoEnd && cleanPromoStart > cleanPromoEnd) {
+      showToast('Ngày bắt đầu ưu đãi không được lớn hơn ngày kết thúc');
+      return;
+    }
+    const cleanPromoRent =
+      parsedPromoRentAmount > 0 && (cleanPromoStart || cleanPromoEnd)
+        ? parsedPromoRentAmount
+        : undefined;
+
     const provisionalRoom: Room = {
       ...room,
       code: cleanCode,
@@ -964,12 +1039,16 @@ export function RoomActionModal({
       area: Math.max(1, Number(area) || 1),
       occupants: finalOccupants,
       vehicleCount: finalVehicles,
-      rentPrice: Math.max(0, Number(rentPrice) || 0),
+      rentPrice: parsedRentPrice,
+      promoStartDate: cleanPromoRent ? cleanPromoStart || undefined : undefined,
+      promoEndDate: cleanPromoRent ? cleanPromoEnd || undefined : undefined,
+      promoRentAmount: cleanPromoRent,
       billingDay: normalizeBillingDay(Number(billingDay)),
-      depositAmount: Math.max(0, Number(depositAmount) || 0),
+      depositAmount: depositManual ? parsedDepositAmount : parsedDepositAmount || parsedRentPrice,
+      depositManual,
       status: resolvedStatus,
       parkingFee: nextParkingFee,
-      serviceFee: Math.max(0, Number(serviceFee) || 0),
+      serviceFee: parsedServiceFee,
       elecOld: Math.max(0, Number(elecOld) || 0),
       elecNew: Math.max(0, Number(elecNew) || 0),
       waterOld: Math.max(0, Number(waterOld) || 0),
@@ -1004,7 +1083,19 @@ export function RoomActionModal({
       imageUrl: primaryImg,
       seoImages: mergedImages.slice(0, 10),
       seoEnabled: resolvedSeoEnabled,
-      seoCommission: seoCommission.trim(),
+      seoCommission: (() => {
+        const trimmed = seoCommission.trim();
+        const bVal = (building.seoCommission || '').trim();
+        if (!trimmed) return bVal;
+        return trimmed;
+      })(),
+      seoCommissionOverride: (() => {
+        const trimmed = seoCommission.trim();
+        const bVal = (building.seoCommission || '').trim();
+        if (!trimmed) return false;
+        if (!seoCommissionOverride && trimmed === bVal) return false;
+        return trimmed !== bVal;
+      })(),
       renewalConfirmed: inRenewalWindow30 ? renewalConfirmed : false,
       newTenantDeposited:
         resolvedStatus === 'vacant' && !inRenewalWindow30 ? false : newTenantDeposited,
@@ -1191,7 +1282,7 @@ export function RoomActionModal({
       onConfirm: async () => {
         await checkoutRoom(room.id, {
           moveOutDate: checkoutDate,
-          depositAmount: Math.max(0, Number(checkoutDeposit) || 0),
+          depositAmount: parseDotNumberInput(checkoutDeposit),
           handoverNote: checkoutNote.trim(),
         });
         handleCancelAddMember();
@@ -1247,7 +1338,20 @@ export function RoomActionModal({
             </div>
             <p className="text-xs text-slate-500 truncate">
               {building.name} · Tầng {room.floor} · {room.area} m² ·{' '}
-              <span className="tabular-nums font-medium">{formatVND(room.rentPrice)}/tháng</span>
+              {livePromoInfo.isPromoActive ? (
+                <span className="tabular-nums">
+                  <span className="font-bold text-[#92400E]">
+                    {formatVND(livePromoInfo.effectiveRent)}/tháng
+                  </span>{' '}
+                  <span className="line-through text-slate-400">
+                    {formatVND(livePromoInfo.originalRent)}
+                  </span>
+                </span>
+              ) : (
+                <span className="tabular-nums font-medium">
+                  {formatVND(parsedRentPrice || room.rentPrice)}/tháng
+                </span>
+              )}
               {' · '}
               <span className="tabular-nums font-medium">
                 {syncedCounts.occupants} người · {syncedCounts.vehicles} xe
@@ -1627,12 +1731,11 @@ export function RoomActionModal({
                           Phí sinh hoạt (rác, wifi)
                         </label>
                         <input
-                          type="number"
-                          min={0}
-                          step={10000}
+                          type="text"
+                          inputMode="numeric"
                           disabled={!canCalcBilling}
                           value={serviceFee}
-                          onChange={(e) => setServiceFee(e.target.value)}
+                          onChange={(e) => setServiceFee(formatDotNumberInput(e.target.value))}
                           className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                         />
                       </div>
@@ -1649,7 +1752,7 @@ export function RoomActionModal({
                             <button
                               type="button"
                               onClick={() =>
-                                setParkingFee(String(policyParkingCalc.parkingFee))
+                                setParkingFee(formatDotNumberInput(policyParkingCalc.parkingFee))
                               }
                               className="text-[11px] font-semibold text-[#0FA9B3] hover:underline"
                             >
@@ -1658,16 +1761,29 @@ export function RoomActionModal({
                           )}
                         </div>
                         <input
-                          type="number"
-                          min={0}
-                          step={10000}
+                          type="text"
+                          inputMode="numeric"
                           disabled={!canCalcBilling}
                           value={parkingFee}
-                          onChange={(e) => setParkingFee(e.target.value)}
+                          onChange={(e) => setParkingFee(formatDotNumberInput(e.target.value))}
                           className="w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] disabled:bg-slate-50 text-sm font-mono tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                         />
                       </div>
                     </div>
+
+                    {billingCalc.isPromoActive && (
+                      <div className="px-3 py-2 rounded-xl bg-[#FEF3C7]/75 border border-[#F59E0B]/45 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-[#92400E] inline-flex items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 rounded bg-[#F59E0B] text-white text-[10px] font-extrabold">
+                            Đang giảm giá
+                          </span>
+                          <span>Tiền phòng áp dụng: {formatVND(billingCalc.effectiveRent)}</span>
+                        </span>
+                        <span className="text-[11px] text-amber-900 tabular-nums">
+                          Giá gốc: <span className="line-through">{formatVND(billingCalc.originalRent)}</span>
+                        </span>
+                      </div>
+                    )}
 
                     <div className="pt-2.5 border-t border-[#D9EFF1] flex flex-wrap items-center justify-between gap-2">
                       <div>
@@ -1873,18 +1989,35 @@ export function RoomActionModal({
                   </select>
                 </div>
                 <div className="min-w-0">
-                  <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
-                    Tiền cọc hiện tại (VNĐ)
-                  </label>
+                  <div className="flex items-center justify-between gap-1 mb-1 min-w-0">
+                    <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight">
+                      Tiền cọc hiện tại (VNĐ)
+                    </label>
+                    {canEditRoom && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDepositManual(false);
+                          setDepositAmount(rentPrice);
+                        }}
+                        title="Đặt tiền cọc bằng 1 tháng tiền thuê"
+                        className="text-[10px] font-bold text-[#0B8A93] hover:underline whitespace-nowrap shrink-0"
+                      >
+                        = 1 tháng
+                      </button>
+                    )}
+                  </div>
                   <input
-                    type="number"
-                    min={0}
-                    step={100000}
+                    type="text"
+                    inputMode="numeric"
                     disabled={!canEditRoom}
                     value={depositAmount}
-                    onChange={(e) => setDepositAmount(e.target.value)}
-                    placeholder="VD: 4500000"
-                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    onChange={(e) => {
+                      setDepositManual(true);
+                      setDepositAmount(formatDotNumberInput(e.target.value));
+                    }}
+                    placeholder="VD: 4.500.000"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-xs sm:text-sm font-semibold tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
 
@@ -1907,14 +2040,127 @@ export function RoomActionModal({
                     Giá thuê (VNĐ/tháng)
                   </label>
                   <input
-                    type="number"
-                    min={0}
-                    step={50000}
+                    type="text"
+                    inputMode="numeric"
                     disabled={!canEditRoom}
                     value={rentPrice}
-                    onChange={(e) => setRentPrice(e.target.value)}
-                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-xs sm:text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    onChange={(e) => {
+                      const formatted = formatDotNumberInput(e.target.value);
+                      setRentPrice(formatted);
+                      if (!depositManual) {
+                        setDepositAmount(formatted);
+                      }
+                    }}
+                    placeholder="VD: 12.000.000"
+                    className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] disabled:bg-slate-50 text-xs sm:text-sm font-semibold tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
+                </div>
+
+                {/* 3b. Giá tạm thời / Giảm giá (compact block right under Giá thuê) */}
+                <div
+                  className={`col-span-2 min-w-0 max-w-full rounded-xl border p-2.5 sm:p-3 space-y-2 ${
+                    livePromoInfo.isPromoActive
+                      ? 'bg-[#FFFBEB] border-[#F59E0B]/55'
+                      : 'bg-[#F4FAFB]/80 border-[#D9EFF1]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                      <span className="text-[11px] sm:text-xs font-bold text-[#0F292E]">
+                        Giá tạm thời / Giảm giá
+                      </span>
+                      {livePromoInfo.promoStatus === 'active' && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-[#F59E0B] text-white text-[10px] font-bold whitespace-nowrap">
+                          Đang giảm giá
+                        </span>
+                      )}
+                      {livePromoInfo.promoStatus === 'upcoming' && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-[10px] font-bold whitespace-nowrap">
+                          Sắp áp dụng
+                        </span>
+                      )}
+                      {livePromoInfo.promoStatus === 'expired' && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-slate-200 text-slate-600 text-[10px] font-bold whitespace-nowrap">
+                          Đã hết hạn
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 min-w-0">
+                    <div className="min-w-0">
+                      <label className="block text-[10px] sm:text-[11px] font-semibold text-slate-600 mb-1 truncate">
+                        Từ ngày
+                      </label>
+                      <input
+                        type="date"
+                        disabled={!canEditRoom}
+                        value={promoStartDate}
+                        onChange={(e) => setPromoStartDate(e.target.value)}
+                        className="w-full min-w-0 max-w-full min-h-[38px] px-2 py-1.5 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-xs tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <label className="block text-[10px] sm:text-[11px] font-semibold text-slate-600 mb-1 truncate">
+                        Đến ngày
+                      </label>
+                      <input
+                        type="date"
+                        disabled={!canEditRoom}
+                        value={promoEndDate}
+                        onChange={(e) => setPromoEndDate(e.target.value)}
+                        className="w-full min-w-0 max-w-full min-h-[38px] px-2 py-1.5 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-xs tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-end gap-2 min-w-0">
+                    <div className="min-w-0 flex-1">
+                      <label className="block text-[10px] sm:text-[11px] font-semibold text-slate-600 mb-1 truncate">
+                        Giá tạm thời (VNĐ)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        disabled={!canEditRoom}
+                        value={promoRentAmount}
+                        onChange={(e) =>
+                          setPromoRentAmount(formatDotNumberInput(e.target.value))
+                        }
+                        placeholder="VD: 10.000.000"
+                        className="w-full min-w-0 max-w-full min-h-[38px] px-2.5 py-1.5 rounded-lg border border-[#D9EFF1] bg-white disabled:bg-slate-50 text-xs sm:text-sm font-bold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                      />
+                    </div>
+                    {canEditRoom && (
+                      <button
+                        type="button"
+                        disabled={!promoStartDate && !promoEndDate && !promoRentAmount}
+                        onClick={() => {
+                          setPromoStartDate('');
+                          setPromoEndDate('');
+                          setPromoRentAmount('');
+                        }}
+                        className="min-h-[38px] px-2.5 rounded-lg border border-[#D9EFF1] bg-white hover:bg-rose-50 hover:border-rose-200 hover:text-rose-600 disabled:opacity-40 text-xs font-semibold text-slate-600 whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        Xóa ưu đãi
+                      </button>
+                    )}
+                  </div>
+
+                  {livePromoInfo.isPromoActive ? (
+                    <p className="text-[11px] font-medium text-[#92400E] tabular-nums leading-snug">
+                      Hóa đơn tháng trong giai đoạn ưu đãi tự động áp dụng{' '}
+                      <strong>{formatVND(livePromoInfo.effectiveRent)}</strong> (giá gốc:{' '}
+                      <span className="line-through">
+                        {formatVND(livePromoInfo.originalRent)}
+                      </span>
+                      ). Hết hạn sẽ tự quay về giá gốc.
+                    </p>
+                  ) : (
+                    <p className="text-[10px] sm:text-[11px] text-slate-500 leading-snug">
+                      Giữ nguyên giá gốc ở trên. Nếu ngày/tháng thu nằm trong khoảng ưu đãi, hệ thống tự động tính theo giá tạm thời.
+                    </p>
+                  )}
                 </div>
 
                 {/* 4. Ngày thu tiền (1–31) — Cách tính nước */}
@@ -1966,12 +2212,13 @@ export function RoomActionModal({
                             : 'Đơn giá khoán riêng (đ/người/tháng)'}
                       </label>
                       <input
-                        type="number"
-                        min={0}
-                        step={waterBillingMode === 'meter' ? 1000 : 10000}
+                        type="text"
+                        inputMode="numeric"
                         disabled={!canEditRoom}
                         value={customWaterPrice}
-                        onChange={(e) => setCustomWaterPrice(e.target.value)}
+                        onChange={(e) =>
+                          setCustomWaterPrice(formatDotNumberInput(e.target.value))
+                        }
                         placeholder={`Trống = dùng giá tòa nhà (${formatVND(
                           waterBillingMode === 'meter'
                             ? building.defaultWaterPrice
@@ -2549,27 +2796,52 @@ export function RoomActionModal({
                   </div>
 
                   {/* Hoa hồng & Thưởng nóng */}
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
                       <label className="text-xs font-bold text-amber-900">
                         Hoa hồng & Thưởng nóng (Nội bộ SEO)
                       </label>
-                      {building.seoCommission && !seoCommission.trim() && (
-                        <span className="text-[11px] font-medium text-amber-800">
-                          Đang kế thừa tòa nhà: {getEffectiveRoomSeoCommission(null, building)}
+                      {seoCommissionOverride ? (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900">
+                            Mức riêng
+                          </span>
+                          {canEditRoom && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSeoCommissionOverride(false);
+                                setSeoCommission(building.seoCommission || '');
+                              }}
+                              className="text-[11px] font-semibold text-[#0B8A93] hover:text-[#0FA9B3] underline underline-offset-2 whitespace-nowrap"
+                            >
+                              Dùng mặc định tòa nhà
+                            </button>
+                          )}
+                        </div>
+                      ) : (building.seoCommission || '').trim() ? (
+                        <span className="text-[11px] font-medium text-[#0B8A93] truncate">
+                          Kế thừa mặc định tòa nhà
                         </span>
-                      )}
+                      ) : null}
                     </div>
                     <input
                       type="text"
                       disabled={!canEditRoom}
                       value={seoCommission}
-                      onChange={(e) => setSeoCommission(e.target.value)}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        const bVal = (building.seoCommission || '').trim();
+                        setSeoCommission(nextVal);
+                        setSeoCommissionOverride(
+                          Boolean(nextVal.trim()) && nextVal.trim() !== bVal
+                        );
+                      }}
                       placeholder={
                         building.seoCommission ||
                         'VD: Hoa hồng 50-70-100%, thưởng nóng 1tr (để trống = dùng mức tòa nhà)'
                       }
-                      className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-amber-200 bg-white disabled:bg-slate-50 text-xs sm:text-sm focus:outline-none focus:border-[#F59E0B]"
+                      className="w-full min-w-0 min-h-[38px] px-3 py-1.5 rounded-xl border border-amber-200 bg-white disabled:bg-slate-50 text-xs sm:text-sm focus:outline-none focus:border-[#F59E0B]"
                     />
                   </div>
                 </div>
@@ -2608,12 +2880,13 @@ export function RoomActionModal({
                         Tiền cọc quyết toán / hoàn trả (VNĐ)
                       </label>
                       <input
-                        type="number"
-                        min={0}
-                        step={100000}
+                        type="text"
+                        inputMode="numeric"
                         value={checkoutDeposit}
-                        onChange={(e) => setCheckoutDeposit(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                        onChange={(e) =>
+                          setCheckoutDeposit(formatDotNumberInput(e.target.value))
+                        }
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm font-semibold tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                       />
                     </div>
                     <div className="sm:col-span-2">

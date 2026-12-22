@@ -15,7 +15,14 @@ import {
 interface BuildingSchematicPreviewProps {
   building: Pick<
     Building,
-    'id' | 'name' | 'totalFloors' | 'floors' | 'freeVehiclesPerRoom' | 'vehicleFee' | 'defaultParkingFee'
+    | 'id'
+    | 'name'
+    | 'totalFloors'
+    | 'defaultBillingDay'
+    | 'floors'
+    | 'freeVehiclesPerRoom'
+    | 'vehicleFee'
+    | 'defaultParkingFee'
   >;
   rooms: Room[];
   compact?: boolean;
@@ -49,8 +56,8 @@ function formatSchematicCompactRent(price: number): string {
   return '0đ';
 }
 
-function getSchematicTileVisual(room: Room): SchematicTileVisual {
-  const dueInfo = getRoomBillingDueInfo(room);
+function getSchematicTileVisual(room: Room, fallbackBillingDay?: number): SchematicTileVisual {
+  const dueInfo = getRoomBillingDueInfo(room, new Date(), fallbackBillingDay);
   const contractInfo = getContractExpiryInfo(room);
 
   if (room.status === 'vacant') {
@@ -277,7 +284,7 @@ export function BuildingSchematicPreview({
                 >
                   {inlineItems.map((item) => {
                     if (item.kind === 'room') {
-                      const visual = getSchematicTileVisual(item.room);
+                      const visual = getSchematicTileVisual(item.room, building.defaultBillingDay);
                       return (
                         <div
                           key={item.room.id}

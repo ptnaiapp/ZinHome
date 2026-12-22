@@ -48,6 +48,7 @@ import {
   SeoAndVacantBuildingGroup,
   SeoAndVacantRoomEntry,
   StaffAccount,
+  buildTenantSeoRoomListingText,
   foldVietnameseText,
   formatSeoVacantCountLabel,
   formatVND,
@@ -55,6 +56,7 @@ import {
   getSeoAndVacantRooms,
   isSeoRestrictedAccount,
   isSeoTeamLeader,
+  sanitizeBuildingParkingLabel,
 } from '../types';
 import {
   loadPersistedNavState,
@@ -69,22 +71,6 @@ type SeoAvailabilityFilter = 'all' | 'vacant_now' | 'expiring_soon';
 
 type SeoVacantRoomPublic = SeoAndVacantRoomEntry;
 type SeoBuildingPublicGroup = SeoAndVacantBuildingGroup;
-
-function sanitizeBuildingParkingLabel(
-  parkingFee: number,
-  freeVehiclesPerRoom: number
-): string {
-  if (freeVehiclesPerRoom > 0 && parkingFee > 0) {
-    return `Miễn phí ${freeVehiclesPerRoom} xe · Thêm ${formatVND(parkingFee)}/xe`;
-  }
-  if (freeVehiclesPerRoom > 0 && parkingFee <= 0) {
-    return `Miễn phí ${freeVehiclesPerRoom} xe`;
-  }
-  if (parkingFee <= 0) {
-    return 'Miễn phí';
-  }
-  return `${formatVND(parkingFee)}/xe`;
-}
 
 function formatSeoRelativeTime(iso?: string): string {
   if (!iso) return '';
@@ -278,49 +264,15 @@ export function SeoPortalPage() {
     };
   }, [filteredGroups]);
 
-  // Tenant-facing listing copy: STRICTLY strips commission/hot bonus
+  // Tenant-facing listing copy: STRICTLY strips commission/hot bonus (shared with OverviewPage)
   const handleCopyRoomListing = async (
     group: SeoBuildingPublicGroup,
     room: SeoVacantRoomPublic
   ) => {
-    const parkingText = sanitizeBuildingParkingLabel(
-      group.parkingFee,
-      group.freeVehiclesPerRoom
-    );
-    const serviceFeeValue = room.serviceFee > 0 ? room.serviceFee : group.serviceFee;
-    const serviceText =
-      serviceFeeValue > 0 ? `${formatVND(serviceFeeValue)}/tháng` : 'Miễn phí';
-
-    const isExpiringSoon = room.seoKind === 'expiring_soon';
-    const moveInLine = isExpiringSoon
-      ? room.daysLeft !== null && room.availableFromDisplay
-        ? `Thời gian nhận phòng: Từ ngày ${room.availableFromDisplay} (${
-            room.daysLeft === 0 ? 'hôm nay' : `còn ${room.daysLeft} ngày`
-          })`
-        : room.availableFromDisplay
-          ? `Thời gian nhận phòng: Từ ngày ${room.availableFromDisplay}`
-          : 'Tình trạng: Phòng sắp trống (liên hệ xác nhận ngày nhận phòng)'
-      : null;
-
-    const lines = [
-      isExpiringSoon
-        ? `CHO THUÊ PHÒNG SẮP TRỐNG ${room.code} — ${group.name}`
-        : `CHO THUÊ PHÒNG TRỐNG ${room.code} — ${group.name}`,
-      group.address ? `Địa chỉ: ${group.address}` : null,
-      moveInLine,
-      `Vị trí & Diện tích: ${room.floorLabel}${room.area > 0 ? ` · ${room.area} m²` : ''}`,
-      `Giá thuê: ${formatVND(room.rentPrice)}/tháng`,
-      `Phí dịch vụ chuẩn: Điện ${formatVND(group.elecPrice)}/kWh · Nước ${room.waterLabel} · Dịch vụ ${serviceText} · Gửi xe ${parkingText}`,
-      `Nội thất & Tiện ích: ${
-        room.description ||
-        group.amenitiesNote ||
-        'Phòng sạch đẹp, thoáng mát, khóa vân tay an ninh, giờ giấc tự do.'
-      }`,
-      `Liên hệ xem phòng trực tiếp ngay hôm nay!`,
-    ].filter(Boolean);
+    const listingText = buildTenantSeoRoomListingText(group, room);
 
     try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+      await navigator.clipboard.writeText(listingText);
       setCopiedRoomId(room.id);
       showToast(`Đã copy tin chuẩn SEO phòng ${room.code} (đã ẩn hoa hồng)`);
       setTimeout(() => {
