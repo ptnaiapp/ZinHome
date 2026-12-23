@@ -433,6 +433,18 @@ interface StoreContextValue extends WorkspaceData {
     }
   ) => Promise<void>;
   deleteRoom: (roomId: string) => Promise<void>;
+  deleteRoomsBatch: (
+    roomIds: string[]
+  ) => Promise<{ ok: boolean; deletedCount: number; error?: string }>;
+  deleteTenantEntriesBatch: (
+    entries: Array<{
+      roomId: string;
+      memberId?: string;
+      fullName: string;
+      phone?: string;
+      residenceId?: string | null;
+    }>
+  ) => Promise<{ ok: boolean; deletedCount: number; error?: string }>;
   reorderRoomsLayout: (
     updates: Array<{ roomId: string; floor: number; sortOrder: number }>
   ) => Promise<void>;
@@ -534,6 +546,9 @@ interface StoreContextValue extends WorkspaceData {
     contractStart?: string;
   }) => Promise<void>;
   deleteResidence: (residenceId: string) => Promise<void>;
+  deleteResidencesBatch: (
+    residenceIds: string[]
+  ) => Promise<{ ok: boolean; deletedCount: number; error?: string }>;
 
   saveAsset: (asset: AssetItem, isNew: boolean) => Promise<void>;
   saveAssetsBatch: (items: { asset: AssetItem; isNew: boolean }[]) => Promise<boolean>;
@@ -543,6 +558,9 @@ interface StoreContextValue extends WorkspaceData {
     note: string
   ) => Promise<void>;
   deleteAsset: (assetId: string) => Promise<void>;
+  deleteAssetScopesBatch: (
+    scopes: Array<{ scope: 'building' | 'room'; buildingId: string; roomId?: string }>
+  ) => Promise<{ ok: boolean; deletedCount: number; deletedAssets: number; error?: string }>;
   copyRoomAssetsBatch: (input: {
     targetRoomIds: string[];
     sourceItems: Array<
@@ -554,6 +572,9 @@ interface StoreContextValue extends WorkspaceData {
   saveArchiveDocument: (docItem: ArchiveDocument, isNew?: boolean) => Promise<boolean>;
   saveArchiveDocumentsBatch: (docItems: ArchiveDocument[]) => Promise<boolean>;
   deleteArchiveDocument: (docId: string) => Promise<void>;
+  deleteArchiveDocumentsBatch: (
+    docIds: string[]
+  ) => Promise<{ ok: boolean; deletedCount: number; error?: string }>;
 
   saveMaintenanceReport: (input: {
     title: string;
@@ -574,6 +595,9 @@ interface StoreContextValue extends WorkspaceData {
     expenseMonthKey?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   deleteMaintenanceReport: (reportId: string) => Promise<{ ok: boolean; error?: string }>;
+  deleteMaintenanceReportsBatch: (
+    reportIds: string[]
+  ) => Promise<{ ok: boolean; deletedCount: number; error?: string }>;
   syncExistingTenantAccounts: (options?: { silent?: boolean }) => Promise<{
     ok: boolean;
     created: number;
@@ -9879,6 +9903,594 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [isAuthenticated, activeAccount, beginWrite, endWrite, showToast]
   );
 
+  const deleteRoomsBatch = useCallback(
+    async (
+      roomIds: string[]
+    ): Promise<{ ok: boolean; deletedCount: number; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: 'Chỉ tài khoản quản trị mới có quyền xóa hàng loạt.',
+        };
+      }
+      const uniqueRoomIds = Array.from(new Set(roomIds.filter(Boolean)));
+      if (uniqueRoomIds.length === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+      const roomIdSet = new Set(uniqueRoomIds);
+      const snapshot = dataRef.current;
+      const existingRooms = snapshot.rooms.filter((r) => roomIdSet.has(r.id));
+      if (existingRooms.length === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+      const existingRoomIdSet = new Set(existingRooms.map((r) => r.id));
+      const invoiceIds = snapshot.invoices
+        .filter((i) => existingRoomIdSet.has(i.roomId))
+        .map((i) => i.id);
+      const resIds = snapshot.residences
+        .filter((r) => existingRoomIdSet.has(r.roomId))
+        .map((r) => r.id);
+      const assetIds = snapshot.assets
+        .filter((a) => existingRoomIdSet.has(a.roomId))
+        .map((a) => a.id);
+      const historyIds = snapshot.roomHistories
+        .filter((h) => existingRoomIdSet.has(h.roomId))
+        .map((h) => h.id);
+
+      const prevState = snapshot;
+      setData((prev) => {
+        const nextState: WorkspaceData = {
+          ...prev,
+          rooms: prev.rooms.filter((r) => !existingRoomIdSet.has(r.id)),
+          invoices: prev.invoices.filter((i) => !existingRoomIdSet.has(i.roomId)),
+          residences: prev.residences.filter((res) => !existingRoomIdSet.has(res.roomId)),
+          assets: prev.assets.filter((a) => !existingRoomIdSet.has(a.roomId)),
+          roomHistories: prev.roomHistories.filter((h) => !existingRoomIdSet.has(h.roomId)),
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
+
+      beginWrite();
+      try {
+        const ops: Array<{ col: string; id: string }> = [
+          ...existingRooms.map((r) => ({ col: FIRESTORE_COLLECTIONS.rooms, id: r.id })),
+          ...invoiceIds.map((id) => ({ col: FIRESTORE_COLLECTIONS.invoices, id })),
+          ...resIds.map((id) => ({ col: FIRESTORE_COLLECTIONS.residents, id })),
+          ...assetIds.map((id) => ({ col: FIRESTORE_COLLECTIONS.assets, id })),
+          ...historyIds.map((id) => ({ col: FIRESTORE_COLLECTIONS.room_histories, id })),
+        ];
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+            batch.delete(doc(db, op.col, op.id));
+          }
+          await batch.commit();
+        }
+        endWrite();
+        showToast(`Đã xóa ${existingRooms.length} mục`);
+        return { ok: true, deletedCount: existingRooms.length };
+      } catch (err) {
+        dataRef.current = prevState;
+        setData(prevState);
+        endWrite(err);
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const deleteTenantEntriesBatch = useCallback(
+    async (
+      entries: Array<{
+        roomId: string;
+        memberId?: string;
+        fullName: string;
+        phone?: string;
+        residenceId?: string | null;
+      }>
+    ): Promise<{ ok: boolean; deletedCount: number; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: 'Chỉ tài khoản quản trị mới có quyền xóa hàng loạt.',
+        };
+      }
+      if (entries.length === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+
+      const norm = (s?: string | null) =>
+        (s || '').normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
+      const entriesByRoom = new Map<string, typeof entries>();
+      entries.forEach((e) => {
+        if (!e.roomId) return;
+        const arr = entriesByRoom.get(e.roomId) || [];
+        arr.push(e);
+        entriesByRoom.set(e.roomId, arr);
+      });
+
+      const snapshot = dataRef.current;
+      const updatedRooms: Room[] = [];
+      const residenceIdsToDelete = new Set<string>();
+      let removedCount = 0;
+
+      entriesByRoom.forEach((roomEntries, roomId) => {
+        const targetRoom = snapshot.rooms.find((r) => r.id === roomId);
+        if (!targetRoom) return;
+
+        let nextMembers = [...(targetRoom.members || [])];
+        let nextTenantName = targetRoom.tenantName || '';
+        let nextTenantPhone = targetRoom.tenantPhone || '';
+        let touched = false;
+
+        roomEntries.forEach((entry) => {
+          if (entry.residenceId) {
+            residenceIdsToDelete.add(entry.residenceId);
+          }
+          const eName = norm(entry.fullName);
+          const ePhone = (entry.phone || '').replace(/\D/g, '');
+          const idx = nextMembers.findIndex((m) => {
+            if (entry.memberId && m.id === entry.memberId) return true;
+            const mName = norm(m.fullName);
+            const mPhone = (m.phone || '').replace(/\D/g, '');
+            if (eName && mName === eName && (!ePhone || !mPhone || mPhone === ePhone)) {
+              return true;
+            }
+            return false;
+          });
+          if (idx >= 0) {
+            nextMembers.splice(idx, 1);
+            removedCount += 1;
+            touched = true;
+          } else if (eName && norm(nextTenantName) === eName) {
+            nextTenantName = '';
+            nextTenantPhone = '';
+            removedCount += 1;
+            touched = true;
+          } else if (entry.residenceId) {
+            // Even if member record was only matched via residence
+            removedCount += 1;
+            touched = true;
+          }
+
+          if (eName && norm(nextTenantName) === eName) {
+            const rep = nextMembers.find((m) => m.isRepresentative) || nextMembers[0];
+            nextTenantName = rep ? rep.fullName : '';
+            nextTenantPhone = rep ? rep.phone || '' : '';
+          }
+        });
+
+        if (nextMembers.length > 0 && !nextMembers.some((m) => m.isRepresentative)) {
+          nextMembers = nextMembers.map((m, i) => ({
+            ...m,
+            isRepresentative: i === 0,
+          }));
+          if (!nextTenantName) {
+            nextTenantName = nextMembers[0].fullName || '';
+            nextTenantPhone = nextMembers[0].phone || '';
+          }
+        }
+
+        if (touched) {
+          updatedRooms.push(
+            stripUndefined({
+              ...targetRoom,
+              members: nextMembers,
+              tenantName: nextTenantName,
+              tenantPhone: nextTenantPhone,
+              occupants: nextMembers.length > 0 ? nextMembers.length : targetRoom.tenantName ? Math.max(0, targetRoom.occupants - roomEntries.length) : 0,
+            })
+          );
+        }
+      });
+
+      const validResIds = Array.from(residenceIdsToDelete).filter((id) =>
+        snapshot.residences.some((r) => r.id === id)
+      );
+      if (updatedRooms.length === 0 && validResIds.length === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+
+      const prevState = snapshot;
+      const updatedRoomMap = new Map(updatedRooms.map((r) => [r.id, r]));
+      const delResSet = new Set(validResIds);
+      setData((prev) => {
+        const nextState: WorkspaceData = {
+          ...prev,
+          rooms: prev.rooms.map((r) => updatedRoomMap.get(r.id) || r),
+          residences:
+            delResSet.size > 0
+              ? prev.residences.filter((r) => !delResSet.has(r.id))
+              : prev.residences,
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
+
+      beginWrite();
+      try {
+        const ops: Array<
+          | { kind: 'set'; col: string; id: string; payload: Record<string, unknown> }
+          | { kind: 'delete'; col: string; id: string }
+        > = [
+          ...updatedRooms.map((r) => ({
+            kind: 'set' as const,
+            col: FIRESTORE_COLLECTIONS.rooms,
+            id: r.id,
+            payload: stripUndefined({ ...r }),
+          })),
+          ...validResIds.map((id) => ({
+            kind: 'delete' as const,
+            col: FIRESTORE_COLLECTIONS.residents,
+            id,
+          })),
+        ];
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+            if (op.kind === 'set') {
+              batch.set(
+                doc(db, op.col, op.id),
+                { ...op.payload, _updatedAt: serverTimestamp() },
+                { merge: true }
+              );
+            } else {
+              batch.delete(doc(db, op.col, op.id));
+            }
+          }
+          await batch.commit();
+        }
+        endWrite();
+        const finalCount = removedCount > 0 ? removedCount : entries.length;
+        showToast(`Đã xóa ${finalCount} mục`);
+        return { ok: true, deletedCount: finalCount };
+      } catch (err) {
+        dataRef.current = prevState;
+        setData(prevState);
+        endWrite(err);
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const deleteResidencesBatch = useCallback(
+    async (
+      residenceIds: string[]
+    ): Promise<{ ok: boolean; deletedCount: number; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: 'Chỉ tài khoản quản trị mới có quyền xóa hàng loạt.',
+        };
+      }
+      const uniqueIds = Array.from(new Set(residenceIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return { ok: true, deletedCount: 0 };
+
+      const snapshot = dataRef.current;
+      const targetResList = snapshot.residences.filter((r) => uniqueIds.includes(r.id));
+      if (targetResList.length === 0) return { ok: true, deletedCount: 0 };
+      const delSet = new Set(targetResList.map((r) => r.id));
+
+      const roomUpdates = new Map<string, Room>();
+      targetResList.forEach((targetRes) => {
+        const baseRoom =
+          roomUpdates.get(targetRes.roomId) ||
+          snapshot.rooms.find((rm) => rm.id === targetRes.roomId);
+        if (baseRoom && (baseRoom.members || []).length > 0) {
+          const nextMembers = [...baseRoom.members];
+          const mIdx = findMatchingMemberForResidence(nextMembers, targetRes);
+          if (mIdx >= 0) {
+            nextMembers[mIdx] = stripUndefined({
+              ...nextMembers[mIdx],
+              residenceStatus: undefined,
+              residenceRegisteredDate: undefined,
+              residenceExpiryDate: undefined,
+            });
+            roomUpdates.set(
+              baseRoom.id,
+              stripUndefined({
+                ...baseRoom,
+                members: nextMembers,
+              })
+            );
+          }
+        }
+      });
+
+      const prevState = snapshot;
+      setData((prev) => {
+        const nextState: WorkspaceData = {
+          ...prev,
+          residences: prev.residences.filter((r) => !delSet.has(r.id)),
+          rooms:
+            roomUpdates.size > 0
+              ? prev.rooms.map((rm) => roomUpdates.get(rm.id) || rm)
+              : prev.rooms,
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
+
+      beginWrite();
+      try {
+        const ops: Array<
+          | { kind: 'delete'; col: string; id: string }
+          | { kind: 'set'; col: string; id: string; payload: Record<string, unknown> }
+        > = [
+          ...Array.from(delSet).map((id) => ({
+            kind: 'delete' as const,
+            col: FIRESTORE_COLLECTIONS.residents,
+            id,
+          })),
+          ...Array.from(roomUpdates.values()).map((rm) => ({
+            kind: 'set' as const,
+            col: FIRESTORE_COLLECTIONS.rooms,
+            id: rm.id,
+            payload: stripUndefined({ ...rm }),
+          })),
+        ];
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+            if (op.kind === 'delete') {
+              batch.delete(doc(db, op.col, op.id));
+            } else {
+              batch.set(
+                doc(db, op.col, op.id),
+                { ...op.payload, _updatedAt: serverTimestamp() },
+                { merge: true }
+              );
+            }
+          }
+          await batch.commit();
+        }
+        endWrite();
+        showToast(`Đã xóa ${delSet.size} mục`);
+        return { ok: true, deletedCount: delSet.size };
+      } catch (err) {
+        dataRef.current = prevState;
+        setData(prevState);
+        endWrite(err);
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const deleteAssetScopesBatch = useCallback(
+    async (
+      scopes: Array<{ scope: 'building' | 'room'; buildingId: string; roomId?: string }>
+    ): Promise<{ ok: boolean; deletedCount: number; deletedAssets: number; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          deletedAssets: 0,
+          error: 'Chỉ tài khoản quản trị mới có quyền xóa hàng loạt.',
+        };
+      }
+      if (scopes.length === 0) {
+        return { ok: true, deletedCount: 0, deletedAssets: 0 };
+      }
+      const buildingScopes = new Set(
+        scopes.filter((s) => s.scope === 'building').map((s) => s.buildingId)
+      );
+      const roomScopes = new Set(
+        scopes.filter((s) => s.scope === 'room' && s.roomId).map((s) => s.roomId!)
+      );
+
+      const snapshot = dataRef.current;
+      const assetsToDelete = snapshot.assets.filter((a) =>
+        a.scope === 'building'
+          ? buildingScopes.has(a.buildingId)
+          : Boolean(a.roomId && roomScopes.has(a.roomId))
+      );
+      const assetIdSet = new Set(assetsToDelete.map((a) => a.id));
+
+      if (assetIdSet.size === 0) {
+        showToast(`Đã xóa 0 tài sản (các mục đã chọn chưa có thiết bị)`);
+        return { ok: true, deletedCount: scopes.length, deletedAssets: 0 };
+      }
+
+      const prevState = snapshot;
+      setData((prev) => {
+        const nextState: WorkspaceData = {
+          ...prev,
+          assets: prev.assets.filter((a) => !assetIdSet.has(a.id)),
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
+
+      beginWrite();
+      try {
+        const ids = Array.from(assetIdSet);
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const id of ids.slice(i, i + CHUNK_SIZE)) {
+            batch.delete(doc(db, FIRESTORE_COLLECTIONS.assets, id));
+          }
+          await batch.commit();
+        }
+        endWrite();
+        showToast(`Đã xóa ${scopes.length} mục`);
+        return { ok: true, deletedCount: scopes.length, deletedAssets: ids.length };
+      } catch (err) {
+        dataRef.current = prevState;
+        setData(prevState);
+        endWrite(err);
+        return {
+          ok: false,
+          deletedCount: 0,
+          deletedAssets: 0,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const deleteArchiveDocumentsBatch = useCallback(
+    async (
+      docIds: string[]
+    ): Promise<{ ok: boolean; deletedCount: number; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: 'Chỉ tài khoản quản trị mới có quyền xóa hàng loạt.',
+        };
+      }
+      const uniqueIds = Array.from(new Set(docIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return { ok: true, deletedCount: 0 };
+
+      const snapshot = dataRef.current;
+      const targets = snapshot.documents.filter((d) => uniqueIds.includes(d.id));
+      if (targets.length === 0) return { ok: true, deletedCount: 0 };
+      const delSet = new Set(targets.map((d) => d.id));
+
+      const prevState = snapshot;
+      setData((prev) => {
+        const nextState: WorkspaceData = {
+          ...prev,
+          documents: prev.documents.filter((d) => !delSet.has(d.id)),
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
+      targets.forEach((t) => {
+        if (t.localFileKey) void deleteLocalFileData(t.localFileKey);
+      });
+
+      beginWrite();
+      try {
+        const ids = Array.from(delSet);
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const id of ids.slice(i, i + CHUNK_SIZE)) {
+            batch.delete(doc(db, FIRESTORE_COLLECTIONS.documents, id));
+          }
+          await batch.commit();
+        }
+        endWrite();
+        showToast(`Đã xóa ${ids.length} mục`);
+        return { ok: true, deletedCount: ids.length };
+      } catch (err) {
+        dataRef.current = prevState;
+        setData(prevState);
+        endWrite(err);
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const deleteMaintenanceReportsBatch = useCallback(
+    async (
+      reportIds: string[]
+    ): Promise<{ ok: boolean; deletedCount: number; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: 'Chỉ tài khoản quản trị mới có quyền xóa hàng loạt.',
+        };
+      }
+      const uniqueIds = Array.from(new Set(reportIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return { ok: true, deletedCount: 0 };
+
+      const snapshot = dataRef.current;
+      const targets = snapshot.maintenanceReports.filter((r) => uniqueIds.includes(r.id));
+      if (targets.length === 0) return { ok: true, deletedCount: 0 };
+      const delReportSet = new Set(targets.map((r) => r.id));
+
+      const linkedExpenseIdSet = new Set<string>();
+      targets.forEach((target) => {
+        const fixedId = target.expenseId || buildMaintenanceExpenseId(target.id);
+        snapshot.expenses.forEach((exp) => {
+          if (exp.id === fixedId || exp.sourceReportId === target.id) {
+            linkedExpenseIdSet.add(exp.id);
+          }
+        });
+      });
+
+      const prevState = snapshot;
+      setData((prev) => {
+        const nextState: WorkspaceData = {
+          ...prev,
+          maintenanceReports: prev.maintenanceReports.filter((r) => !delReportSet.has(r.id)),
+          expenses:
+            linkedExpenseIdSet.size > 0
+              ? prev.expenses.filter((e) => !linkedExpenseIdSet.has(e.id))
+              : prev.expenses,
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
+
+      beginWrite();
+      try {
+        const ops: Array<{ col: string; id: string }> = [
+          ...Array.from(delReportSet).map((id) => ({
+            col: FIRESTORE_COLLECTIONS.maintenance_reports,
+            id,
+          })),
+          ...Array.from(linkedExpenseIdSet).map((id) => ({
+            col: FIRESTORE_COLLECTIONS.expenses,
+            id,
+          })),
+        ];
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+            batch.delete(doc(db, op.col, op.id));
+          }
+          await batch.commit();
+        }
+        endWrite();
+        showToast(`Đã xóa ${delReportSet.size} mục`);
+        return { ok: true, deletedCount: delReportSet.size };
+      } catch (err) {
+        dataRef.current = prevState;
+        setData(prevState);
+        endWrite(err);
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
   return (
     <StoreContext.Provider
       value={{
@@ -9950,6 +10562,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         updateRoomResidenceExpiry,
         updateRoomBilling,
         deleteRoom,
+        deleteRoomsBatch,
+        deleteTenantEntriesBatch,
         reorderRoomsLayout,
         batchUpdateRoomBilling,
         checkoutRoom,
@@ -9972,14 +10586,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         completeResidenceAlert,
         renewRoomContract,
         deleteResidence,
+        deleteResidencesBatch,
         saveAsset,
         saveAssetsBatch,
         updateAssetCondition,
         deleteAsset,
+        deleteAssetScopesBatch,
         copyRoomAssetsBatch,
         saveArchiveDocument,
         saveArchiveDocumentsBatch,
         deleteArchiveDocument,
+        deleteArchiveDocumentsBatch,
         saveBuildingShareholders,
         saveShareholderMonthlyReport,
         toggleShareholderPayout,
@@ -9988,6 +10605,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         saveMaintenanceReport,
         updateMaintenanceReportStatus,
         deleteMaintenanceReport,
+        deleteMaintenanceReportsBatch,
         syncExistingTenantAccounts,
         mergeDuplicateTenantAccounts,
       }}

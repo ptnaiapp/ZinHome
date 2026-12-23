@@ -27,13 +27,21 @@ import {
   findMatchingResidenceForMember,
   getEffectiveBuildingDistrict,
   getResidenceContractRefs,
+  isAdminOrSuperAdmin,
   normalizeLicensePlate,
   normalizePhoneDigits,
 } from '../types';
 import { RoomModalTab } from '../components/RoomActionModal';
 import { AddTenantModal, AddedTenantInfo } from '../components/AddTenantModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
+import { BulkDeleteConfirmModal } from '../components/BulkDeleteConfirmModal';
 import { ViewModeIconToggle } from '../components/ViewModeIconToggle';
+import {
+  BulkSelectionBar,
+  ItemCheckbox,
+  SelectAllToggleButton,
+} from '../components/BulkSelectionBar';
+import { ExcelColumnDef, exportToExcelXlsx } from '../lib/excelExport';
 import { TenantsVehicleFilter, updatePersistedNavState } from '../lib/navStatePersistence';
 
 interface TenantsPageProps {
@@ -384,8 +392,18 @@ export function TenantsPage({
   onOpenRoom,
   onOpenResidence,
 }: TenantsPageProps) {
-  const { activeAccount, buildings, rooms, residences, activePermissions, showToast } = useStore();
+  const {
+    activeAccount,
+    buildings,
+    rooms,
+    residences,
+    activePermissions,
+    saveRoom,
+    deleteTenantEntriesBatch,
+    showToast,
+  } = useStore();
 
+  const isAdmin = isAdminOrSuperAdmin(activeAccount);
   const canEditMembers = activePermissions.rooms.editMembers;
 
   const colStorageKey = useMemo(
@@ -397,6 +415,9 @@ export function TenantsPage({
     loadVisibleTenantCols(colStorageKey)
   );
   const [showColPicker, setShowColPicker] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const colPickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -750,9 +771,27 @@ export function TenantsPage({
           </div>
         )}
 
-        {/* Row 3: Count/filter summary + icon-only view mode toggle at right */}
+        {/* Row 3: Select All + Count/filter summary + icon-only view mode toggle at right */}
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
+            <SelectAllToggleButton
+              allSelected={
+                filteredTenants.length > 0 && filteredTenants.every((t) => selectedIds.has(t.id))
+              }
+              totalCount={filteredTenants.length}
+              selectedCount={filteredTenants.filter((t) => selectedIds.has(t.id)).length}
+              onToggle={() => {
+                const allSel =
+                  filteredTenants.length > 0 &&
+                  filteredTenants.every((t) => selectedIds.has(t.id));
+                setSelectedIds((prev) => {
+                  const next = new Set(prev);
+                  if (allSel) filteredTenants.forEach((t) => next.delete(t.id));
+                  else filteredTenants.forEach((t) => next.add(t.id));
+                  return next;
+                });
+              }}
+            />
             {vehicleFilter === 'with_vehicle' ? (
               <button
                 type="button"
@@ -764,7 +803,7 @@ export function TenantsPage({
                 <X className="w-3 h-3 shrink-0" />
               </button>
             ) : (
-              <span className="text-xs text-slate-500 font-medium truncate">
+              <span className="hidden sm:inline text-xs text-slate-500 font-medium truncate">
                 Hiển thị <strong className="text-[#0F292E] tabular-nums">{filteredTenants.length}</strong> người thuê
               </span>
             )}
@@ -900,6 +939,82 @@ export function TenantsPage({
         </div>
       </div>
 
+      {/* Bulk Action Bar */}
+      <BulkSelectionBar
+        selectedCount={filteredTenants.filter((t) => selectedIds.has(t.id)).length}
+        subtitle="Lưu nhanh đồng bộ phòng/khách thuê lên Cloud hoặc xuất Excel"
+        saving={bulkSaving}
+        showSave={canEditMembers}
+        showDelete={isAdmin}
+        onClear={() => setSelectedIds(new Set())}
+        onDeleteSelected={() => setBulkDeleteOpen(true)}
+        onQuickSave={async () => {
+          const targets = filteredTenants.filter((t) => selectedIds.has(t.id));
+          if (targets.length === 0 || bulkSaving) return;
+          const uniqueRooms = Array.from(
+            new Map(targets.map((t) => [t.room.id, t.room])).values()
+          );
+          setBulkSaving(true);
+          try {
+            for (const rm of uniqueRooms) {
+              await saveRoom(rm, false);
+            }
+            setSelectedIds(new Set());
+            showToast(`Đã lưu nhanh & đồng bộ ${uniqueRooms.length} phòng khách thuê lên Cloud.`);
+          } finally {
+            setBulkSaving(false);
+          }
+        }}
+        onExportExcel={() => {
+          const targets = filteredTenants.filter((t) => selectedIds.has(t.id));
+          if (targets.length === 0) return;
+          const cols: ExcelColumnDef<TenantEntry>[] = [
+            { key: 'fullName', header: 'Họ tên', getValue: (t) => t.fullName, width: 24 },
+            { key: 'rep', header: 'Đại diện', getValue: (t) => (t.isRepresentative ? 'Có' : ''), width: 10 },
+          ];
+          if (visibleColsSet.has('roomBuilding') || viewMode === 'cards') {
+            cols.push({
+              key: 'roomBuilding',
+              header: 'Phòng / Tòa',
+              getValue: (t) => `P.${t.room.code} · ${t.buildingName.replace('Zin Home — ', '')}`,
+              width: 22,
+            });
+          }
+          if (visibleColsSet.has('phone') || viewMode === 'cards') {
+            cols.push({ key: 'phone', header: 'SĐT', getValue: (t) => t.phone || '', width: 14 });
+          }
+          if (visibleColsSet.has('vehicle') || viewMode === 'cards') {
+            cols.push({
+              key: 'vehicle',
+              header: 'Xe / Biển số',
+              getValue: (t) =>
+                t.hasVehicle
+                  ? `${t.vehicleType}${t.licensePlate ? ` · ${t.licensePlate}` : ''}`
+                  : 'Không có xe',
+              width: 22,
+            });
+          }
+          if (visibleColsSet.has('residence') || viewMode === 'cards') {
+            cols.push({
+              key: 'residence',
+              header: 'Tạm trú',
+              getValue: (t) =>
+                t.residenceStatus === 'none'
+                  ? 'Chưa khai báo tạm trú'
+                  : RESIDENCE_STATUS_LABELS[t.residenceStatus],
+              width: 20,
+            });
+          }
+          const res = exportToExcelXlsx({
+            rows: targets,
+            columns: cols,
+            sheetName: 'NguoiThue',
+            filePrefix: 'zinhome-nguoi-thue',
+          });
+          if (res.ok) showToast(`Đã xuất ${res.rowCount} người thuê ra file ${res.fileName}`);
+        }}
+      />
+
       {/* Tenant Directory Cards / Grid */}
       {filteredTenants.length === 0 ? (
         <div className="zin-card p-8 sm:p-10 text-center space-y-3">
@@ -973,6 +1088,7 @@ export function TenantsPage({
                 ? 'Chưa khai báo'
                 : RESIDENCE_STATUS_LABELS[tenant.residenceStatus];
 
+            const isSelected = selectedIds.has(tenant.id);
             return (
               <article
                 key={tenant.id}
@@ -985,14 +1101,29 @@ export function TenantsPage({
                     onOpenRoom(tenant.room.id, 'members');
                   }
                 }}
-                className="zin-card p-2.5 sm:p-3 flex flex-col justify-between gap-2 min-w-0 max-w-full overflow-hidden cursor-pointer hover:border-[#0FA9B3]/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
+                className={`zin-card p-2.5 sm:p-3 flex flex-col justify-between gap-2 min-w-0 max-w-full overflow-hidden cursor-pointer hover:border-[#0FA9B3]/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3] ${
+                  isSelected ? 'bg-[#E6F7F8]/45 border-[#0FA9B3] ring-1 ring-[#0FA9B3]/30' : ''
+                }`}
               >
                 <div className="space-y-1 min-w-0">
                   {/* Name + Representative */}
-                  <div className="flex items-center gap-1 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <ItemCheckbox
+                      checked={isSelected}
+                      onToggle={(e) => {
+                        e.stopPropagation();
+                        setSelectedIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(tenant.id)) next.delete(tenant.id);
+                          else next.add(tenant.id);
+                          return next;
+                        });
+                      }}
+                      ariaLabel={`Chọn ${tenant.fullName}`}
+                    />
                     <h3
                       title={tenant.fullName}
-                      className="text-xs sm:text-sm font-bold text-[#0F292E] truncate leading-tight min-w-0"
+                      className="text-xs sm:text-sm font-bold text-[#0F292E] truncate leading-tight min-w-0 flex-1"
                     >
                       {tenant.fullName}
                     </h3>
@@ -1140,6 +1271,7 @@ export function TenantsPage({
           <div className="w-full max-w-full overflow-x-auto max-h-[70vh] overflow-y-auto">
             <table className={`w-full table-fixed border-collapse text-left text-xs ${tableMinWidthClass}`}>
               <colgroup>
+                <col className="w-[34px]" />
                 <col className="w-[132px] sm:w-[164px]" />
                 {TENANT_COLUMNS.map((col) =>
                   visibleColsSet.has(col.key) ? (
@@ -1151,7 +1283,30 @@ export function TenantsPage({
                 <tr className="bg-[#E6F7F8] text-[#0F292E] text-[11px]">
                   <th
                     scope="col"
-                    className="sticky left-0 top-0 z-30 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.10)] px-1.5 sm:px-2 py-2 font-bold whitespace-nowrap"
+                    className="sticky left-0 top-0 z-30 bg-[#E6F7F8] border border-[#C6E6EA] px-1.5 py-2 text-center"
+                  >
+                    <ItemCheckbox
+                      checked={
+                        filteredTenants.length > 0 &&
+                        filteredTenants.every((t) => selectedIds.has(t.id))
+                      }
+                      onToggle={() => {
+                        const allSel =
+                          filteredTenants.length > 0 &&
+                          filteredTenants.every((t) => selectedIds.has(t.id));
+                        setSelectedIds((prev) => {
+                          const next = new Set(prev);
+                          if (allSel) filteredTenants.forEach((t) => next.delete(t.id));
+                          else filteredTenants.forEach((t) => next.add(t.id));
+                          return next;
+                        });
+                      }}
+                      ariaLabel="Chọn tất cả người thuê"
+                    />
+                  </th>
+                  <th
+                    scope="col"
+                    className="sticky left-[34px] top-0 z-30 bg-[#E6F7F8] border border-[#C6E6EA] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.10)] px-1.5 sm:px-2 py-2 font-bold whitespace-nowrap"
                   >
                     Họ tên
                   </th>
@@ -1209,14 +1364,44 @@ export function TenantsPage({
                       ? 'Chưa khai báo'
                       : RESIDENCE_STATUS_LABELS[tenant.residenceStatus];
 
+                  const isSelected = selectedIds.has(tenant.id);
                   return (
                     <tr
                       key={tenant.id}
                       onClick={() => onOpenRoom(tenant.room.id, 'members')}
-                      className="group odd:bg-white even:bg-[#F9FCFD] hover:bg-[#EDF8F9] transition-colors cursor-pointer"
+                      className={`group transition-colors cursor-pointer ${
+                        isSelected ? 'bg-[#E6F7F8]/60' : 'odd:bg-white even:bg-[#F9FCFD] hover:bg-[#EDF8F9]'
+                      }`}
                     >
+                      <td
+                        className={`sticky left-0 z-10 border border-[#D9EFF1] px-1.5 py-1.5 text-center align-middle ${
+                          isSelected
+                            ? 'bg-[#E6F7F8]'
+                            : 'bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9]'
+                        }`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <ItemCheckbox
+                          checked={isSelected}
+                          onToggle={() =>
+                            setSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(tenant.id)) next.delete(tenant.id);
+                              else next.add(tenant.id);
+                              return next;
+                            })
+                          }
+                          ariaLabel={`Chọn ${tenant.fullName}`}
+                        />
+                      </td>
                       {/* Họ tên + Đại diện (Always visible & sticky left) */}
-                      <td className="sticky left-0 z-10 bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9] border border-[#D9EFF1] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.06)] px-1.5 sm:px-2 py-1.5 align-middle min-w-0">
+                      <td
+                        className={`sticky left-[34px] z-10 border border-[#D9EFF1] shadow-[2px_0_6px_-2px_rgba(15,41,46,0.06)] px-1.5 sm:px-2 py-1.5 align-middle min-w-0 ${
+                          isSelected
+                            ? 'bg-[#E6F7F8]'
+                            : 'bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9]'
+                        }`}
+                      >
                         <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-1 min-w-0">
                           <span
                             title={tenant.fullName}
@@ -1391,6 +1576,40 @@ export function TenantsPage({
           onClose={() => setShowAddTenant(false)}
         />
       )}
+
+      {/* Bulk Delete Confirm Modal (Admin+) */}
+      <BulkDeleteConfirmModal
+        open={bulkDeleteOpen && isAdmin}
+        title="Xác nhận xóa người thuê đã chọn"
+        entityLabel="người thuê"
+        items={filteredTenants
+          .filter((t) => selectedIds.has(t.id))
+          .map((t) => ({
+            id: t.id,
+            label: t.fullName,
+            sublabel: `P.${t.room.code} · ${t.buildingName.replace('Zin Home — ', '')}`,
+          }))}
+        note="Thành viên đã chọn sẽ bị gỡ khỏi danh sách phòng và hồ sơ tạm trú liên kết (nếu có) sẽ bị xóa khỏi hệ thống."
+        onClose={() => setBulkDeleteOpen(false)}
+        onConfirm={async () => {
+          const targets = filteredTenants.filter((t) => selectedIds.has(t.id));
+          if (targets.length === 0) return;
+          const res = await deleteTenantEntriesBatch(
+            targets.map((t) => ({
+              roomId: t.room.id,
+              memberId: t.memberId,
+              fullName: t.fullName,
+              phone: t.phone,
+              residenceId: t.residenceId,
+            }))
+          );
+          if (!res.ok) {
+            throw new Error(res.error || 'Không thể xóa người thuê đã chọn.');
+          }
+          setSelectedIds(new Set());
+          setBulkDeleteOpen(false);
+        }}
+      />
     </div>
   );
 }

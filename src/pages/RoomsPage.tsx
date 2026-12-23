@@ -48,6 +48,7 @@ import {
   getResidenceWarning,
   getRoomBillingDueInfo,
   getRoomSeoAvailability,
+  isAdminOrSuperAdmin,
   normalizeBillingDay,
   parseDotNumberInput,
   parseFloorNameInput,
@@ -58,7 +59,14 @@ import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
 import { BuildingDetailModal, BuildingDetailTab } from '../components/BuildingDetailModal';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { ConfirmDeleteModal, useConfirmDelete } from '../components/ConfirmDeleteModal';
+import { BulkDeleteConfirmModal } from '../components/BulkDeleteConfirmModal';
 import { ViewModeIconToggle } from '../components/ViewModeIconToggle';
+import {
+  BulkSelectionBar,
+  ItemCheckbox,
+  SelectAllToggleButton,
+} from '../components/BulkSelectionBar';
+import { ExcelColumnDef, exportToExcelXlsx } from '../lib/excelExport';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -361,11 +369,13 @@ export function RoomsPage({
     saveRoom,
     quickToggleRoomSeo,
     deleteRoom,
+    deleteRoomsBatch,
     reorderRoomsLayout,
     showToast,
   } = useStore();
   const { requestDelete, requestConfirm } = useConfirmDelete();
 
+  const isAdmin = isAdminOrSuperAdmin(activeAccount);
   const canViewBuildings = activePermissions.buildings.view;
   const canEditBuilding = activePermissions.buildings.edit;
   const canCreateRoom = activePermissions.rooms.create;
@@ -399,6 +409,9 @@ export function RoomsPage({
   const [visibleRoomCols, setVisibleRoomCols] = useState<RoomTableColumnKey[]>(() =>
     loadVisibleRoomCols(getRoomsColsStorageKey(activeAccount?.id || activeAccount?.username))
   );
+  const [selectedRoomIds, setSelectedRoomIds] = useState<Set<string>>(new Set());
+  const [bulkSavingRooms, setBulkSavingRooms] = useState(false);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [showColPicker, setShowColPicker] = useState(false);
   const colPickerRef = useRef<HTMLDivElement>(null);
 
@@ -1820,21 +1833,39 @@ export function RoomsPage({
             isSortMode ? 'pointer-events-none' : ''
           }`}
         >
-          <div className="flex items-baseline gap-1 min-w-0 overflow-hidden">
-            <span
-              className={`${
-                compactMobile ? 'text-[10px] sm:text-xs' : 'text-[11px] sm:text-xs'
-              } font-extrabold text-[#0F292E] leading-none truncate`}
-            >
-              {room.code}
-            </span>
-            <span
-              className={`${
-                compactMobile ? 'text-[8.5px] sm:text-[11px]' : 'text-[9.5px] sm:text-[11px]'
-              } font-bold text-slate-600 leading-none whitespace-nowrap shrink-0 tabular-nums`}
-            >
-              {formatCompactRent(room.rentPrice)}
-            </span>
+          <div className="flex items-center gap-1 min-w-0 overflow-hidden">
+            {!isSortMode && (
+              <ItemCheckbox
+                checked={selectedRoomIds.has(room.id)}
+                onToggle={(e) => {
+                  e.stopPropagation();
+                  setSelectedRoomIds((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(room.id)) next.delete(room.id);
+                    else next.add(room.id);
+                    return next;
+                  });
+                }}
+                ariaLabel={`Chọn phòng ${room.code}`}
+                className="shrink-0"
+              />
+            )}
+            <div className="flex items-baseline gap-1 min-w-0 overflow-hidden">
+              <span
+                className={`${
+                  compactMobile ? 'text-[10px] sm:text-xs' : 'text-[11px] sm:text-xs'
+                } font-extrabold text-[#0F292E] leading-none truncate`}
+              >
+                {room.code}
+              </span>
+              <span
+                className={`${
+                  compactMobile ? 'text-[8.5px] sm:text-[11px]' : 'text-[9.5px] sm:text-[11px]'
+                } font-bold text-slate-600 leading-none whitespace-nowrap shrink-0 tabular-nums`}
+              >
+                {formatCompactRent(room.rentPrice)}
+              </span>
+            </div>
           </div>
           {isSortMode ? (
             <GripVertical className="w-3 h-3 text-[#F59E0B] shrink-0" />
@@ -2439,12 +2470,28 @@ export function RoomsPage({
             <div className="xl:col-span-8 space-y-2.5 min-w-0 max-w-full">
               {/* Shared Display Count + Icon-Only View Toggle (Ô / Lưới) + Column Picker */}
               <div className="flex items-center justify-between gap-2 px-3 py-2 sm:px-3.5 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-xs font-bold text-[#0F292E] whitespace-nowrap tabular-nums">
-                    Hiển thị {filteredRooms.length} phòng
-                  </span>
-                  <span className="hidden sm:inline text-[11px] text-slate-500 truncate">
-                    · {activeBuilding.name}
+                <div className="flex items-center gap-2 min-w-0">
+                  <SelectAllToggleButton
+                    allSelected={
+                      filteredRooms.length > 0 &&
+                      filteredRooms.every((r) => selectedRoomIds.has(r.id))
+                    }
+                    totalCount={filteredRooms.length}
+                    selectedCount={filteredRooms.filter((r) => selectedRoomIds.has(r.id)).length}
+                    onToggle={() => {
+                      const allSel =
+                        filteredRooms.length > 0 &&
+                        filteredRooms.every((r) => selectedRoomIds.has(r.id));
+                      setSelectedRoomIds((prev) => {
+                        const next = new Set(prev);
+                        if (allSel) filteredRooms.forEach((r) => next.delete(r.id));
+                        else filteredRooms.forEach((r) => next.add(r.id));
+                        return next;
+                      });
+                    }}
+                  />
+                  <span className="hidden sm:inline text-xs font-bold text-[#0F292E] whitespace-nowrap tabular-nums">
+                    {filteredRooms.length} phòng
                   </span>
                 </div>
 
@@ -2581,6 +2628,116 @@ export function RoomsPage({
                 </div>
               </div>
 
+              <BulkSelectionBar
+                selectedCount={filteredRooms.filter((r) => selectedRoomIds.has(r.id)).length}
+                subtitle="Lưu nhanh đồng bộ phòng lên Cloud hoặc xuất file Excel"
+                saving={bulkSavingRooms}
+                showSave={canEditRoom}
+                showDelete={isAdmin}
+                onClear={() => setSelectedRoomIds(new Set())}
+                onDeleteSelected={() => setBulkDeleteOpen(true)}
+                onQuickSave={async () => {
+                  const targets = filteredRooms.filter((r) => selectedRoomIds.has(r.id));
+                  if (targets.length === 0 || bulkSavingRooms) return;
+                  setBulkSavingRooms(true);
+                  try {
+                    for (const rm of targets) {
+                      await saveRoom(rm, false);
+                    }
+                    setSelectedRoomIds(new Set());
+                    showToast(`Đã lưu nhanh & đồng bộ ${targets.length} phòng lên Cloud.`);
+                  } finally {
+                    setBulkSavingRooms(false);
+                  }
+                }}
+                onExportExcel={() => {
+                  const targets = filteredRooms.filter((r) => selectedRoomIds.has(r.id));
+                  if (targets.length === 0) return;
+                  const cols: ExcelColumnDef<Room>[] = [
+                    { key: 'code', header: 'Phòng', getValue: (r) => r.code, width: 14 },
+                    { key: 'area', header: 'Diện tích (m²)', getValue: (r) => r.area || '', width: 14 },
+                  ];
+                  if (visibleRoomColsSet.has('floor') || roomsViewMode === 'tiles') {
+                    cols.push({
+                      key: 'floor',
+                      header: 'Tầng',
+                      getValue: (r) => {
+                        const floorNum = Math.max(0, Math.round(Number(r.floor) || 0));
+                        return (
+                          buildingFloorConfigs.find((f) => f.floor === floorNum)?.name ||
+                          getDefaultFloorLabel(floorNum)
+                        );
+                      },
+                      width: 14,
+                    });
+                  }
+                  if (visibleRoomColsSet.has('status') || roomsViewMode === 'tiles') {
+                    cols.push({
+                      key: 'status',
+                      header: 'Trạng thái',
+                      getValue: (r) =>
+                        getFloorPlanTileVisual(r, activeBuilding.defaultBillingDay).statusLabel,
+                      width: 16,
+                    });
+                  }
+                  if (visibleRoomColsSet.has('rent') || roomsViewMode === 'tiles') {
+                    cols.push({
+                      key: 'rent',
+                      header: 'Giá thuê (₫)',
+                      getValue: (r) => r.rentPrice,
+                      width: 15,
+                    });
+                  }
+                  if (visibleRoomColsSet.has('promo') || roomsViewMode === 'tiles') {
+                    cols.push({
+                      key: 'promo',
+                      header: 'Giá giảm (₫)',
+                      getValue: (r) => (r.promoRentAmount && r.promoRentAmount > 0 ? r.promoRentAmount : ''),
+                      width: 15,
+                    });
+                  }
+                  if (visibleRoomColsSet.has('deposit') || roomsViewMode === 'tiles') {
+                    cols.push({
+                      key: 'deposit',
+                      header: 'Tiền cọc (₫)',
+                      getValue: (r) => r.depositAmount || '',
+                      width: 15,
+                    });
+                  }
+                  if (visibleRoomColsSet.has('tenant') || roomsViewMode === 'tiles') {
+                    cols.push({
+                      key: 'tenant',
+                      header: 'Khách thuê',
+                      getValue: (r) => (r.status === 'vacant' ? '' : r.tenantName || ''),
+                      width: 22,
+                    });
+                  }
+                  if (visibleRoomColsSet.has('occupants') || roomsViewMode === 'tiles') {
+                    cols.push({
+                      key: 'occupants',
+                      header: 'Số người',
+                      getValue: (r) => (r.status === 'vacant' ? 0 : getEffectiveOccupants(r)),
+                      width: 10,
+                    });
+                  }
+                  if (visibleRoomColsSet.has('billingDay') || roomsViewMode === 'tiles') {
+                    cols.push({
+                      key: 'billingDay',
+                      header: 'Ngày thu',
+                      getValue: (r) => `Ngày ${normalizeBillingDay(r.billingDay ?? activeBuilding.defaultBillingDay ?? 5)}`,
+                      width: 12,
+                    });
+                  }
+                  const res = exportToExcelXlsx({
+                    rows: targets,
+                    columns: cols,
+                    sheetName: 'SoDoPhong',
+                    filePrefix: `zinhome-so-do-phong-${activeBuilding.name.replace('Zin Home — ', '')}`,
+                  });
+                  if (res.ok) showToast(`Đã xuất ${res.rowCount} phòng ra file ${res.fileName}`);
+                }}
+              />
+
               {roomsViewMode === 'grid' ? (
                 <div className="rounded-2xl border border-[#B2E5E8] bg-white overflow-hidden min-w-0 max-w-full">
 
@@ -2603,6 +2760,7 @@ export function RoomsPage({
                         className={`w-full table-fixed border-collapse text-left text-xs ${roomsTableMinWidthClass}`}
                       >
                         <colgroup>
+                          <col className="w-[34px]" />
                           <col className="w-[92px] sm:w-[108px]" />
                           {ROOM_TABLE_COLUMNS.map((col) =>
                             visibleRoomColsSet.has(col.key) ? (
@@ -2612,7 +2770,27 @@ export function RoomsPage({
                         </colgroup>
                         <thead className="sticky top-0 z-20 bg-[#0F292E] text-white">
                           <tr>
-                            <th className="sticky left-0 top-0 z-30 bg-[#0F292E] border-b border-r border-white/15 px-1.5 py-2 text-[11px] font-bold whitespace-nowrap">
+                            <th className="sticky left-0 top-0 z-30 bg-[#0F292E] border-b border-r border-white/15 px-1.5 py-2 text-center">
+                              <ItemCheckbox
+                                checked={
+                                  filteredRooms.length > 0 &&
+                                  filteredRooms.every((r) => selectedRoomIds.has(r.id))
+                                }
+                                onToggle={() => {
+                                  const allSel =
+                                    filteredRooms.length > 0 &&
+                                    filteredRooms.every((r) => selectedRoomIds.has(r.id));
+                                  setSelectedRoomIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (allSel) filteredRooms.forEach((r) => next.delete(r.id));
+                                    else filteredRooms.forEach((r) => next.add(r.id));
+                                    return next;
+                                  });
+                                }}
+                                ariaLabel="Chọn tất cả phòng"
+                              />
+                            </th>
+                            <th className="sticky left-[34px] top-0 z-30 bg-[#0F292E] border-b border-r border-white/15 px-1.5 py-2 text-[11px] font-bold whitespace-nowrap">
                               Phòng
                             </th>
                             {ROOM_TABLE_COLUMNS.map((col) =>
@@ -2678,15 +2856,47 @@ export function RoomsPage({
                               Math.round(Number(room.depositAmount) || 0)
                             );
 
+                            const isSelected = selectedRoomIds.has(room.id);
                             return (
                               <tr
                                 key={room.id}
                                 onClick={() =>
                                   setActiveRoomModal({ roomId: room.id, tab: 'edit' })
                                 }
-                                className="group even:bg-[#F9FCFD] hover:bg-[#EDF8F9] cursor-pointer transition-colors"
+                                className={`group cursor-pointer transition-colors ${
+                                  isSelected
+                                    ? 'bg-[#E6F7F8]/60'
+                                    : 'even:bg-[#F9FCFD] hover:bg-[#EDF8F9]'
+                                }`}
                               >
-                                <td className="sticky left-0 z-10 bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9] border-r border-[#D9EFF1] px-1.5 py-2 align-middle">
+                                <td
+                                  className={`sticky left-0 z-10 border-r border-[#D9EFF1] px-1.5 py-2 text-center align-middle ${
+                                    isSelected
+                                      ? 'bg-[#E6F7F8]'
+                                      : 'bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9]'
+                                  }`}
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <ItemCheckbox
+                                    checked={isSelected}
+                                    onToggle={() =>
+                                      setSelectedRoomIds((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(room.id)) next.delete(room.id);
+                                        else next.add(room.id);
+                                        return next;
+                                      })
+                                    }
+                                    ariaLabel={`Chọn phòng ${room.code}`}
+                                  />
+                                </td>
+                                <td
+                                  className={`sticky left-[34px] z-10 border-r border-[#D9EFF1] px-1.5 py-2 align-middle ${
+                                    isSelected
+                                      ? 'bg-[#E6F7F8]'
+                                      : 'bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9]'
+                                  }`}
+                                >
                                   <div className="flex flex-col min-w-0 leading-tight">
                                     <span className="font-bold text-[#0F292E] truncate tabular-nums">
                                       {room.code}
@@ -4094,6 +4304,34 @@ export function RoomsPage({
           onClose={() => setBuildingConfigTab(null)}
         />
       )}
+
+      {/* Bulk Delete Confirm Modal (Admin+) */}
+      <BulkDeleteConfirmModal
+        open={bulkDeleteOpen && isAdmin}
+        title="Xác nhận xóa phòng đã chọn"
+        entityLabel="phòng"
+        items={filteredRooms
+          .filter((r) => selectedRoomIds.has(r.id))
+          .map((r) => ({
+            id: r.id,
+            label: r.code,
+            sublabel: `${activeBuilding?.name.replace('Zin Home — ', '') || 'Zin Home'}${
+              r.status !== 'vacant' && r.tenantName ? ` · ${r.tenantName}` : ' · Phòng trống'
+            }`,
+          }))}
+        note="Xóa phòng sẽ đồng thời xóa toàn bộ hóa đơn, hồ sơ tạm trú, tài sản và lịch sử gắn với các phòng này."
+        onClose={() => setBulkDeleteOpen(false)}
+        onConfirm={async () => {
+          const targets = filteredRooms.filter((r) => selectedRoomIds.has(r.id));
+          if (targets.length === 0) return;
+          const res = await deleteRoomsBatch(targets.map((r) => r.id));
+          if (!res.ok) {
+            throw new Error(res.error || 'Không thể xóa các phòng đã chọn.');
+          }
+          setSelectedRoomIds(new Set());
+          setBulkDeleteOpen(false);
+        }}
+      />
     </div>
   );
 }

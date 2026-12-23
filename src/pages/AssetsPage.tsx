@@ -29,6 +29,13 @@ import {
 import { AssetGroupCard } from '../components/AssetGroupCard';
 import { ViewModeIconToggle } from '../components/ViewModeIconToggle';
 import { CopyRoomAssetsModal } from '../components/CopyRoomAssetsModal';
+import { BulkDeleteConfirmModal } from '../components/BulkDeleteConfirmModal';
+import {
+  BulkSelectionBar,
+  ItemCheckbox,
+  SelectAllToggleButton,
+} from '../components/BulkSelectionBar';
+import { ExcelColumnDef, exportToExcelXlsx } from '../lib/excelExport';
 
 function formatRoomAssetTitle(code: string): string {
   const clean = code.trim();
@@ -192,8 +199,19 @@ function loadVisibleAssetCols(storageKey: string): AssetTableColumnKey[] {
 }
 
 export function AssetsPage() {
-  const { buildings, rooms, assets, activeAccount } = useStore();
-  const canBulkCopyAssets = isAdminOrSuperAdmin(activeAccount);
+  const {
+    buildings,
+    rooms,
+    assets,
+    activeAccount,
+    activePermissions,
+    saveAssetsBatch,
+    deleteAssetScopesBatch,
+    showToast,
+  } = useStore();
+  const isAdmin = isAdminOrSuperAdmin(activeAccount);
+  const canBulkCopyAssets = isAdmin;
+  const canEditAssets = activePermissions.assets.edit || isAdmin;
 
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>(
     () => loadPersistedNavState().astBuilding || 'all'
@@ -239,6 +257,9 @@ export function AssetsPage() {
   );
   const [showColPicker, setShowColPicker] = useState(false);
   const colPickerRef = useRef<HTMLDivElement>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
 
   useEffect(() => {
     setVisibleAssetCols(loadVisibleAssetCols(assetsColsStorageKey));
@@ -779,17 +800,29 @@ export function AssetsPage() {
       {/* Display Count + Column Picker (left) + Icon-Only View Toggle Ô / Lưới (right) */}
       {buildings.length > 0 && (
         <div className="flex items-center justify-between gap-2 px-3 py-2 sm:px-3.5 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-xs font-bold text-[#0F292E] whitespace-nowrap tabular-nums">
+          <div className="flex items-center gap-2 min-w-0">
+            <SelectAllToggleButton
+              allSelected={
+                gridRows.length > 0 && gridRows.every((r) => selectedIds.has(r.id))
+              }
+              totalCount={gridRows.length}
+              selectedCount={gridRows.filter((r) => selectedIds.has(r.id)).length}
+              onToggle={() => {
+                const allSel =
+                  gridRows.length > 0 && gridRows.every((r) => selectedIds.has(r.id));
+                setSelectedIds((prev) => {
+                  const next = new Set(prev);
+                  if (allSel) gridRows.forEach((r) => next.delete(r.id));
+                  else gridRows.forEach((r) => next.add(r.id));
+                  return next;
+                });
+              }}
+            />
+            <span className="hidden sm:inline text-xs font-bold text-[#0F292E] whitespace-nowrap tabular-nums">
               {scopeFilter === 'building'
-                ? `Hiển thị ${totalVisibleCommonCount} khu vực chung`
-                : `Hiển thị ${totalVisibleRoomCount} phòng`}
+                ? `${totalVisibleCommonCount} khu vực chung`
+                : `${totalVisibleRoomCount} phòng`}
             </span>
-            {scopeFilter === 'all' && totalVisibleCommonCount > 0 && (
-              <span className="hidden sm:inline text-[11px] text-slate-500 whitespace-nowrap tabular-nums">
-                · {totalVisibleCommonCount} khu vực chung
-              </span>
-            )}
           </div>
 
           <div className="relative flex items-center gap-1.5 shrink-0">
@@ -926,6 +959,70 @@ export function AssetsPage() {
         </div>
       )}
 
+      {/* Bulk Action Bar */}
+      <BulkSelectionBar
+        selectedCount={gridRows.filter((r) => selectedIds.has(r.id)).length}
+        subtitle="Lưu nhanh đồng bộ tài sản lên Cloud hoặc xuất file Excel"
+        saving={bulkSaving}
+        showSave={canEditAssets}
+        showDelete={isAdmin}
+        onClear={() => setSelectedIds(new Set())}
+        onDeleteSelected={() => setBulkDeleteOpen(true)}
+        onQuickSave={async () => {
+          const targets = gridRows.filter((r) => selectedIds.has(r.id));
+          if (targets.length === 0 || bulkSaving) return;
+          const itemsToSync = targets.flatMap((row) =>
+            row.items.map((asset) => ({ asset, isNew: false }))
+          );
+          if (itemsToSync.length === 0) {
+            showToast('Các mục đã chọn chưa có thiết bị nào để đồng bộ.');
+            return;
+          }
+          setBulkSaving(true);
+          try {
+            const ok = await saveAssetsBatch(itemsToSync);
+            if (ok) {
+              setSelectedIds(new Set());
+              showToast(`Đã lưu nhanh & đồng bộ ${itemsToSync.length} tài sản lên Cloud.`);
+            }
+          } finally {
+            setBulkSaving(false);
+          }
+        }}
+        onExportExcel={() => {
+          const targets = gridRows.filter((r) => selectedIds.has(r.id));
+          if (targets.length === 0) return;
+          const cols: ExcelColumnDef<AssetGridRow>[] = [
+            { key: 'label', header: 'Phòng / Khu vực', getValue: (r) => r.label, width: 22 },
+          ];
+          if (visibleAssetColsSet.has('building') || assetsViewMode === 'tiles') {
+            cols.push({ key: 'building', header: 'Tòa nhà', getValue: (r) => r.building.name, width: 22 });
+          }
+          if (visibleAssetColsSet.has('types') || assetsViewMode === 'tiles') {
+            cols.push({ key: 'types', header: 'Số loại', getValue: (r) => r.totalTypes, width: 10 });
+          }
+          if (visibleAssetColsSet.has('units') || assetsViewMode === 'tiles') {
+            cols.push({ key: 'units', header: 'Tổng món', getValue: (r) => r.totalUnits, width: 12 });
+          }
+          if (visibleAssetColsSet.has('status') || assetsViewMode === 'tiles') {
+            cols.push({ key: 'status', header: 'Tình trạng', getValue: (r) => r.statusInfo.label, width: 16 });
+          }
+          if (visibleAssetColsSet.has('summary') || assetsViewMode === 'tiles') {
+            cols.push({ key: 'summary', header: 'Danh sách tóm tắt', getValue: (r) => r.summaryText, width: 42 });
+          }
+          if (visibleAssetColsSet.has('note') || assetsViewMode === 'tiles') {
+            cols.push({ key: 'note', header: 'Ghi chú', getValue: (r) => r.noteText, width: 28 });
+          }
+          const res = exportToExcelXlsx({
+            rows: targets,
+            columns: cols,
+            sheetName: 'TaiSan',
+            filePrefix: 'zinhome-tai-san',
+          });
+          if (res.ok) showToast(`Đã xuất ${res.rowCount} mục ra file ${res.fileName}`);
+        }}
+      />
+
       {/* Building Sections (Ô) or Excel Table (Lưới) */}
       {buildings.length === 0 ? (
         <div className="zin-card p-10 text-center space-y-3">
@@ -972,6 +1069,7 @@ export function AssetsPage() {
                 className={`w-full table-fixed border-collapse text-left text-xs ${assetsTableMinWidthClass}`}
               >
                 <colgroup>
+                  <col className="w-[34px]" />
                   <col className="w-[126px] sm:w-[156px]" />
                   {ASSET_TABLE_COLUMNS.map((col) =>
                     visibleAssetColsSet.has(col.key) ? (
@@ -981,7 +1079,25 @@ export function AssetsPage() {
                 </colgroup>
                 <thead className="sticky top-0 z-20 bg-[#0F292E] text-white">
                   <tr>
-                    <th className="sticky left-0 top-0 z-30 bg-[#0F292E] border-b border-r border-white/15 px-1.5 py-2 text-[11px] font-bold whitespace-nowrap">
+                    <th className="sticky left-0 top-0 z-30 bg-[#0F292E] border-b border-r border-white/15 px-1.5 py-2 text-center">
+                      <ItemCheckbox
+                        checked={
+                          gridRows.length > 0 && gridRows.every((r) => selectedIds.has(r.id))
+                        }
+                        onToggle={() => {
+                          const allSel =
+                            gridRows.length > 0 && gridRows.every((r) => selectedIds.has(r.id));
+                          setSelectedIds((prev) => {
+                            const next = new Set(prev);
+                            if (allSel) gridRows.forEach((r) => next.delete(r.id));
+                            else gridRows.forEach((r) => next.add(r.id));
+                            return next;
+                          });
+                        }}
+                        ariaLabel="Chọn tất cả tài sản"
+                      />
+                    </th>
+                    <th className="sticky left-[34px] top-0 z-30 bg-[#0F292E] border-b border-r border-white/15 px-1.5 py-2 text-[11px] font-bold whitespace-nowrap">
                       Phòng / Khu vực
                     </th>
                     {ASSET_TABLE_COLUMNS.map((col) =>
@@ -999,6 +1115,7 @@ export function AssetsPage() {
                 <tbody className="divide-y divide-[#E6F2F3]">
                   {gridRows.map((row) => {
                     const isCommon = row.scope === 'building';
+                    const isSelected = selectedIds.has(row.id);
                     const handleOpenRow = () => {
                       if (isCommon) {
                         setActiveCommonModalBuildingId(row.building.id);
@@ -1011,16 +1128,43 @@ export function AssetsPage() {
                         key={row.id}
                         onClick={handleOpenRow}
                         className={`group cursor-pointer transition-colors ${
-                          isCommon
-                            ? 'bg-[#E6F7F8]/40 hover:bg-[#DCF3F5]/65'
-                            : 'even:bg-[#F9FCFD] hover:bg-[#EDF8F9]'
+                          isSelected
+                            ? 'bg-[#E6F7F8]/65'
+                            : isCommon
+                              ? 'bg-[#E6F7F8]/40 hover:bg-[#DCF3F5]/65'
+                              : 'even:bg-[#F9FCFD] hover:bg-[#EDF8F9]'
                         }`}
                       >
                         <td
-                          className={`sticky left-0 z-10 border-r border-[#D9EFF1] px-1.5 py-2 align-middle ${
-                            isCommon
-                              ? 'bg-[#F0FAFB] group-hover:bg-[#E1F5F7]'
-                              : 'bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9]'
+                          className={`sticky left-0 z-10 border-r border-[#D9EFF1] px-1.5 py-2 text-center align-middle ${
+                            isSelected
+                              ? 'bg-[#E6F7F8]'
+                              : isCommon
+                                ? 'bg-[#F0FAFB] group-hover:bg-[#E1F5F7]'
+                                : 'bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9]'
+                          }`}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <ItemCheckbox
+                            checked={isSelected}
+                            onToggle={() =>
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(row.id)) next.delete(row.id);
+                                else next.add(row.id);
+                                return next;
+                              })
+                            }
+                            ariaLabel={`Chọn ${row.label}`}
+                          />
+                        </td>
+                        <td
+                          className={`sticky left-[34px] z-10 border-r border-[#D9EFF1] px-1.5 py-2 align-middle ${
+                            isSelected
+                              ? 'bg-[#E6F7F8]'
+                              : isCommon
+                                ? 'bg-[#F0FAFB] group-hover:bg-[#E1F5F7]'
+                                : 'bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9]'
                           }`}
                         >
                           <div className="flex items-center gap-1.5 min-w-0">
@@ -1211,12 +1355,34 @@ export function AssetsPage() {
                     {/* Compact Collapsible Block for Building Common Assets */}
                     {sec.showCommonBlock && (
                       <div className="rounded-2xl border border-[#B2E5E8] overflow-hidden min-w-0 bg-white">
-                        <button
-                          type="button"
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          aria-expanded={isCommonExpanded}
                           onClick={() => toggleCommonExpanded(sec.building.id)}
-                          className="w-full px-3 py-2.5 bg-gradient-to-r from-[#E6F7F8]/90 via-[#F4FAFB] to-[#FEF3C7]/35 hover:from-[#DCF3F5] transition-colors flex items-center justify-between gap-2 text-left min-w-0"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              toggleCommonExpanded(sec.building.id);
+                            }
+                          }}
+                          className="w-full px-3 py-2.5 bg-gradient-to-r from-[#E6F7F8]/90 via-[#F4FAFB] to-[#FEF3C7]/35 hover:from-[#DCF3F5] transition-colors flex items-center justify-between gap-2 text-left min-w-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3] focus-visible:ring-inset"
                         >
                           <div className="flex items-center gap-2 min-w-0">
+                            <ItemCheckbox
+                              checked={selectedIds.has(`common_${sec.building.id}`)}
+                              onToggle={(e) => {
+                                e.stopPropagation();
+                                const cid = `common_${sec.building.id}`;
+                                setSelectedIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(cid)) next.delete(cid);
+                                  else next.add(cid);
+                                  return next;
+                                });
+                              }}
+                              ariaLabel={`Chọn tài sản chung ${sec.building.name}`}
+                            />
                             <div className="w-7 h-7 rounded-lg bg-[#0FA9B3] text-white flex items-center justify-center shrink-0">
                               <Building2 className="w-3.5 h-3.5" />
                             </div>
@@ -1249,7 +1415,7 @@ export function AssetsPage() {
                               <ChevronDown className="w-4 h-4 text-[#0B8A93]" />
                             )}
                           </div>
-                        </button>
+                        </div>
 
                         {isCommonExpanded && (
                           <div className="border-t border-[#D9EFF1]">
@@ -1291,12 +1457,32 @@ export function AssetsPage() {
                                   });
                                 }
                               }}
-                              className={`min-w-0 p-2.5 sm:p-3 rounded-xl border text-left transition-all flex flex-col justify-between gap-2 cursor-pointer active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3] ${statusInfo.tileClass}`}
+                              className={`min-w-0 p-2.5 sm:p-3 rounded-xl border text-left transition-all flex flex-col justify-between gap-2 cursor-pointer active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3] ${
+                                selectedIds.has(`room_${rm.id}`)
+                                  ? 'ring-2 ring-[#0FA9B3] bg-[#E6F7F8]/40 border-[#0FA9B3]'
+                                  : statusInfo.tileClass
+                              }`}
                             >
                               <div className="flex items-start justify-between gap-1.5 min-w-0">
-                                <span className="text-xs sm:text-sm font-bold text-[#0F292E] truncate leading-snug">
-                                  {formatRoomAssetTitle(rm.code)}
-                                </span>
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <ItemCheckbox
+                                    checked={selectedIds.has(`room_${rm.id}`)}
+                                    onToggle={(e) => {
+                                      e.stopPropagation();
+                                      const rid = `room_${rm.id}`;
+                                      setSelectedIds((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(rid)) next.delete(rid);
+                                        else next.add(rid);
+                                        return next;
+                                      });
+                                    }}
+                                    ariaLabel={`Chọn tài sản ${formatRoomAssetTitle(rm.code)}`}
+                                  />
+                                  <span className="text-xs sm:text-sm font-bold text-[#0F292E] truncate leading-snug">
+                                    {formatRoomAssetTitle(rm.code)}
+                                  </span>
+                                </div>
                                 <div className="flex items-center gap-1 shrink-0">
                                   {canBulkCopyAssets && rmAssets.length > 0 && (
                                     <button
@@ -1505,6 +1691,38 @@ export function AssetsPage() {
         initialSourceRoomId={copyModalState.sourceRoomId}
         initialBuildingId={copyModalState.buildingId}
         initialTargetRoomId={copyModalState.targetRoomId}
+      />
+
+      {/* Bulk Delete Confirm Modal (Admin+) */}
+      <BulkDeleteConfirmModal
+        open={bulkDeleteOpen && isAdmin}
+        title="Xác nhận xóa tài sản đã chọn"
+        entityLabel="nhóm tài sản"
+        items={gridRows
+          .filter((r) => selectedIds.has(r.id))
+          .map((r) => ({
+            id: r.id,
+            label: r.label,
+            sublabel: `${r.building.name.replace('Zin Home — ', '')} · ${r.totalUnits} món (${r.totalTypes} loại)`,
+          }))}
+        note="Toàn bộ thiết bị/tài sản thuộc các phòng hoặc khu vực chung đã chọn sẽ bị xóa khỏi Cloud Firestore (bản thân phòng và tòa nhà vẫn được giữ nguyên)."
+        onClose={() => setBulkDeleteOpen(false)}
+        onConfirm={async () => {
+          const targets = gridRows.filter((r) => selectedIds.has(r.id));
+          if (targets.length === 0) return;
+          const res = await deleteAssetScopesBatch(
+            targets.map((r) => ({
+              scope: r.scope,
+              buildingId: r.building.id,
+              roomId: r.room?.id,
+            }))
+          );
+          if (!res.ok) {
+            throw new Error(res.error || 'Không thể xóa tài sản đã chọn.');
+          }
+          setSelectedIds(new Set());
+          setBulkDeleteOpen(false);
+        }}
       />
     </div>
   );

@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   Check,
   CheckSquare,
+  Columns3,
   Download,
   ExternalLink,
   Eye,
@@ -15,6 +16,7 @@ import {
   Image as ImageIcon,
   Link2,
   Loader2,
+  Lock,
   Plus,
   Search,
   Square,
@@ -46,6 +48,77 @@ import {
   loadPersistedNavState,
   updatePersistedNavState,
 } from '../lib/navStatePersistence';
+import { formatDateDDMMYY } from '../lib/dateFormat';
+import { ViewModeIconToggle } from '../components/ViewModeIconToggle';
+import { BulkDeleteConfirmModal } from '../components/BulkDeleteConfirmModal';
+import {
+  BulkSelectionBar,
+  ItemCheckbox,
+} from '../components/BulkSelectionBar';
+import { ExcelColumnDef, exportToExcelXlsx } from '../lib/excelExport';
+
+type ArchiveViewMode = 'tiles' | 'grid';
+type ArchiveColKey =
+  | 'category'
+  | 'location'
+  | 'tenant'
+  | 'size'
+  | 'createdAt'
+  | 'note'
+  | 'actions';
+
+interface ArchiveColDef {
+  key: ArchiveColKey;
+  label: string;
+  colClass: string;
+  headerAlignClass: string;
+  widthPx: number;
+}
+
+const ARCHIVE_TABLE_COLUMNS: ArchiveColDef[] = [
+  { key: 'category', label: 'Loại', colClass: 'w-[122px]', headerAlignClass: 'text-left', widthPx: 122 },
+  { key: 'location', label: 'Tòa / Phòng', colClass: 'w-[132px]', headerAlignClass: 'text-left', widthPx: 132 },
+  { key: 'tenant', label: 'Khách thuê', colClass: 'w-[126px]', headerAlignClass: 'text-left', widthPx: 126 },
+  { key: 'size', label: 'Dung lượng', colClass: 'w-[92px]', headerAlignClass: 'text-center', widthPx: 92 },
+  { key: 'createdAt', label: 'Ngày', colClass: 'w-[88px]', headerAlignClass: 'text-center', widthPx: 88 },
+  { key: 'note', label: 'Mô tả', colClass: 'w-[164px]', headerAlignClass: 'text-left', widthPx: 164 },
+  { key: 'actions', label: 'Thao tác', colClass: 'w-[144px]', headerAlignClass: 'text-center', widthPx: 144 },
+];
+
+const ALL_ARCHIVE_COL_KEYS: ArchiveColKey[] = ARCHIVE_TABLE_COLUMNS.map((c) => c.key);
+const COMPACT_ARCHIVE_COL_KEYS: ArchiveColKey[] = ['category', 'location', 'actions'];
+
+function readStoredArchiveViewMode(key: string): ArchiveViewMode {
+  try {
+    return window.localStorage.getItem(key) === 'grid' ? 'grid' : 'tiles';
+  } catch {
+    return 'tiles';
+  }
+}
+
+function readStoredArchiveCols(key: string): ArchiveColKey[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [...ALL_ARCHIVE_COL_KEYS];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...ALL_ARCHIVE_COL_KEYS];
+    const valid = parsed.filter((k): k is ArchiveColKey =>
+      ALL_ARCHIVE_COL_KEYS.includes(k as ArchiveColKey)
+    );
+    return valid.length > 0 ? ALL_ARCHIVE_COL_KEYS.filter((k) => valid.includes(k)) : [...ALL_ARCHIVE_COL_KEYS];
+  } catch {
+    return [...ALL_ARCHIVE_COL_KEYS];
+  }
+}
+
+function resolveArchiveTableMinWidthClass(totalWidthPx: number): string {
+  if (totalWidthPx <= 480) return 'min-w-[440px]';
+  if (totalWidthPx <= 620) return 'min-w-[580px]';
+  if (totalWidthPx <= 760) return 'min-w-[720px]';
+  if (totalWidthPx <= 900) return 'min-w-[860px]';
+  if (totalWidthPx <= 1040) return 'min-w-[980px]';
+  return 'min-w-[1080px]';
+}
 
 interface DisplayArchiveItem {
   id: string;
@@ -147,17 +220,19 @@ export function DocumentArchivePage() {
     saveArchiveDocumentsBatch,
     saveArchiveDocument,
     deleteArchiveDocument,
+    deleteArchiveDocumentsBatch,
     showToast,
   } = useStore();
   const { requestDelete } = useConfirmDelete();
 
+  const isAdmin = isAdminOrSuperAdmin(activeAccount);
   const canUpload =
-    isAdminOrSuperAdmin(activeAccount) ||
+    isAdmin ||
     Boolean(activePermissions.documents?.create) ||
     activePermissions.residence.create ||
     activePermissions.buildings.edit;
   const canDelete =
-    isAdminOrSuperAdmin(activeAccount) ||
+    isAdmin ||
     Boolean(activePermissions.documents?.delete) ||
     activePermissions.buildings.delete;
 
@@ -184,8 +259,99 @@ export function DocumentArchivePage() {
     });
   }, [selectedDistrict, selectedBuildingId, selectedRoomId, selectedCategory]);
 
+  const safeAccountStorageKey = useMemo(
+    () => (activeAccount.id || activeAccount.username || 'default').replace(/[^a-zA-Z0-9_-]/g, '_'),
+    [activeAccount.id, activeAccount.username]
+  );
+  const viewModeStorageKey = `zinhome_archive_view_${safeAccountStorageKey}`;
+  const colsStorageKey = `zinhome_archive_cols_${safeAccountStorageKey}`;
+
+  const [viewMode, setViewMode] = useState<ArchiveViewMode>(() =>
+    readStoredArchiveViewMode(viewModeStorageKey)
+  );
+  const [visibleCols, setVisibleCols] = useState<ArchiveColKey[]>(() =>
+    readStoredArchiveCols(colsStorageKey)
+  );
+  const [showColPicker, setShowColPicker] = useState(false);
+  const colPickerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setViewMode(readStoredArchiveViewMode(viewModeStorageKey));
+    setVisibleCols(readStoredArchiveCols(colsStorageKey));
+    setShowColPicker(false);
+  }, [viewModeStorageKey, colsStorageKey]);
+
+  useEffect(() => {
+    if (!showColPicker) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (colPickerRef.current?.contains(e.target as Node)) return;
+      setShowColPicker(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowColPicker(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showColPicker]);
+
+  const handleChangeViewMode = (next: ArchiveViewMode) => {
+    setViewMode(next);
+    if (next !== 'grid') setShowColPicker(false);
+    try {
+      window.localStorage.setItem(viewModeStorageKey, next);
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const applyVisibleCols = (next: ArchiveColKey[]) => {
+    const normalized = ALL_ARCHIVE_COL_KEYS.filter((k) => next.includes(k));
+    const safeNext = normalized.length > 0 ? normalized : [...COMPACT_ARCHIVE_COL_KEYS];
+    setVisibleCols(safeNext);
+    try {
+      window.localStorage.setItem(colsStorageKey, JSON.stringify(safeNext));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const toggleCol = (key: ArchiveColKey) => {
+    setVisibleCols((prev) => {
+      const exists = prev.includes(key);
+      if (exists && prev.length <= 1) return prev;
+      const next = exists
+        ? prev.filter((k) => k !== key)
+        : ALL_ARCHIVE_COL_KEYS.filter((k) => k === key || prev.includes(k));
+      try {
+        window.localStorage.setItem(colsStorageKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const visibleColsSet = useMemo(() => new Set(visibleCols), [visibleCols]);
+  const isAllColsVisible = visibleCols.length === ALL_ARCHIVE_COL_KEYS.length;
+  const isCompactPresetActive =
+    visibleCols.length === COMPACT_ARCHIVE_COL_KEYS.length &&
+    COMPACT_ARCHIVE_COL_KEYS.every((k) => visibleColsSet.has(k));
+
+  const tableMinWidthClass = useMemo(() => {
+    const colsWidth = ARCHIVE_TABLE_COLUMNS.filter((c) => visibleColsSet.has(c.key)).reduce(
+      (sum, c) => sum + c.widthPx,
+      0
+    );
+    return resolveArchiveTableMinWidthClass(colsWidth + 206);
+  }, [visibleColsSet]);
+
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [downloadingBulk, setDownloadingBulk] = useState(false);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [previewItem, setPreviewItem] = useState<DisplayArchiveItem | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -529,15 +695,26 @@ export function DocumentArchivePage() {
     }
   };
 
-  const handleDownloadSelected = async () => {
+  const handleQuickSaveSelected = async () => {
     const targets = allArchiveItems.filter((item) => selectedIds.has(item.id));
     if (targets.length === 0 || downloadingBulk) return;
 
     setDownloadingBulk(true);
     let successCount = 0;
     let missingCount = 0;
+    let syncedCloudCount = 0;
 
     try {
+      const archiveDocsToSync = targets
+        .filter((item) => item.sourceType === 'archive')
+        .map((item) => documents.find((d) => d.id === item.id))
+        .filter((d): d is ArchiveDocument => Boolean(d));
+
+      if (archiveDocsToSync.length > 0 && canUpload) {
+        const synced = await saveArchiveDocumentsBatch(archiveDocsToSync);
+        if (synced) syncedCloudCount = archiveDocsToSync.length;
+      }
+
       for (const item of targets) {
         const src = await resolveItemDownloadSource(item);
         if (!src) {
@@ -550,21 +727,83 @@ export function DocumentArchivePage() {
         } else {
           missingCount += 1;
         }
-        // Small stagger so browsers do not block rapid multi-file downloads
-        await new Promise((r) => setTimeout(r, 220));
+        await new Promise((r) => setTimeout(r, 200));
       }
 
-      if (successCount > 0 && missingCount === 0) {
-        showToast(`Đã bắt đầu tải xuống ${successCount} tệp hồ sơ`);
-      } else if (successCount > 0) {
-        showToast(
-          `Đã tải ${successCount} tệp · ${missingCount} tệp dung lượng lớn chưa khả dụng trên máy này`
-        );
-      } else {
-        showToast('Không có tệp hợp lệ để tải xuống trên thiết bị này');
-      }
+      const parts: string[] = [];
+      if (syncedCloudCount > 0) parts.push(`đồng bộ ${syncedCloudCount} hồ sơ Cloud`);
+      if (successCount > 0) parts.push(`tải ${successCount} tệp`);
+      if (missingCount > 0) parts.push(`${missingCount} tệp chưa có sẵn trên máy này`);
+      showToast(parts.length > 0 ? `Đã ${parts.join(' · ')}` : 'Không có tệp hợp lệ để lưu trên thiết bị này');
     } finally {
       setDownloadingBulk(false);
+    }
+  };
+
+  const handleExportSelectedExcel = () => {
+    const targets = filteredItems.filter((item) => selectedIds.has(item.id));
+    if (targets.length === 0) return;
+
+    const cols: ExcelColumnDef<DisplayArchiveItem>[] = [
+      { key: 'fileName', header: 'Tên tệp', getValue: (i) => i.fileName, width: 34 },
+    ];
+    if (visibleColsSet.has('category') || viewMode === 'tiles') {
+      cols.push({
+        key: 'category',
+        header: 'Loại hồ sơ',
+        getValue: (i) => ARCHIVE_CATEGORY_LABELS[i.category],
+        width: 18,
+      });
+    }
+    if (visibleColsSet.has('location') || viewMode === 'tiles') {
+      cols.push({
+        key: 'location',
+        header: 'Tòa / Phòng',
+        getValue: (i) => `${i.buildingName}${i.roomCode ? ` · ${i.roomCode}` : ''}`,
+        width: 22,
+      });
+    }
+    if (visibleColsSet.has('tenant') || viewMode === 'tiles') {
+      cols.push({
+        key: 'tenant',
+        header: 'Khách thuê',
+        getValue: (i) => i.tenantName || '',
+        width: 20,
+      });
+    }
+    if (visibleColsSet.has('size') || viewMode === 'tiles') {
+      cols.push({
+        key: 'size',
+        header: 'Dung lượng',
+        getValue: (i) => i.sizeLabel,
+        width: 14,
+      });
+    }
+    if (visibleColsSet.has('createdAt') || viewMode === 'tiles') {
+      cols.push({
+        key: 'createdAt',
+        header: 'Ngày',
+        getValue: (i) => (i.createdAt ? formatDateDDMMYY(i.createdAt) : ''),
+        width: 12,
+      });
+    }
+    if (visibleColsSet.has('note') || viewMode === 'tiles') {
+      cols.push({
+        key: 'note',
+        header: 'Mô tả',
+        getValue: (i) => i.note || '',
+        width: 34,
+      });
+    }
+
+    const res = exportToExcelXlsx({
+      rows: targets,
+      columns: cols,
+      sheetName: 'LuuTruHoSo',
+      filePrefix: 'zinhome-luu-tru-ho-so',
+    });
+    if (res.ok) {
+      showToast(`Đã xuất ${res.rowCount} hồ sơ ra file ${res.fileName}`);
     }
   };
 
@@ -898,52 +1137,154 @@ export function DocumentArchivePage() {
         </div>
       </div>
 
-      {/* Bulk Download Bar */}
-      {selectedIds.size > 0 && (
-        <div className="sticky top-16 md:top-4 z-20 rounded-2xl bg-[#0F292E] text-white px-4 py-3 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-xl bg-[#0FA9B3] text-white text-xs font-bold flex items-center justify-center tabular-nums">
-              {selectedIds.size}
-            </span>
-            <div>
-              <p className="text-sm font-bold">
-                Đã chọn {selectedIds.size} tệp hồ sơ
-              </p>
-              <p className="text-[11px] text-white/75">
-                Hỗ trợ tải đồng loạt hợp đồng, ảnh CCCD, hình ảnh & video về máy
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setSelectedIds(new Set())}
-              className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
-            >
-              Bỏ chọn
-            </button>
-            <button
-              type="button"
-              disabled={downloadingBulk}
-              onClick={handleDownloadSelected}
-              className="min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-60 text-xs font-bold text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-            >
-              {downloadingBulk ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Download className="w-4 h-4" />
-              )}
-              <span>
-                {downloadingBulk
-                  ? 'Đang tải xuống...'
-                  : `Tải xuống đã chọn (${selectedIds.size})`}
-              </span>
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Display Bar: Count on left, Column Picker (in Lưới mode) + Icon View Toggle on right */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <p className="text-xs text-slate-500 font-medium truncate tabular-nums min-w-0">
+          Hiển thị <span className="font-bold text-[#0F292E]">{filteredItems.length}</span> hồ sơ
+        </p>
 
-      {/* Document List */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {viewMode === 'grid' && (
+            <div ref={colPickerRef} className="relative shrink-0">
+              <button
+                type="button"
+                aria-expanded={showColPicker}
+                aria-label="Ẩn hoặc hiện cột bảng lưu trữ hồ sơ"
+                onClick={() => setShowColPicker((prev) => !prev)}
+                className={`h-[34px] sm:h-[36px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  showColPicker || !isAllColsVisible
+                    ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                    : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700'
+                }`}
+              >
+                <Columns3 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
+                <span>Ẩn/hiện cột</span>
+                {!isAllColsVisible && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-[#F59E0B]/15 text-[#92400E] text-[10px] font-bold tabular-nums leading-none">
+                    {visibleCols.length}/{ALL_ARCHIVE_COL_KEYS.length}
+                  </span>
+                )}
+              </button>
+
+              {showColPicker && (
+                <div
+                  role="dialog"
+                  aria-label="Chọn cột hiển thị"
+                  className="absolute right-0 top-full mt-1.5 z-40 w-[min(310px,calc(100vw-2rem))] rounded-xl border border-[#B2E5E8] bg-white shadow-lg p-3 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-bold text-[#0F292E] truncate">
+                        Cột hiển thị
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#0B8A93] tabular-nums shrink-0">
+                        ({visibleCols.length}/{ALL_ARCHIVE_COL_KEYS.length})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowColPicker(false)}
+                      aria-label="Đóng bảng chọn cột"
+                      className="w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyVisibleCols(COMPACT_ARCHIVE_COL_KEYS)}
+                      className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors leading-tight ${
+                        isCompactPresetActive
+                          ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
+                          : 'bg-amber-50/50 border-amber-200 hover:bg-amber-50 text-amber-800'
+                      }`}
+                    >
+                      Gọn
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyVisibleCols(ALL_ARCHIVE_COL_KEYS)}
+                      className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors leading-tight ${
+                        isAllColsVisible
+                          ? 'bg-[#0FA9B3] border-[#0B8A93] text-white'
+                          : 'bg-[#E6F7F8]/60 border-[#B2E5E8] hover:bg-[#E6F7F8] text-[#0B8A93]'
+                      }`}
+                    >
+                      Hiện tất cả
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F4FAFB] border border-[#D9EFF1] text-[11px] text-slate-600">
+                    <Lock className="w-3 h-3 text-[#0FA9B3] shrink-0" />
+                    <span className="font-semibold text-[#0F292E]">Tên tệp</span>
+                    <span>luôn hiển thị &amp; ghim trái</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {ARCHIVE_TABLE_COLUMNS.map((col) => {
+                      const active = visibleColsSet.has(col.key);
+                      return (
+                        <button
+                          key={col.key}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleCol(col.key)}
+                          className={`min-h-[32px] px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 text-left transition-colors min-w-0 ${
+                            active
+                              ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                              : 'bg-white border-slate-200 text-slate-400 hover:border-slate-300 hover:text-slate-600'
+                          }`}
+                        >
+                          <span
+                            className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
+                              active
+                                ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                                : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {active && <Check className="w-2.5 h-2.5" />}
+                          </span>
+                          <span className="truncate">{col.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <p className="text-[10px] text-slate-400 leading-snug pt-1 border-t border-[#E6F2F3]">
+                    Tự động lưu theo tài khoản trên thiết bị này.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          <ViewModeIconToggle
+            value={viewMode === 'grid' ? 'table' : 'cards'}
+            onChange={(next) => handleChangeViewMode(next === 'table' ? 'grid' : 'tiles')}
+            size="sm"
+            cardsLabel="Chế độ Ô (2 thẻ/hàng)"
+            tableLabel="Chế độ Lưới (bảng Excel)"
+            ariaLabel="Chuyển đổi chế độ hiển thị Ô hoặc Lưới"
+          />
+        </div>
+      </div>
+
+      {/* Bulk Action Bar */}
+      <BulkSelectionBar
+        selectedCount={selectedIds.size}
+        subtitle="Lưu nhanh (tải gói tệp & đồng bộ Cloud) hoặc xuất Excel"
+        saving={downloadingBulk}
+        saveLabel="Lưu nhanh"
+        showDelete={isAdmin}
+        onClear={() => setSelectedIds(new Set())}
+        onQuickSave={() => void handleQuickSaveSelected()}
+        onExportExcel={handleExportSelectedExcel}
+        onDeleteSelected={() => setBulkDeleteOpen(true)}
+      />
+
+      {/* Document List: Empty / Lưới (Excel) / Ô (Fixed 2-col) */}
       {filteredItems.length === 0 ? (
         <div className="zin-card p-8 sm:p-10 text-center space-y-3">
           <div className="w-12 h-12 rounded-2xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center mx-auto">
@@ -966,111 +1307,299 @@ export function DocumentArchivePage() {
             </button>
           )}
         </div>
+      ) : viewMode === 'grid' ? (
+        <div className="zin-card overflow-hidden min-w-0 max-w-full">
+          <div className="w-full max-w-full overflow-x-auto max-h-[70vh] overflow-y-auto">
+            <table
+              className={`w-full table-fixed border-collapse text-left text-xs ${tableMinWidthClass}`}
+            >
+              <colgroup>
+                <col className="w-[34px]" />
+                <col className="w-[152px] sm:w-[180px]" />
+                {ARCHIVE_TABLE_COLUMNS.map((col) =>
+                  visibleColsSet.has(col.key) ? (
+                    <col key={col.key} className={col.colClass} />
+                  ) : null
+                )}
+              </colgroup>
+              <thead className="sticky top-0 z-20 bg-[#0F292E] text-white">
+                <tr>
+                  <th className="sticky left-0 top-0 z-30 bg-[#0F292E] border-b border-r border-white/15 px-1.5 py-2 text-center">
+                    <ItemCheckbox
+                      checked={allFilteredSelected}
+                      onToggle={handleToggleSelectAllFiltered}
+                      ariaLabel="Chọn tất cả hồ sơ"
+                    />
+                  </th>
+                  <th className="sticky left-[34px] top-0 z-30 bg-[#0F292E] border-b border-r border-white/15 px-1.5 py-2 text-[11px] font-bold whitespace-nowrap">
+                    Tên tệp
+                  </th>
+                  {ARCHIVE_TABLE_COLUMNS.map((col) =>
+                    visibleColsSet.has(col.key) ? (
+                      <th
+                        key={col.key}
+                        className={`border-b border-r last:border-r-0 border-white/15 px-1.5 py-2 text-[11px] font-bold whitespace-nowrap ${col.headerAlignClass}`}
+                      >
+                        {col.label}
+                      </th>
+                    ) : null
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E6F2F3]">
+                {filteredItems.map((item) => {
+                  const isSelected = selectedIds.has(item.id);
+                  const isLocalOnly = Boolean(item.localFileKey && !item.inlineDataUrl && !item.externalUrl);
+                  return (
+                    <tr
+                      key={item.id}
+                      className={`group transition-colors ${
+                        isSelected
+                          ? 'bg-[#E6F7F8]/60'
+                          : 'bg-white even:bg-[#F9FCFD] hover:bg-[#EDF8F9]'
+                      }`}
+                    >
+                      <td
+                        className={`sticky left-0 z-10 border-r border-[#D9EFF1] px-1.5 py-2 text-center align-middle ${
+                          isSelected
+                            ? 'bg-[#E6F7F8]'
+                            : 'bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9]'
+                        }`}
+                      >
+                        <ItemCheckbox
+                          checked={isSelected}
+                          onToggle={() => toggleSelectItem(item.id)}
+                          ariaLabel={`Chọn tệp ${item.fileName}`}
+                        />
+                      </td>
+                      <td
+                        className={`sticky left-[34px] z-10 border-r border-[#D9EFF1] px-1.5 py-2 align-middle ${
+                          isSelected
+                            ? 'bg-[#E6F7F8]'
+                            : 'bg-white group-even:bg-[#F9FCFD] group-hover:bg-[#EDF8F9]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenPreview(item)}
+                          className="text-left min-w-0 max-w-full"
+                          title={item.fileName}
+                        >
+                          <p className="font-bold text-[#0F292E] hover:text-[#0FA9B3] truncate leading-tight">
+                            {item.fileName}
+                          </p>
+                          {(item.sourceType !== 'archive' || isLocalOnly) && (
+                            <p className="text-[10px] text-slate-400 truncate mt-0.5">
+                              {isLocalOnly ? 'Lưu cục bộ' : item.sourceLabel}
+                            </p>
+                          )}
+                        </button>
+                      </td>
+
+                      {visibleColsSet.has('category') && (
+                        <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle">
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md border text-[10px] font-semibold whitespace-nowrap ${getCategoryBadgeClass(
+                              item.category
+                            )}`}
+                          >
+                            {ARCHIVE_CATEGORY_LABELS[item.category]}
+                          </span>
+                        </td>
+                      )}
+
+                      {visibleColsSet.has('location') && (
+                        <td
+                          className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-slate-700 truncate"
+                          title={`${item.buildingName}${item.roomCode ? ` · ${item.roomCode}` : ''}`}
+                        >
+                          <span className="font-semibold text-[#0F292E]">{item.buildingName}</span>
+                          {item.roomCode ? ` · ${item.roomCode}` : ''}
+                        </td>
+                      )}
+
+                      {visibleColsSet.has('tenant') && (
+                        <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-slate-700 truncate">
+                          {item.tenantName || <span className="text-slate-300">—</span>}
+                        </td>
+                      )}
+
+                      {visibleColsSet.has('size') && (
+                        <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-center text-slate-600 tabular-nums whitespace-nowrap">
+                          {item.sizeLabel}
+                        </td>
+                      )}
+
+                      {visibleColsSet.has('createdAt') && (
+                        <td className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-center text-slate-600 tabular-nums whitespace-nowrap">
+                          {item.createdAt ? (
+                            formatDateDDMMYY(item.createdAt)
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+                      )}
+
+                      {visibleColsSet.has('note') && (
+                        <td
+                          className="border-r border-[#E6F2F3] px-1.5 py-2 align-middle text-slate-500 truncate"
+                          title={item.note || undefined}
+                        >
+                          {item.note || <span className="text-slate-300">—</span>}
+                        </td>
+                      )}
+
+                      {visibleColsSet.has('actions') && (
+                        <td className="px-1.5 py-2 align-middle text-center">
+                          <div className="inline-flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenPreview(item)}
+                              className="h-7 px-2 rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Eye className="w-3 h-3 text-[#0FA9B3]" />
+                              <span>Xem</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDownloadSingle(item)}
+                              className="h-7 px-2 rounded-lg bg-[#E6F7F8] hover:bg-[#D1F2F4] border border-[#B2E5E8] text-[#0B8A93] text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Tải</span>
+                            </button>
+                            {item.canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteItem(item)}
+                                aria-label={`Xóa tệp ${item.fileName}`}
+                                className="h-7 w-7 rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-600 inline-flex items-center justify-center"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ) : (
-        <div className="zin-card overflow-hidden divide-y divide-slate-100">
+        <div className="grid grid-cols-2 gap-2 min-w-0 w-full">
           {filteredItems.map((item) => {
             const isSelected = selectedIds.has(item.id);
             const isLocalOnly = Boolean(item.localFileKey && !item.inlineDataUrl && !item.externalUrl);
             return (
-              <div
+              <article
                 key={item.id}
-                className={`p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                  isSelected ? 'bg-[#E6F7F8]/45' : 'hover:bg-[#F4FAFB]/60'
+                className={`zin-card p-2 sm:p-3 flex flex-col justify-between gap-2 min-w-0 transition-colors ${
+                  isSelected
+                    ? 'bg-[#E6F7F8]/45 border-[#0FA9B3] ring-1 ring-[#0FA9B3]/30'
+                    : 'bg-white hover:border-[#0FA9B3]/60'
                 }`}
               >
-                <div className="flex items-start gap-3 min-w-0 flex-1">
-                  {/* Selection Checkbox */}
-                  <button
-                    type="button"
-                    onClick={() => toggleSelectItem(item.id)}
-                    aria-label={`Chọn tệp ${item.fileName}`}
-                    className="mt-1 p-1 rounded-lg text-slate-500 hover:text-[#0FA9B3] shrink-0"
-                  >
-                    <span
-                      className={`w-5 h-5 rounded-md border flex items-center justify-center transition-colors ${
-                        isSelected
-                          ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
-                          : 'bg-white border-slate-300 text-transparent'
-                      }`}
-                    >
-                      <Check className="w-3.5 h-3.5 stroke-[3]" />
-                    </span>
-                  </button>
-
-                  {/* File Icon Box */}
-                  <button
-                    type="button"
-                    onClick={() => void handleOpenPreview(item)}
-                    className="w-11 h-11 rounded-xl bg-[#F4FAFB] border border-[#D9EFF1] flex items-center justify-center shrink-0 hover:border-[#0FA9B3] transition-colors"
-                    title="Xem trước tệp"
-                  >
-                    {renderItemTypeIcon(item)}
-                  </button>
-
-                  {/* File Meta */}
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
+                <div className="space-y-1.5 min-w-0">
+                  {/* Top row: Checkbox + File Icon + Category Badge */}
+                  <div className="flex items-start justify-between gap-1 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <ItemCheckbox
+                        checked={isSelected}
+                        onToggle={() => toggleSelectItem(item.id)}
+                        ariaLabel={`Chọn tệp ${item.fileName}`}
+                      />
                       <button
                         type="button"
                         onClick={() => void handleOpenPreview(item)}
-                        className="text-sm font-bold text-[#0F292E] hover:text-[#0FA9B3] text-left truncate max-w-full transition-colors"
+                        className="w-8 h-8 rounded-lg bg-[#F4FAFB] border border-[#D9EFF1] flex items-center justify-center shrink-0 hover:border-[#0FA9B3] transition-colors"
+                        title="Xem trước tệp"
                       >
-                        {item.fileName}
+                        {renderItemTypeIcon(item)}
                       </button>
-                      <span
-                        className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap ${getCategoryBadgeClass(
-                          item.category
-                        )}`}
-                      >
-                        {ARCHIVE_CATEGORY_LABELS[item.category]}
-                      </span>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md border text-[9.5px] sm:text-[10.5px] font-semibold whitespace-nowrap shrink-0 leading-tight ${getCategoryBadgeClass(
+                        item.category
+                      )}`}
+                    >
+                      {ARCHIVE_CATEGORY_LABELS[item.category]}
+                    </span>
+                  </div>
+
+                  {/* File Name */}
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenPreview(item)}
+                    className="block w-full text-left text-[11.5px] sm:text-xs font-bold text-[#0F292E] hover:text-[#0FA9B3] leading-tight break-words line-clamp-2 transition-colors"
+                    title={item.fileName}
+                  >
+                    {item.fileName}
+                  </button>
+
+                  {/* Badges */}
+                  {(item.sourceType !== 'archive' || isLocalOnly) && (
+                    <div className="flex flex-wrap items-center gap-1">
                       {item.sourceType !== 'archive' && (
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-semibold whitespace-nowrap">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9.5px] font-semibold whitespace-nowrap">
                           {item.sourceLabel}
                         </span>
                       )}
                       {isLocalOnly && (
-                        <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-700 text-[10px] font-semibold whitespace-nowrap">
-                          Lưu cục bộ trên thiết bị
+                        <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-700 text-[9.5px] font-semibold whitespace-nowrap">
+                          Lưu cục bộ
                         </span>
                       )}
                     </div>
+                  )}
 
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                      <span className="inline-flex items-center gap-1 font-medium text-slate-700">
-                        <Building2 className="w-3.5 h-3.5 text-[#0FA9B3]" />
+                  {/* Meta */}
+                  <div className="space-y-0.5 text-[10.5px] sm:text-[11px] text-slate-500 leading-tight min-w-0">
+                    <p className="inline-flex items-center gap-1 font-medium text-slate-700 max-w-full min-w-0">
+                      <Building2 className="w-3 h-3 text-[#0FA9B3] shrink-0" />
+                      <span className="truncate">
                         {item.buildingName}
                         {item.roomCode ? ` · ${item.roomCode}` : ''}
                       </span>
-                      {item.tenantName && <span>Khách: {item.tenantName}</span>}
-                      <span className="tabular-nums">{item.sizeLabel}</span>
+                    </p>
+                    {item.tenantName && (
+                      <p className="truncate">Khách: {item.tenantName}</p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+                      <span>{item.sizeLabel}</span>
                       {item.createdAt && (
-                        <span className="tabular-nums">{item.createdAt.slice(0, 10)}</span>
+                        <span className="font-medium text-slate-600">
+                          {formatDateDDMMYY(item.createdAt)}
+                        </span>
                       )}
                     </div>
-
-                    {item.note && (
-                      <p className="text-xs text-slate-500 line-clamp-1">{item.note}</p>
-                    )}
                   </div>
+
+                  {item.note && (
+                    <p className="text-[10.5px] text-slate-500 line-clamp-2 leading-snug break-words">
+                      {item.note}
+                    </p>
+                  )}
                 </div>
 
                 {/* Actions */}
-                <div className="flex items-center gap-1.5 pl-9 sm:pl-0 shrink-0">
+                <div className="flex items-center flex-wrap gap-1 pt-1.5 border-t border-slate-100">
                   <button
                     type="button"
                     onClick={() => void handleOpenPreview(item)}
-                    className="min-h-[36px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    className="min-h-[28px] px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] text-slate-700 text-[10.5px] sm:text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                   >
-                    <Eye className="w-3.5 h-3.5 text-[#0FA9B3]" />
+                    <Eye className="w-3 h-3 text-[#0FA9B3]" />
                     <span>Xem</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleDownloadSingle(item)}
-                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#E6F7F8] hover:bg-[#D1F2F4] border border-[#B2E5E8] text-[#0B8A93] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    className="min-h-[28px] px-2 py-1 rounded-lg bg-[#E6F7F8] hover:bg-[#D1F2F4] border border-[#B2E5E8] text-[#0B8A93] text-[10.5px] sm:text-[11px] font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                   >
-                    <Download className="w-3.5 h-3.5" />
+                    <Download className="w-3 h-3" />
                     <span>Tải về</span>
                   </button>
                   {item.canDelete && (
@@ -1078,13 +1607,13 @@ export function DocumentArchivePage() {
                       type="button"
                       onClick={() => setConfirmDeleteItem(item)}
                       aria-label={`Xóa tệp ${item.fileName}`}
-                      className="min-h-[36px] min-w-[36px] rounded-xl border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-600 flex items-center justify-center transition-colors"
+                      className="min-h-[28px] min-w-[28px] rounded-lg border border-rose-200 bg-rose-50/70 hover:bg-rose-100 text-rose-600 inline-flex items-center justify-center transition-colors ml-auto"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-3 h-3" />
                     </button>
                   )}
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>
@@ -1491,6 +2020,44 @@ export function DocumentArchivePage() {
           setConfirmDeleteItem(null);
         }}
       />
+
+      {/* Bulk Delete Confirm Modal (Admin+) */}
+      {(() => {
+        const selectedDisplayItems = filteredItems.filter((item) => selectedIds.has(item.id));
+        const deletableItems = selectedDisplayItems.filter((item) => item.canDelete);
+        const linkedCount = selectedDisplayItems.length - deletableItems.length;
+        const noteText =
+          linkedCount > 0 && deletableItems.length > 0
+            ? `Lưu ý: ${linkedCount} tệp liên kết từ Hồ sơ tòa nhà / Tạm trú sẽ được giữ nguyên; chỉ xóa ${deletableItems.length} tệp tải lên trong Lưu trữ hồ sơ.`
+            : linkedCount > 0 && deletableItems.length === 0
+              ? 'Các tệp đã chọn là tệp liên kết từ Hồ sơ tòa nhà / Tạm trú nên không thể xóa trực tiếp tại đây. Vui lòng xóa ở trang nguồn.'
+              : 'Các tệp đã chọn sẽ bị xóa khỏi Lưu trữ hồ sơ trên Cloud Firestore.';
+        return (
+          <BulkDeleteConfirmModal
+            open={bulkDeleteOpen && isAdmin}
+            title="Xác nhận xóa tệp hồ sơ đã chọn"
+            entityLabel="tệp hồ sơ"
+            items={selectedDisplayItems.map((item) => ({
+              id: item.id,
+              label: item.fileName,
+              sublabel: `${item.sourceLabel} · ${item.buildingName}${item.roomCode ? ` · P.${item.roomCode}` : ''}`,
+            }))}
+            note={noteText}
+            confirmDisabled={deletableItems.length === 0}
+            onClose={() => setBulkDeleteOpen(false)}
+            onConfirm={async () => {
+              const idsToDelete = deletableItems.map((item) => item.id);
+              if (idsToDelete.length === 0) return;
+              const res = await deleteArchiveDocumentsBatch(idsToDelete);
+              if (!res.ok) {
+                throw new Error(res.error || 'Không thể xóa tệp hồ sơ đã chọn.');
+              }
+              setSelectedIds(new Set());
+              setBulkDeleteOpen(false);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }
