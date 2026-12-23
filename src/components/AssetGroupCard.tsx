@@ -1,11 +1,14 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Building2,
+  Check,
   DoorClosed,
   Loader2,
   Plus,
   RotateCcw,
   Save,
+  Tag,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -38,8 +41,10 @@ const ROOM_ASSET_SUGGESTIONS = [
   'Giường ngủ',
   'Nệm cao su',
   'Tủ quần áo',
+  'Bàn ăn',
   'Bàn làm việc',
   'Ghế',
+  'Máy giặt',
   'Bếp từ / Bếp điện',
   'Máy hút mùi',
   'Tủ bếp',
@@ -62,6 +67,46 @@ const BUILDING_ASSET_SUGGESTIONS = [
   'Khu vực bếp chung',
   'Kệ để giày dép',
 ];
+
+function inferAssetCategory(name: string): string {
+  const s = name
+    .normalize('NFC')
+    .toLowerCase()
+    .trim();
+  if (!s) return 'Khác';
+
+  if (
+    /(máy lạnh|điều hòa|tủ lạnh|quạt|máy giặt|máy sấy|nước nóng|nóng lạnh|hút ẩm|tivi|tv)/.test(s)
+  ) {
+    return 'Điện lạnh';
+  }
+  if (
+    /(bếp|hút mùi|kệ chén|lò vi sóng|nồi cơm|ấm đun|chén|bồn rửa)/.test(s)
+  ) {
+    return 'Bếp';
+  }
+  if (
+    /(vòi sen|bồn cầu|lavabo|gương|vệ sinh|vòi nước|bồn tắm)/.test(s)
+  ) {
+    return 'Thiết bị vệ sinh';
+  }
+  if (
+    /(camera|khóa vân tay|khóa cửa|báo cháy|chữa cháy|chuông|cổng)/.test(s)
+  ) {
+    return 'An ninh';
+  }
+  if (
+    /(wifi|modem|router|bơm|đèn hành lang|thang máy)/.test(s)
+  ) {
+    return 'Thiết bị chung';
+  }
+  if (
+    /(bàn|ghế|giường|nệm|tủ|rèm|kệ|sofa|chăn|ga|gối)/.test(s)
+  ) {
+    return 'Nội thất';
+  }
+  return 'Khác';
+}
 
 interface RowDraft {
   tempId: string;
@@ -103,7 +148,7 @@ function createEmptyDraft(): RowDraft {
     tempId: createSafeId('draft'),
     name: '',
     category: '',
-    quantity: '0',
+    quantity: '1',
     condition: 'good',
     note: '',
   };
@@ -140,7 +185,6 @@ export function AssetGroupCard({
   const suggestions =
     scope === 'building' ? BUILDING_ASSET_SUGGESTIONS : ROOM_ASSET_SUGGESTIONS;
 
-  // Single source of truth: always read directly from live Firestore-synced store assets
   const groupAssets = useMemo(() => {
     return assets
       .filter((a) => {
@@ -161,12 +205,14 @@ export function AssetGroupCard({
     [groupAssets]
   );
 
-  // Local edits keyed by asset.id so live updates to untouched rows stay instant
   const [editsMap, setEditsMap] = useState<Record<string, Partial<RowDraft>>>({});
   const [draftRows, setDraftRows] = useState<RowDraft[]>(() => [createEmptyDraft()]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [openCatRowId, setOpenCatRowId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const catPopoverRef = useRef<HTMLDivElement | null>(null);
 
-  // Drop stale edit entries if an asset was deleted remotely
+  // Drop stale edits and selections if an asset was deleted remotely
   useEffect(() => {
     const existingIds = new Set(groupAssets.map((a) => a.id));
     setEditsMap((prev) => {
@@ -178,7 +224,27 @@ export function AssetGroupCard({
       });
       return next;
     });
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (existingIds.has(id)) next.add(id);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
   }, [groupAssets]);
+
+  useEffect(() => {
+    if (!openCatRowId) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (catPopoverRef.current?.contains(e.target as Node)) return;
+      setOpenCatRowId(null);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [openCatRowId]);
 
   const getSavedRowValue = (ast: AssetItem) => {
     const patch = editsMap[ast.id];
@@ -241,10 +307,30 @@ export function AssetGroupCard({
 
   const removeDraftRow = (tempId: string) => {
     setDraftRows((prev) => {
-      if (prev.length <= 1) {
-        return [createEmptyDraft()];
-      }
+      if (prev.length <= 1) return [createEmptyDraft()];
       return prev.filter((row) => row.tempId !== tempId);
+    });
+  };
+
+  const toggleSelectRow = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allVisibleSelected =
+    visibleSavedAssets.length > 0 &&
+    visibleSavedAssets.every((ast) => selectedIds.has(ast.id));
+
+  const toggleSelectAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) visibleSavedAssets.forEach((ast) => next.delete(ast.id));
+      else visibleSavedAssets.forEach((ast) => next.add(ast.id));
+      return next;
     });
   };
 
@@ -277,13 +363,14 @@ export function AssetGroupCard({
         const val = getSavedRowValue(ast);
         const cleanName = val.name.trim();
         if (!cleanName) return;
+        const finalCategory = val.category.trim() || inferAssetCategory(cleanName);
         batchItems.push({
           isNew: false,
           asset: {
             ...ast,
             roomCode: scope === 'room' ? roomCode : 'Chung tòa nhà',
             name: cleanName,
-            category: val.category.trim(),
+            category: finalCategory,
             quantity: parseNonNegativeQty(val.quantity),
             condition: val.condition,
             note: val.note.trim(),
@@ -296,6 +383,7 @@ export function AssetGroupCard({
       filledDraftRows.forEach((draft) => {
         const cleanName = draft.name.trim();
         if (!cleanName) return;
+        const finalCategory = draft.category.trim() || inferAssetCategory(cleanName);
         batchItems.push({
           isNew: true,
           asset: {
@@ -306,7 +394,7 @@ export function AssetGroupCard({
             roomId: scope === 'room' ? roomId : '',
             roomCode: scope === 'room' ? roomCode : 'Chung tòa nhà',
             name: cleanName,
-            category: draft.category.trim(),
+            category: finalCategory,
             quantity: parseNonNegativeQty(draft.quantity),
             condition: draft.condition,
             note: draft.note.trim(),
@@ -346,21 +434,33 @@ export function AssetGroupCard({
     });
   };
 
-  const renderCategoryOptions = (currentValue: string) => {
-    const inList = (ASSET_CATEGORIES as readonly string[]).includes(currentValue);
-    return (
-      <>
-        <option value="">Chọn nhóm</option>
-        {!inList && currentValue && (
-          <option value={currentValue}>{currentValue}</option>
-        )}
-        {ASSET_CATEGORIES.map((cat) => (
-          <option key={cat} value={cat}>
-            {cat}
-          </option>
-        ))}
-      </>
-    );
+  const handleBulkDeleteSelected = () => {
+    const targets = groupAssets.filter((a) => selectedIds.has(a.id));
+    if (targets.length === 0) return;
+    requestConfirm({
+      title: `Xóa ${targets.length} tài sản đã chọn`,
+      subtitle:
+        scope === 'building'
+          ? buildingName || 'Tài sản chung tòa nhà'
+          : `${buildingName ? `${buildingName} · ` : ''}${title}`,
+      targetName: targets.map((t) => t.name).join(', '),
+      tone: 'danger',
+      confirmLabel: 'Đồng ý xóa',
+      cancelLabel: 'Hủy',
+      description:
+        'Các tài sản đã chọn sẽ bị xóa khỏi Cloud Firestore và đồng bộ toàn hệ thống.',
+      onConfirm: async () => {
+        for (const t of targets) {
+          await deleteAsset(t.id);
+        }
+        setSelectedIds(new Set());
+      },
+    });
+  };
+
+  const handleBulkAssignCategory = (category: string) => {
+    const targets = groupAssets.filter((a) => selectedIds.has(a.id));
+    targets.forEach((ast) => updateSavedRow(ast, { category }));
   };
 
   const cardShellClass = embedded
@@ -378,28 +478,28 @@ export function AssetGroupCard({
       {/* Card Header */}
       {!hideHeader && (
         <div
-          className={`px-3.5 sm:px-4 py-2.5 sm:py-3 border-b border-[#D9EFF1] flex items-center justify-between gap-2 min-w-0 ${
+          className={`px-3 py-2.5 sm:px-4 sm:py-3 border-b border-[#D9EFF1] flex items-center justify-between gap-2 min-w-0 ${
             scope === 'building'
               ? 'bg-gradient-to-r from-[#E6F7F8]/90 via-[#F4FAFB] to-[#FEF3C7]/35'
               : 'bg-[#F4FAFB]/85'
           }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <div
-              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border ${
+              className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 border ${
                 scope === 'building'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
                   : 'bg-white border-[#B2E5E8] text-[#0FA9B3]'
               }`}
             >
               {scope === 'building' ? (
-                <Building2 className="w-4 h-4" />
+                <Building2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               ) : (
-                <DoorClosed className="w-4 h-4" />
+                <DoorClosed className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               )}
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-bold text-[#0F292E] truncate leading-tight">
+              <h3 className="text-xs sm:text-sm font-bold text-[#0F292E] truncate leading-tight">
                 {title}
               </h3>
               {subtitle && (
@@ -410,90 +510,228 @@ export function AssetGroupCard({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[11px] font-semibold text-[#0B8A93] bg-white border border-[#B2E5E8] px-2 py-0.5 rounded-lg tabular-nums whitespace-nowrap">
-              {groupAssets.length} loại · {totalUnits} món
-            </span>
+          <span className="text-[11px] font-semibold text-[#0B8A93] bg-white border border-[#B2E5E8] px-2 py-0.5 rounded-lg tabular-nums whitespace-nowrap shrink-0">
+            {groupAssets.length} loại · {totalUnits} món
+          </span>
+        </div>
+      )}
+
+      {/* Selected Quick Bar */}
+      {selectedIds.size > 0 && (canEdit || canDelete) && (
+        <div className="px-2.5 sm:px-3.5 py-2 bg-[#0F292E] text-white flex flex-wrap items-center justify-between gap-2 text-xs min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="font-bold tabular-nums">Đã chọn {selectedIds.size} món</span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 text-[11px] font-semibold"
+            >
+              Bỏ chọn
+            </button>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {canEdit && (
+              <select
+                aria-label="Gán nhanh nhóm cho các món đã chọn"
+                defaultValue=""
+                onChange={(e) => {
+                  if (!e.target.value) return;
+                  handleBulkAssignCategory(e.target.value);
+                  e.target.value = '';
+                }}
+                className="h-7 px-2 rounded-lg bg-white/10 border border-white/20 text-[11px] font-semibold text-white focus:outline-none"
+              >
+                <option value="" className="text-[#0F292E]">
+                  Gán nhóm...
+                </option>
+                {ASSET_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat} className="text-[#0F292E]">
+                    {cat}
+                  </option>
+                ))}
+              </select>
+            )}
+            {canDelete && (
+              <button
+                type="button"
+                onClick={handleBulkDeleteSelected}
+                className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <Trash2 className="w-3 h-3" />
+                <span>Xóa chọn</span>
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {/* Desktop Column Header (1 compact horizontal row) */}
-      {(visibleSavedAssets.length > 0 || canCreate) && (
-        <div className="hidden sm:grid sm:grid-cols-[minmax(0,1.75fr)_minmax(118px,0.95fr)_52px_minmax(122px,0.9fr)_30px] gap-1.5 px-3.5 py-1.5 bg-slate-50/75 border-b border-slate-100 text-[11px] font-semibold text-slate-500">
-          <span>Tên tài sản</span>
-          <span>Nhóm</span>
-          <span className="text-center">SL</span>
-          <span>Tình trạng</span>
-          <span className="sr-only">Xóa</span>
-        </div>
-      )}
-
-      {/* Asset Rows */}
-      <div className="divide-y divide-slate-100">
-        {visibleSavedAssets.length === 0 && !canCreate && (
-          <div className="px-4 py-5 text-center text-xs text-slate-400">
-            Chưa có tài sản nào được ghi nhận.
+      {/* Horizontal Scroll Container for Ultra-Narrow Mobile */}
+      <div className="overflow-x-auto min-w-0 max-w-full">
+        {/* Compact Column Header (1 row matching exact widths) */}
+        {(visibleSavedAssets.length > 0 || canCreate) && (
+          <div className="flex items-center gap-1.5 min-w-0 px-2.5 sm:px-3 py-1.5 bg-slate-50/80 border-b border-slate-100 text-[10.5px] font-semibold text-slate-500">
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={allVisibleSelected}
+              aria-label="Chọn tất cả tài sản"
+              onClick={toggleSelectAll}
+              disabled={visibleSavedAssets.length === 0}
+              className={`w-4 h-4 shrink-0 inline-flex items-center justify-center rounded-[4px] border transition-colors disabled:opacity-40 ${
+                allVisibleSelected
+                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                  : 'bg-white border-slate-300 text-transparent hover:border-[#0FA9B3]'
+              }`}
+            >
+              <Check className="w-2.5 h-2.5 stroke-[3]" />
+            </button>
+            <span className="flex-1 min-w-[96px]">Tên tài sản</span>
+            <span className="w-12 shrink-0 text-center">SL</span>
+            <span className="w-[112px] shrink-0">Trạng thái</span>
+            <span className="w-6 shrink-0 text-center sr-only">Xóa</span>
           </div>
         )}
 
-        {visibleSavedAssets.map((ast) => {
-          const val = getSavedRowValue(ast);
-          const dirty = isSavedRowDirty(ast);
+        {/* Single-Row Asset Items */}
+        <div className="divide-y divide-slate-100 min-w-0">
+          {visibleSavedAssets.length === 0 && !canCreate && (
+            <div className="px-4 py-5 text-center text-xs text-slate-400">
+              Chưa có tài sản nào được ghi nhận.
+            </div>
+          )}
 
-          return (
-            <div
-              key={ast.id}
-              className={`px-2.5 sm:px-3.5 py-2 transition-colors min-w-0 ${
-                dirty ? 'bg-[#FEF3C7]/25' : 'bg-white hover:bg-[#F9FCFD]'
-              }`}
-            >
-              {/* Mobile: 2 tight paired clusters ([Tên | SL | ×] + [Nhóm | Tình trạng]); Desktop: 1 balanced row */}
-              <div className="grid grid-cols-[minmax(0,1fr)_48px_30px] sm:grid-cols-[minmax(0,1.75fr)_minmax(118px,0.95fr)_52px_minmax(122px,0.9fr)_30px] gap-1.5 items-center min-w-0">
-                {/* 1. Name (Desktop col 1, Mobile row 1 col 1) */}
-                <div className="min-w-0 order-1">
-                  {canEdit ? (
-                    <input
-                      type="text"
-                      list={datalistId}
-                      aria-label={`Tên tài sản ${ast.name}`}
-                      value={val.name}
-                      onChange={(e) => updateSavedRow(ast, { name: e.target.value })}
-                      placeholder="Tên tài sản..."
-                      className="w-full min-w-0 min-h-[34px] px-2 py-1 rounded-lg border border-transparent hover:border-[#D9EFF1] focus:border-[#0FA9B3] focus:bg-white bg-slate-50/60 sm:bg-transparent text-xs sm:text-sm font-medium text-[#0F292E] truncate focus:outline-none transition-colors"
-                    />
-                  ) : (
-                    <span className="block w-full min-w-0 px-1 py-1 text-xs sm:text-sm font-medium text-[#0F292E] truncate">
-                      {ast.name}
+          {visibleSavedAssets.map((ast) => {
+            const val = getSavedRowValue(ast);
+            const dirty = isSavedRowDirty(ast);
+            const isSelected = selectedIds.has(ast.id);
+            const displayCat = val.category.trim() || inferAssetCategory(val.name);
+            const isCatOpen = openCatRowId === ast.id;
+
+            return (
+              <div
+                key={ast.id}
+                className={`px-2.5 sm:px-3 py-1.5 transition-colors min-w-0 ${
+                  isSelected
+                    ? 'bg-[#E6F7F8]/60'
+                    : dirty
+                      ? 'bg-[#FEF3C7]/30'
+                      : 'bg-white hover:bg-[#F9FCFD]'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {/* 1. Checkbox */}
+                  <button
+                    type="button"
+                    role="checkbox"
+                    aria-checked={isSelected}
+                    aria-label={`Chọn ${ast.name}`}
+                    onClick={() => toggleSelectRow(ast.id)}
+                    className="w-4 h-4 shrink-0 inline-flex items-center justify-center rounded-[4px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0FA9B3]"
+                  >
+                    <span
+                      className={`w-4 h-4 rounded-[4px] border flex items-center justify-center transition-colors ${
+                        isSelected
+                          ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                          : 'bg-white border-slate-300 hover:border-[#0FA9B3] text-transparent'
+                      }`}
+                    >
+                      <Check className="w-2.5 h-2.5 stroke-[3]" />
                     </span>
-                  )}
-                </div>
+                  </button>
 
-                {/* 2. Category (Desktop col 2, Mobile row 2 left half) */}
-                <div className="min-w-0 order-4 col-span-3 grid grid-cols-2 gap-1.5 sm:contents">
-                  <div className="min-w-0 sm:order-2">
+                  {/* 2. Name textbox (flex-1 min-w-[96px]) + subtle category popover icon */}
+                  <div className="relative flex-1 min-w-[96px] flex items-center">
                     {canEdit ? (
-                      <select
-                        aria-label={`Nhóm của ${ast.name}`}
-                        value={val.category}
-                        onChange={(e) => updateSavedRow(ast, { category: e.target.value })}
-                        className={`w-full min-w-0 min-h-[34px] px-1.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs truncate focus:outline-none focus:border-[#0FA9B3] ${
-                          val.category ? 'text-slate-700' : 'text-slate-400'
-                        }`}
-                      >
-                        {renderCategoryOptions(val.category)}
-                      </select>
+                      <input
+                        type="text"
+                        list={datalistId}
+                        aria-label={`Tên tài sản ${ast.name}`}
+                        value={val.name}
+                        onChange={(e) => updateSavedRow(ast, { name: e.target.value })}
+                        placeholder="Tên tài sản..."
+                        className="w-full min-w-0 h-[34px] pl-2 pr-7 py-1 rounded-lg border border-transparent hover:border-[#D9EFF1] focus:border-[#0FA9B3] focus:bg-white bg-slate-50/70 text-xs sm:text-sm font-medium text-[#0F292E] truncate focus:outline-none transition-colors"
+                      />
                     ) : (
-                      <span className="block px-1 py-1 text-xs text-slate-600 truncate">
-                        {ast.category || 'Chưa chọn nhóm'}
+                      <span className="block w-full min-w-0 pl-1.5 pr-6 py-1 text-xs sm:text-sm font-medium text-[#0F292E] truncate">
+                        {ast.name}
                       </span>
+                    )}
+
+                    {canEdit && (
+                      <div
+                        ref={isCatOpen ? catPopoverRef : undefined}
+                        className="absolute right-1 top-1/2 -translate-y-1/2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setOpenCatRowId(isCatOpen ? null : ast.id)}
+                          title={`Nhóm: ${displayCat} (bấm để đổi)`}
+                          aria-label={`Chọn nhóm cho ${ast.name} (hiện tại: ${displayCat})`}
+                          className={`w-5 h-5 rounded-md inline-flex items-center justify-center transition-colors ${
+                            val.category
+                              ? 'text-[#0FA9B3] bg-[#E6F7F8]'
+                              : 'text-slate-300 hover:text-[#0FA9B3] hover:bg-slate-100'
+                          }`}
+                        >
+                          <Tag className="w-3 h-3" />
+                        </button>
+
+                        {isCatOpen && (
+                          <div
+                            role="menu"
+                            className="fixed sm:absolute right-3 sm:right-0 top-auto sm:top-full mt-1 z-50 w-40 rounded-xl border border-[#B2E5E8] bg-white shadow-xl p-1.5 space-y-0.5"
+                          >
+                            <p className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wide">
+                              Nhóm tài sản
+                            </p>
+                            {ASSET_CATEGORIES.map((cat) => {
+                              const active = displayCat === cat;
+                              return (
+                                <button
+                                  key={cat}
+                                  type="button"
+                                  onClick={() => {
+                                    updateSavedRow(ast, { category: cat });
+                                    setOpenCatRowId(null);
+                                  }}
+                                  className={`w-full px-2 py-1.5 rounded-lg text-left text-xs font-semibold flex items-center justify-between gap-1 ${
+                                    active
+                                      ? 'bg-[#E6F7F8] text-[#0B8A93]'
+                                      : 'text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <span className="truncate">{cat}</span>
+                                  {active && <Check className="w-3 h-3 shrink-0" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
 
-                  {/* Condition (Desktop col 4, Mobile row 2 right half) */}
-                  <div className="flex items-center gap-1 min-w-0 rounded-lg border border-[#D9EFF1] bg-white px-1.5 min-h-[34px] sm:order-4">
+                  {/* 3. Quantity textbox (w-12 shrink-0 text-center tabular-nums) */}
+                  {canEdit ? (
+                    <input
+                      type="number"
+                      min={0}
+                      inputMode="numeric"
+                      aria-label={`Số lượng ${ast.name}`}
+                      value={val.quantity}
+                      onChange={(e) => updateSavedRow(ast, { quantity: e.target.value })}
+                      className="w-12 shrink-0 h-[34px] px-1 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs font-semibold text-center text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    />
+                  ) : (
+                    <span className="w-12 shrink-0 py-1 text-xs font-semibold text-center text-[#0F292E] tabular-nums">
+                      {parseNonNegativeQty(ast.quantity)}
+                    </span>
+                  )}
+
+                  {/* 4. Condition combobox (w-[112px] shrink-0) */}
+                  <div className="w-[112px] shrink-0 flex items-center gap-1 rounded-lg border border-[#D9EFF1] bg-white px-1.5 h-[34px]">
                     <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${CONDITION_DOT[val.condition]}`}
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${CONDITION_DOT[val.condition]}`}
                     />
                     {canEdit ? (
                       <select
@@ -504,7 +742,7 @@ export function AssetGroupCard({
                             condition: e.target.value as AssetCondition,
                           })
                         }
-                        className={`w-full min-w-0 py-1 bg-transparent text-xs font-semibold truncate focus:outline-none cursor-pointer ${CONDITION_TEXT[val.condition]}`}
+                        className={`w-full min-w-0 py-0.5 bg-transparent text-[11px] font-semibold truncate focus:outline-none cursor-pointer ${CONDITION_TEXT[val.condition]}`}
                       >
                         {(Object.keys(ASSET_CONDITION_LABELS) as AssetCondition[]).map(
                           (cond) => (
@@ -516,155 +754,182 @@ export function AssetGroupCard({
                       </select>
                     ) : (
                       <span
-                        className={`text-xs font-semibold truncate ${CONDITION_TEXT[ast.condition]}`}
+                        className={`text-[11px] font-semibold truncate ${CONDITION_TEXT[ast.condition]}`}
                       >
                         {ASSET_CONDITION_LABELS[ast.condition]}
                       </span>
                     )}
                   </div>
-                </div>
 
-                {/* 3. Quantity (Desktop col 3, Mobile row 1 col 2) */}
-                <div className="min-w-0 order-2 sm:order-3">
-                  {canEdit ? (
+                  {/* 5. Delete button (w-6 shrink-0) */}
+                  <div className="w-6 shrink-0 flex items-center justify-center">
+                    {canDelete && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSavedAsset(ast)}
+                        aria-label={`Xóa ${ast.name}`}
+                        title="Xóa tài sản"
+                        className="w-6 h-6 rounded-md flex items-center justify-center text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Single-Row Draft Input Row(s) at the bottom */}
+          {canCreate &&
+            draftRows.map((draft, idx) => {
+              const displayCat = draft.category.trim() || inferAssetCategory(draft.name);
+              const isCatOpen = openCatRowId === draft.tempId;
+
+              return (
+                <div
+                  key={draft.tempId}
+                  className="px-2.5 sm:px-3 py-1.5 bg-[#F9FCFD] min-w-0"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {/* 1. Checkbox placeholder (aligned with rows above) */}
+                    <span className="w-4 h-4 shrink-0 inline-flex items-center justify-center">
+                      <span className="w-4 h-4 rounded-[4px] border border-dashed border-slate-300 bg-white/60" />
+                    </span>
+
+                    {/* 2. Name textbox (flex-1 min-w-[96px]) + subtle category popover */}
+                    <div className="relative flex-1 min-w-[96px] flex items-center">
+                      <input
+                        type="text"
+                        list={datalistId}
+                        aria-label={`Thêm tài sản mới dòng ${idx + 1} cho ${title}`}
+                        value={draft.name}
+                        onChange={(e) =>
+                          updateDraftRow(draft.tempId, { name: e.target.value })
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && draft.name.trim()) {
+                            e.preventDefault();
+                            void handleSaveAll();
+                          }
+                        }}
+                        placeholder="+ Tên tài sản..."
+                        className="w-full min-w-0 h-[34px] pl-2 pr-7 py-1 rounded-lg border border-dashed border-[#9FDDE1] focus:border-solid focus:border-[#0FA9B3] bg-white text-xs sm:text-sm text-[#0F292E] placeholder:text-slate-400 truncate focus:outline-none transition-colors"
+                      />
+
+                      <div
+                        ref={isCatOpen ? catPopoverRef : undefined}
+                        className="absolute right-1 top-1/2 -translate-y-1/2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenCatRowId(isCatOpen ? null : draft.tempId)
+                          }
+                          title={`Nhóm dự kiến: ${displayCat} (bấm để chọn)`}
+                          aria-label={`Chọn nhóm cho tài sản mới (hiện tại: ${displayCat})`}
+                          className={`w-5 h-5 rounded-md inline-flex items-center justify-center transition-colors ${
+                            draft.category
+                              ? 'text-[#0FA9B3] bg-[#E6F7F8]'
+                              : 'text-slate-300 hover:text-[#0FA9B3] hover:bg-slate-100'
+                          }`}
+                        >
+                          <Tag className="w-3 h-3" />
+                        </button>
+
+                        {isCatOpen && (
+                          <div
+                            role="menu"
+                            className="fixed sm:absolute right-3 sm:right-0 top-auto sm:top-full mt-1 z-50 w-40 rounded-xl border border-[#B2E5E8] bg-white shadow-xl p-1.5 space-y-0.5"
+                          >
+                            <p className="px-2 py-1 text-[10px] font-bold text-slate-400 uppercase tracking-wide">
+                              Nhóm tài sản
+                            </p>
+                            {ASSET_CATEGORIES.map((cat) => {
+                              const active = displayCat === cat;
+                              return (
+                                <button
+                                  key={cat}
+                                  type="button"
+                                  onClick={() => {
+                                    updateDraftRow(draft.tempId, { category: cat });
+                                    setOpenCatRowId(null);
+                                  }}
+                                  className={`w-full px-2 py-1.5 rounded-lg text-left text-xs font-semibold flex items-center justify-between gap-1 ${
+                                    active
+                                      ? 'bg-[#E6F7F8] text-[#0B8A93]'
+                                      : 'text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <span className="truncate">{cat}</span>
+                                  {active && <Check className="w-3 h-3 shrink-0" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 3. Quantity textbox (w-12 shrink-0) */}
                     <input
                       type="number"
                       min={0}
                       inputMode="numeric"
-                      aria-label={`Số lượng ${ast.name}`}
-                      value={val.quantity}
-                      onChange={(e) => updateSavedRow(ast, { quantity: e.target.value })}
-                      className="w-full min-w-0 min-h-[34px] px-1 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs font-semibold text-center text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                    />
-                  ) : (
-                    <span className="block py-1 text-xs font-semibold text-center text-[#0F292E] tabular-nums">
-                      {parseNonNegativeQty(ast.quantity)}
-                    </span>
-                  )}
-                </div>
-
-                {/* 4. Delete button (Desktop col 5, Mobile row 1 col 3) */}
-                <div className="flex items-center justify-center order-3 sm:order-5">
-                  {canDelete && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteSavedAsset(ast)}
-                      aria-label={`Xóa ${ast.name}`}
-                      title="Xóa tài sản"
-                      className="w-[30px] h-[30px] rounded-lg flex items-center justify-center text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition-colors"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-
-        {/* Always-available Draft Input Row(s) at the bottom */}
-        {canCreate &&
-          draftRows.map((draft, idx) => (
-            <div
-              key={draft.tempId}
-              className="px-2.5 sm:px-3.5 py-2 bg-[#F9FCFD] min-w-0"
-            >
-              <div className="grid grid-cols-[minmax(0,1fr)_48px_30px] sm:grid-cols-[minmax(0,1.75fr)_minmax(118px,0.95fr)_52px_minmax(122px,0.9fr)_30px] gap-1.5 items-center min-w-0">
-                {/* 1. Name */}
-                <div className="min-w-0 order-1">
-                  <input
-                    type="text"
-                    list={datalistId}
-                    aria-label={`Thêm tài sản mới dòng ${idx + 1} cho ${title}`}
-                    value={draft.name}
-                    onChange={(e) => updateDraftRow(draft.tempId, { name: e.target.value })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && draft.name.trim()) {
-                        e.preventDefault();
-                        void handleSaveAll();
-                      }
-                    }}
-                    placeholder="+ Tên tài sản..."
-                    className="w-full min-w-0 min-h-[34px] px-2 py-1 rounded-lg border border-dashed border-[#9FDDE1] focus:border-solid focus:border-[#0FA9B3] bg-white text-xs sm:text-sm text-[#0F292E] placeholder:text-slate-400 truncate focus:outline-none transition-colors"
-                  />
-                </div>
-
-                {/* 2. Category + Condition (wrapped on mobile row 2, unboxed via sm:contents on desktop) */}
-                <div className="min-w-0 order-4 col-span-3 grid grid-cols-2 gap-1.5 sm:contents">
-                  <div className="min-w-0 sm:order-2">
-                    <select
-                      aria-label="Nhóm tài sản mới"
-                      value={draft.category}
+                      aria-label="Số lượng tài sản mới"
+                      value={draft.quantity}
                       onChange={(e) =>
-                        updateDraftRow(draft.tempId, { category: e.target.value })
+                        updateDraftRow(draft.tempId, { quantity: e.target.value })
                       }
-                      className={`w-full min-w-0 min-h-[34px] px-1.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs truncate focus:outline-none focus:border-[#0FA9B3] ${
-                        draft.category ? 'text-slate-700' : 'text-slate-400'
-                      }`}
-                    >
-                      {renderCategoryOptions(draft.category)}
-                    </select>
-                  </div>
-
-                  <div className="flex items-center gap-1 min-w-0 rounded-lg border border-[#D9EFF1] bg-white px-1.5 min-h-[34px] sm:order-4">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${CONDITION_DOT[draft.condition]}`}
+                      className="w-12 shrink-0 h-[34px] px-1 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs font-semibold text-center text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                     />
-                    <select
-                      aria-label="Tình trạng tài sản mới"
-                      value={draft.condition}
-                      onChange={(e) =>
-                        updateDraftRow(draft.tempId, {
-                          condition: e.target.value as AssetCondition,
-                        })
-                      }
-                      className={`w-full min-w-0 py-1 bg-transparent text-xs font-semibold truncate focus:outline-none cursor-pointer ${CONDITION_TEXT[draft.condition]}`}
-                    >
-                      {(Object.keys(ASSET_CONDITION_LABELS) as AssetCondition[]).map(
-                        (cond) => (
-                          <option key={cond} value={cond} className="text-[#0F292E]">
-                            {ASSET_CONDITION_LABELS[cond]}
-                          </option>
-                        )
-                      )}
-                    </select>
+
+                    {/* 4. Condition combobox (w-[112px] shrink-0) */}
+                    <div className="w-[112px] shrink-0 flex items-center gap-1 rounded-lg border border-[#D9EFF1] bg-white px-1.5 h-[34px]">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${CONDITION_DOT[draft.condition]}`}
+                      />
+                      <select
+                        aria-label="Tình trạng tài sản mới"
+                        value={draft.condition}
+                        onChange={(e) =>
+                          updateDraftRow(draft.tempId, {
+                            condition: e.target.value as AssetCondition,
+                          })
+                        }
+                        className={`w-full min-w-0 py-0.5 bg-transparent text-[11px] font-semibold truncate focus:outline-none cursor-pointer ${CONDITION_TEXT[draft.condition]}`}
+                      >
+                        {(Object.keys(ASSET_CONDITION_LABELS) as AssetCondition[]).map(
+                          (cond) => (
+                            <option key={cond} value={cond} className="text-[#0F292E]">
+                              {ASSET_CONDITION_LABELS[cond]}
+                            </option>
+                          )
+                        )}
+                      </select>
+                    </div>
+
+                    {/* 5. Remove draft button (w-6 shrink-0) */}
+                    <div className="w-6 shrink-0 flex items-center justify-center">
+                      <button
+                        type="button"
+                        onClick={() => removeDraftRow(draft.tempId)}
+                        aria-label="Xóa dòng nhập"
+                        title={draftRows.length > 1 ? 'Xóa dòng này' : 'Xóa nội dung dòng'}
+                        className={`w-6 h-6 rounded-md flex items-center justify-center transition-colors ${
+                          draftRows.length > 1 || draft.name.trim()
+                            ? 'text-slate-400 hover:bg-rose-50 hover:text-rose-600'
+                            : 'text-slate-200 cursor-default'
+                        }`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
-
-                {/* 3. Quantity (default 0) */}
-                <div className="min-w-0 order-2 sm:order-3">
-                  <input
-                    type="number"
-                    min={0}
-                    inputMode="numeric"
-                    aria-label="Số lượng tài sản mới"
-                    value={draft.quantity}
-                    onChange={(e) =>
-                      updateDraftRow(draft.tempId, { quantity: e.target.value })
-                    }
-                    className="w-full min-w-0 min-h-[34px] px-1 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs font-semibold text-center text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-                  />
-                </div>
-
-                {/* 4. Remove Draft button */}
-                <div className="flex items-center justify-center order-3 sm:order-5">
-                  <button
-                    type="button"
-                    onClick={() => removeDraftRow(draft.tempId)}
-                    aria-label="Xóa dòng nhập"
-                    title={draftRows.length > 1 ? 'Xóa dòng này' : 'Xóa nội dung dòng'}
-                    className={`w-[30px] h-[30px] rounded-lg flex items-center justify-center transition-colors ${
-                      draftRows.length > 1 || draft.name.trim()
-                        ? 'text-slate-400 hover:bg-rose-50 hover:text-rose-600'
-                        : 'text-slate-200 cursor-default'
-                    }`}
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          ))}
+              );
+            })}
+        </div>
       </div>
 
       {/* Footer Actions: + Thêm dòng & Lưu */}

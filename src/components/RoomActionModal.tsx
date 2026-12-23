@@ -80,13 +80,16 @@ import {
 } from './MemberResidenceFields';
 import { MemberUnifiedForm, createEmptyMemberDraft } from './MemberUnifiedForm';
 import { AssetGroupCard } from './AssetGroupCard';
+import { RoomUtilityHistoryPanel } from './RoomUtilityHistoryPanel';
+import { buildRoomUtilityPeriodHistory } from '../lib/utilityHistory';
 
-export type RoomModalTab = 'edit' | 'members' | 'assets' | 'history';
+export type RoomModalTab = 'edit' | 'members' | 'assets' | 'history' | 'utility_history';
 
 interface RoomActionModalProps {
   room: Room;
   building: Building;
   initialTab?: RoomModalTab;
+  onSelectBillingMonth?: (monthKey: string) => void;
   onClose: () => void;
 }
 
@@ -103,6 +106,7 @@ export function RoomActionModal({
   room,
   building,
   initialTab = 'edit',
+  onSelectBillingMonth,
   onClose,
 }: RoomActionModalProps) {
   const {
@@ -110,6 +114,7 @@ export function RoomActionModal({
     activeAccount,
     activePermissions,
     assets,
+    invoices,
     residences,
     roomHistories,
     updateRoomPaymentStatus,
@@ -148,6 +153,16 @@ export function RoomActionModal({
           a.roomId === room.id
       ).length,
     [assets, building.id, room.id]
+  );
+
+  const roomUtilityPeriods = useMemo(
+    () =>
+      buildRoomUtilityPeriodHistory({
+        roomId: room.id,
+        invoices,
+        roomHistories,
+      }),
+    [room.id, invoices, roomHistories]
   );
 
   // Room basic & contract states
@@ -1411,13 +1426,13 @@ export function RoomActionModal({
           </button>
         </div>
 
-        {/* 4 Touch-Friendly Tabs */}
+        {/* Touch-Friendly Tabs (5 tabs, horizontal scroll safe on narrow phones) */}
         <div className="px-2.5 sm:px-5 py-2.5 sm:py-3 border-b border-[#D9EFF1] bg-[#F4FAFB]">
-          <div className="grid grid-cols-4 gap-1 sm:gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:grid sm:grid-cols-5 sm:gap-2">
             <button
               type="button"
               onClick={() => setActiveTab('edit')}
-              className={`min-h-[42px] sm:min-h-[46px] min-w-0 px-1 sm:px-2.5 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              className={`min-h-[40px] sm:min-h-[44px] min-w-0 px-2.5 sm:px-2 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-all ${
                 activeTab === 'edit'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
                   : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
@@ -1431,7 +1446,7 @@ export function RoomActionModal({
             <button
               type="button"
               onClick={() => setActiveTab('members')}
-              className={`min-h-[42px] sm:min-h-[46px] min-w-0 px-1 sm:px-2.5 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              className={`min-h-[40px] sm:min-h-[44px] min-w-0 px-2.5 sm:px-2 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-all ${
                 activeTab === 'members'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
                   : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
@@ -1445,7 +1460,7 @@ export function RoomActionModal({
             <button
               type="button"
               onClick={() => setActiveTab('assets')}
-              className={`min-h-[42px] sm:min-h-[46px] min-w-0 px-1 sm:px-2.5 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              className={`min-h-[40px] sm:min-h-[44px] min-w-0 px-2.5 sm:px-2 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-all ${
                 activeTab === 'assets'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
                   : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
@@ -1457,8 +1472,22 @@ export function RoomActionModal({
 
             <button
               type="button"
+              onClick={() => setActiveTab('utility_history')}
+              className={`min-h-[40px] sm:min-h-[44px] min-w-0 px-2.5 sm:px-2 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-all ${
+                activeTab === 'utility_history'
+                  ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
+                  : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
+              }`}
+            >
+              <CalendarClock className="w-3.5 h-3.5 shrink-0 hidden sm:inline" />
+              <span className="truncate sm:hidden">Theo kỳ ({roomUtilityPeriods.length})</span>
+              <span className="truncate hidden sm:inline">Lịch sử theo kỳ ({roomUtilityPeriods.length})</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab('history')}
-              className={`min-h-[42px] sm:min-h-[46px] min-w-0 px-1 sm:px-2.5 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition-all ${
+              className={`min-h-[40px] sm:min-h-[44px] min-w-0 px-2.5 sm:px-2 py-2 rounded-xl border text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-all ${
                 activeTab === 'history'
                   ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white shadow-xs'
                   : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
@@ -3604,6 +3633,15 @@ export function RoomActionModal({
                 </button>
               </div>
             </div>
+          )}
+          {/* TAB: LỊCH SỬ ĐIỆN NƯỚC THEO KỲ */}
+          {activeTab === 'utility_history' && (
+            <RoomUtilityHistoryPanel
+              room={room}
+              rows={roomUtilityPeriods}
+              onSelectBillingMonth={onSelectBillingMonth}
+              onClose={onClose}
+            />
           )}
         </div>
       </div>

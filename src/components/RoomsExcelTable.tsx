@@ -2,10 +2,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Columns3,
   Copy,
   Droplets,
   Edit3,
+  History,
   Lock,
   RefreshCw,
   RotateCcw,
@@ -15,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   Building,
+  DEFAULT_MIN_REPORT_MONTH,
   ROOM_STATUS_META,
   Room,
   RoomHistoryRecord,
@@ -25,6 +29,7 @@ import {
   calculateRoomMonthlyTotal,
   calculateRoomParkingFee,
   formatVND,
+  getBuildingPeriodLockStatus,
   getEffectiveOccupants,
   getRoomBillingDueInfo,
   getRoomPaymentStatus,
@@ -37,6 +42,15 @@ import {
 import { BatchRoomBillingUpdate, useStore } from '../context/StoreContext';
 import { useConfirmAction } from './ConfirmDeleteModal';
 import { ViewModeIconToggle } from './ViewModeIconToggle';
+import { UtilityHistoryModal } from './UtilityHistoryModal';
+import { RoomModalTab } from './RoomActionModal';
+import {
+  buildBuildingUtilityPeriodHistory,
+  formatPeriodTMMYYYY,
+  getEffectiveCurrentBillingMonth,
+  hasBuildingRecordedMonth,
+  shiftMonthKey,
+} from '../lib/utilityHistory';
 
 export type ClosingDisplayMode = 'excel' | 'cards';
 
@@ -45,7 +59,7 @@ interface RoomsExcelTableProps {
   building: Building;
   billingMonth?: string;
   onChangeBillingMonth?: (month: string) => void;
-  onOpenRoomDetail: (roomId: string) => void;
+  onOpenRoomDetail: (roomId: string, tab?: RoomModalTab) => void;
   displayMode?: ClosingDisplayMode;
   onChangeDisplayMode?: (mode: ClosingDisplayMode) => void;
 }
@@ -595,16 +609,53 @@ export function RoomsExcelTable({
     return 'm³';
   }, [building.waterMode]);
 
-  const currentMonthKey = useMemo(() => getDefaultMonthKey(), []);
+  const currentMonthKey = useMemo(() => getEffectiveCurrentBillingMonth(), []);
   const [internalBillingMonth, setInternalBillingMonth] = useState<string>(currentMonthKey);
   const billingMonth =
-    controlledBillingMonth && /^\d{4}-\d{2}$/.test(controlledBillingMonth)
+    controlledBillingMonth &&
+    /^\d{4}-\d{2}$/.test(controlledBillingMonth) &&
+    controlledBillingMonth >= DEFAULT_MIN_REPORT_MONTH
       ? controlledBillingMonth
       : internalBillingMonth;
-  const setBillingMonth = (nextMonth: string) => {
+  const setBillingMonth = (rawMonth: string) => {
+    const nextMonth =
+      rawMonth && rawMonth < DEFAULT_MIN_REPORT_MONTH ? DEFAULT_MIN_REPORT_MONTH : rawMonth;
+    if (rawMonth && rawMonth < DEFAULT_MIN_REPORT_MONTH) {
+      showToast(`Chỉ hỗ trợ chốt & xem lịch sử từ kỳ ${formatPeriodTMMYYYY(DEFAULT_MIN_REPORT_MONTH)}.`);
+    }
     setInternalBillingMonth(nextMonth);
     onChangeBillingMonth?.(nextMonth);
   };
+
+  const prevMonthKey = useMemo(() => shiftMonthKey(billingMonth, -1), [billingMonth]);
+  const nextMonthKey = useMemo(() => shiftMonthKey(billingMonth, 1), [billingMonth]);
+  const canGoPrevMonth = billingMonth > DEFAULT_MIN_REPORT_MONTH;
+
+  const currentMonthLockStatus = useMemo(() => {
+    const hasDocs = hasBuildingRecordedMonth(building.id, billingMonth, invoices, roomHistories);
+    return getBuildingPeriodLockStatus(building, billingMonth, hasDocs);
+  }, [building, billingMonth, invoices, roomHistories]);
+
+  const nextMonthLockStatus = useMemo(() => {
+    const hasDocs = hasBuildingRecordedMonth(building.id, nextMonthKey, invoices, roomHistories);
+    return getBuildingPeriodLockStatus(building, nextMonthKey, hasDocs);
+  }, [building, nextMonthKey, invoices, roomHistories]);
+
+  const canGoNextMonth = !nextMonthLockStatus.isPeriodLocked;
+
+  const buildingHistoryRows = useMemo(
+    () =>
+      buildBuildingUtilityPeriodHistory({
+        building,
+        rooms,
+        invoices,
+        roomHistories,
+        activeMonthKey: billingMonth,
+      }),
+    [building, rooms, invoices, roomHistories, billingMonth]
+  );
+
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
 
   const [draftsByMonth, setDraftsByMonth] = useState<
     Record<string, Record<string, RowDraft>>
@@ -1353,25 +1404,89 @@ export function RoomsExcelTable({
 
   return (
     <div className="space-y-3">
-      {/* Toolbar: Kỳ chốt sổ + Tổng dự kiến + Lưu tất cả */}
+      {/* Toolbar: Kỳ chốt sổ + Tổng dự kiến + Lịch sử + Lưu tất cả */}
       <div className="zin-card px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             <label
               htmlFor="excel-billing-month"
               className="text-xs font-bold text-slate-700 whitespace-nowrap"
             >
-              Kỳ chốt sổ:
+              Kỳ chốt số:
             </label>
-            <input
-              id="excel-billing-month"
-              type="month"
-              value={billingMonth}
-              onChange={(e) => {
-                if (e.target.value) setBillingMonth(e.target.value);
-              }}
-              className="min-h-[38px] px-2.5 py-1 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-            />
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                disabled={!canGoPrevMonth}
+                onClick={() => {
+                  if (canGoPrevMonth) setBillingMonth(prevMonthKey);
+                }}
+                title={
+                  canGoPrevMonth
+                    ? `Xem tháng trước (${formatPeriodTMMYYYY(prevMonthKey)})`
+                    : `Không có dữ liệu trước ${formatPeriodTMMYYYY(DEFAULT_MIN_REPORT_MONTH)}`
+                }
+                aria-label="Chuyển sang tháng trước"
+                className="h-[38px] w-[32px] rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] disabled:opacity-35 disabled:cursor-not-allowed text-[#0F292E] inline-flex items-center justify-center shrink-0 transition-colors"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <input
+                id="excel-billing-month"
+                type="month"
+                min={DEFAULT_MIN_REPORT_MONTH}
+                value={billingMonth}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!val) return;
+                  if (val < DEFAULT_MIN_REPORT_MONTH) {
+                    setBillingMonth(DEFAULT_MIN_REPORT_MONTH);
+                    return;
+                  }
+                  const hasDocs = hasBuildingRecordedMonth(building.id, val, invoices, roomHistories);
+                  const lockInfo = getBuildingPeriodLockStatus(building, val, hasDocs);
+                  if (lockInfo.isPeriodLocked) {
+                    showToast(lockInfo.lockedLabel);
+                    return;
+                  }
+                  setBillingMonth(val);
+                }}
+                className="min-h-[38px] px-2 py-1 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+              />
+              <button
+                type="button"
+                disabled={!canGoNextMonth}
+                onClick={() => {
+                  if (canGoNextMonth) setBillingMonth(nextMonthKey);
+                }}
+                title={
+                  canGoNextMonth
+                    ? `Xem tháng sau (${formatPeriodTMMYYYY(nextMonthKey)})`
+                    : nextMonthLockStatus.lockedLabel
+                }
+                aria-label="Chuyển sang tháng sau"
+                className="h-[38px] w-[32px] rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#F4FAFB] disabled:opacity-35 disabled:cursor-not-allowed text-[#0F292E] inline-flex items-center justify-center shrink-0 transition-colors"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+            {billingMonth !== currentMonthKey && (
+              <button
+                type="button"
+                onClick={() => setBillingMonth(currentMonthKey)}
+                title={`Quay về kỳ hiện tại (${formatPeriodTMMYYYY(currentMonthKey)})`}
+                className="min-h-[34px] px-2.5 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <RotateCcw className="w-3 h-3 text-[#F59E0B] shrink-0" />
+                <span>Kỳ hiện tại</span>
+              </button>
+            )}
+            {currentMonthLockStatus.isPeriodLocked && (
+              <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap">
+                <Lock className="w-3 h-3 shrink-0" />
+                <span>{currentMonthLockStatus.lockedLabel}</span>
+              </span>
+            )}
           </div>
 
           <div className="h-5 w-px bg-[#D9EFF1] hidden sm:block" />
@@ -1408,6 +1523,15 @@ export function RoomsExcelTable({
               <span>Hoàn tác</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowHistoryModal(true)}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/70 hover:bg-[#E6F7F8] text-[#0B8A93] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <History className="w-4 h-4 shrink-0" />
+            <span>Lịch sử</span>
+          </button>
 
           {canCalcBilling && (
             <button
@@ -1766,9 +1890,9 @@ export function RoomsExcelTable({
                       <div className="flex items-center justify-between gap-1 min-w-0">
                         <button
                           type="button"
-                          onClick={() => onOpenRoomDetail(room.id)}
-                          title={`Phòng ${room.code} · Thu ngày ${baseline.billingDay} · Cọc ${formatVND(baseline.depositAmount)}`}
-                          className="font-bold text-[#0F292E] hover:text-[#0FA9B3] text-xs whitespace-nowrap text-left truncate transition-colors min-w-0"
+                          onClick={() => onOpenRoomDetail(room.id, 'utility_history')}
+                          title={`Xem lịch sử điện nước theo kỳ · Phòng ${room.code}`}
+                          className="font-bold text-[#0F292E] hover:text-[#0FA9B3] text-xs whitespace-nowrap text-left truncate transition-colors min-w-0 underline decoration-dotted decoration-[#0FA9B3]/40 underline-offset-2"
                         >
                           {room.code}
                         </button>
@@ -2308,8 +2432,9 @@ export function RoomsExcelTable({
                   <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
                     <button
                       type="button"
-                      onClick={() => onOpenRoomDetail(room.id)}
-                      className="text-sm font-bold text-[#0F292E] hover:text-[#0FA9B3] transition-colors shrink-0 tabular-nums"
+                      onClick={() => onOpenRoomDetail(room.id, 'utility_history')}
+                      title={`Xem lịch sử điện nước theo kỳ · Phòng ${room.code}`}
+                      className="text-sm font-bold text-[#0F292E] hover:text-[#0FA9B3] transition-colors shrink-0 tabular-nums underline decoration-dotted decoration-[#0FA9B3]/40 underline-offset-2"
                     >
                       {room.code}
                     </button>
@@ -2659,6 +2784,16 @@ export function RoomsExcelTable({
           })}
         </div>
       )}
+
+      <UtilityHistoryModal
+        open={showHistoryModal}
+        buildingName={building.name}
+        activeMonth={billingMonth}
+        currentMonth={currentMonthKey}
+        rows={buildingHistoryRows}
+        onClose={() => setShowHistoryModal(false)}
+        onSelectMonth={(mk) => setBillingMonth(mk)}
+      />
     </div>
   );
 }

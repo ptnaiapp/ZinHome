@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   MapPin,
-  Settings2,
   Zap,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
@@ -17,8 +16,7 @@ import {
   ClosingDisplayMode,
   RoomsExcelTable,
 } from '../components/RoomsExcelTable';
-import { BuildingDetailModal } from '../components/BuildingDetailModal';
-import { RoomActionModal } from '../components/RoomActionModal';
+import { RoomActionModal, RoomModalTab } from '../components/RoomActionModal';
 import {
   loadPersistedNavState,
   updatePersistedNavState,
@@ -52,8 +50,8 @@ export function UtilityClosingPage({
     () => loadPersistedNavState().utilMonth
   );
 
-  const [showBuildingConfig, setShowBuildingConfig] = useState(false);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [activeRoomTab, setActiveRoomTab] = useState<RoomModalTab>('edit');
 
   const buildingsInDistrict = useMemo(() => {
     if (selectedDistrict === 'all') return buildings;
@@ -128,25 +126,6 @@ export function UtilityClosingPage({
           <p className="text-sm text-slate-500 mt-1">
             Bảng lưới kiểu Excel ưu tiên nhập Số mới trước Số cũ sau, tự tính tiền real-time và lưu đồng bộ Cloud.
           </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {canViewBuildings && (activeBuilding || onNavigate) && (
-            <button
-              type="button"
-              onClick={() => {
-                if (activeBuilding) {
-                  setShowBuildingConfig(true);
-                } else if (onNavigate) {
-                  onNavigate('buildings');
-                }
-              }}
-              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white border border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700 text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-            >
-              <Settings2 className="w-4 h-4 text-[#0FA9B3]" />
-              <span>Đơn giá tòa nhà</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -295,7 +274,10 @@ export function UtilityClosingPage({
               onChangeBillingMonth={setBillingMonth}
               displayMode={viewMode}
               onChangeDisplayMode={setViewMode}
-              onOpenRoomDetail={(roomId) => setActiveRoomId(roomId)}
+              onOpenRoomDetail={(roomId, tab) => {
+                setActiveRoomTab(tab || 'edit');
+                setActiveRoomId(roomId);
+              }}
             />
           )}
         </>
@@ -303,20 +285,15 @@ export function UtilityClosingPage({
 
       {syncedActiveRoom && activeBuilding && (
         <RoomActionModal
+          key={`${syncedActiveRoom.id}_${activeRoomTab}`}
           room={syncedActiveRoom}
           building={activeBuilding}
-          initialTab="edit"
+          initialTab={activeRoomTab}
+          onSelectBillingMonth={(mk) => {
+            setBillingMonth(mk);
+            setActiveRoomId(null);
+          }}
           onClose={() => setActiveRoomId(null)}
-        />
-      )}
-
-      {showBuildingConfig && activeBuilding && (
-        <BuildingDetailModal
-          building={activeBuilding}
-          roomCount={buildingRooms.length}
-          vacantCount={buildingRooms.filter((r) => r.status === 'vacant').length}
-          initialTab="info"
-          onClose={() => setShowBuildingConfig(false)}
         />
       )}
     </div>

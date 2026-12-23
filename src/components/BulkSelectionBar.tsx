@@ -95,6 +95,7 @@ export function ItemCheckbox({
 
 interface BulkSelectionBarProps {
   selectedCount: number;
+  unitLabel?: string;
   subtitle?: string;
   saving?: boolean;
   deleting?: boolean;
@@ -112,6 +113,7 @@ interface BulkSelectionBarProps {
 
 export function BulkSelectionBar({
   selectedCount,
+  unitLabel = 'mục',
   subtitle,
   saving = false,
   deleting = false,
@@ -141,7 +143,7 @@ export function BulkSelectionBar({
           </span>
           <div className="min-w-0">
             <p className="text-xs sm:text-sm font-bold leading-tight truncate tabular-nums">
-              Đã chọn {selectedCount} mục
+              Đã chọn {selectedCount} {unitLabel}
             </p>
             {subtitle && (
               <p className="text-[11px] text-white/75 truncate leading-tight mt-0.5">
