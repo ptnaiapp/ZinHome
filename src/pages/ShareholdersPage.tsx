@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { formatDateDDMMYY } from '../lib/dateFormat';
 import {
   AlertTriangle,
   Archive,
@@ -196,9 +197,7 @@ function clampDateIso(iso: string, minIso: string, maxIso: string): string {
 }
 
 function formatDateVn(iso: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (!match) return iso;
-  return `${match[3]}/${match[2]}/${match[1]}`;
+  return formatDateDDMMYY(iso, iso || '—');
 }
 
 function getMonthEndIso(monthKey: string): string {
@@ -3797,15 +3796,12 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
               onChange={(e) => setSelectedBuildingId(e.target.value)}
               className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/70 text-sm font-semibold text-[#0F292E] focus:outline-none focus:ring-2 focus:ring-[#0FA9B3] focus:bg-white"
             >
-              <option value="all">Tất cả ({allUniqueShareholderCount})</option>
-              {shareholderBuildings.map((b) => {
-                const count = b.shareholders?.length || 0;
-                return (
-                  <option key={b.id} value={b.id}>
-                    {b.name.replace('Zin Home — ', '')} ({count})
-                  </option>
-                );
-              })}
+              <option value="all">Tất cả ({shareholderBuildings.length})</option>
+              {shareholderBuildings.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name.replace('Zin Home — ', '')}
+                </option>
+              ))}
             </select>
           </div>
 

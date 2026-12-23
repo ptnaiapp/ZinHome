@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatDateDDMMYY } from '../lib/dateFormat';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -200,10 +201,8 @@ function loadVisibleRoomCols(storageKey: string): RoomTableColumnKey[] {
 }
 
 function formatShortPromoDate(iso?: string): string {
-  const trimmed = (iso || '').trim();
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
-  if (!match) return '';
-  return `${match[3]}/${match[2]}`;
+  if (!iso || !iso.trim()) return '';
+  return formatDateDDMMYY(iso, '');
 }
 
 interface RoomsPageProps {

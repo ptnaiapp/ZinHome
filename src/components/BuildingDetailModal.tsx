@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { formatDateDDMMYY } from '../lib/dateFormat';
 import {
   AlertTriangle,
   Archive,
@@ -2394,8 +2395,8 @@ export function BuildingDetailModal({
                   <p className="text-xs text-amber-800 leading-relaxed tabular-nums">
                     Thời gian vận hành:{' '}
                     <strong>
-                      {liveBuilding.archivedSummary.startDate} →{' '}
-                      {liveBuilding.archivedSummary.endDate}
+                      {formatDateDDMMYY(liveBuilding.archivedSummary.startDate)} →{' '}
+                      {formatDateDDMMYY(liveBuilding.archivedSummary.endDate)}
                     </strong>{' '}
                     · Lợi nhuận lũy kế:{' '}
                     <strong
@@ -2751,8 +2752,13 @@ export function BuildingDetailModal({
                           </div>
                           <p className="text-xs text-slate-600">
                             Vị trí: <span className="font-medium">{item.location || 'Chưa ghi vị trí'}</span> · Kiểm tra:{' '}
-                            <span className="tabular-nums">{item.lastChecked || '—'}</span> · Hết hạn:{' '}
-                            <span className="font-semibold tabular-nums">{item.expiryDate || '—'}</span>
+                            <span className="tabular-nums">
+                              {item.lastChecked ? formatDateDDMMYY(item.lastChecked) : '—'}
+                            </span>{' '}
+                            · Hết hạn:{' '}
+                            <span className="font-semibold tabular-nums">
+                              {item.expiryDate ? formatDateDDMMYY(item.expiryDate) : '—'}
+                            </span>
                           </p>
                           {item.note && <p className="text-xs text-slate-500">{item.note}</p>}
                         </div>
@@ -3016,7 +3022,7 @@ export function BuildingDetailModal({
                       {
                         label: 'Trạng thái tòa nhà',
                         from: 'Đang kinh doanh',
-                        to: `Đã lưu trữ (${chosenDate})`,
+                        to: `Đã lưu trữ (${formatDateDDMMYY(chosenDate)})`,
                       },
                       {
                         label: 'Tài khoản Người thuê còn lại',

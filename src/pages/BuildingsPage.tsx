@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { formatDateDDMMYY } from '../lib/dateFormat';
 import {
   AlertTriangle,
   Archive,
@@ -575,7 +576,7 @@ export function BuildingsPage({
                       <span
                         title={
                           bld.leaseEnd
-                            ? `Hạn hợp đồng nguyên căn: ${bld.leaseEnd}`
+                            ? `Hạn hợp đồng nguyên căn: ${formatDateDDMMYY(bld.leaseEnd)}`
                             : 'Chưa nhập ngày hết hạn hợp đồng nguyên căn'
                         }
                         className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md border border-white/75 text-white text-[10px] font-bold shadow-xs tabular-nums whitespace-nowrap shrink-0 max-w-[52%] truncate ${leaseBadgeClass}`}

@@ -6,6 +6,7 @@ import { Layout } from './components/Layout';
 import { BrandSplashScreen, LoginScreen } from './components/LoginScreen';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { OverviewPage } from './pages/OverviewPage';
+import { TodoPage } from './pages/TodoPage';
 import { BuildingsPage } from './pages/BuildingsPage';
 import { RoomsPage } from './pages/RoomsPage';
 import { UtilityClosingPage } from './pages/UtilityClosingPage';
@@ -85,6 +86,14 @@ function MainAppContent() {
     }
     const tabs: NavTab[] = [];
     if (activePermissions.overview.view) tabs.push('overview');
+    if (
+      isAdminOrSuperAdmin(activeAccount) ||
+      activePermissions.rooms.view ||
+      activePermissions.residence.view ||
+      activePermissions.assets.view
+    ) {
+      tabs.push('todos');
+    }
     if (activePermissions.buildings.view) tabs.push('buildings');
     if (activePermissions.rooms.view || activePermissions.residence.view) {
       tabs.push('tenants');
@@ -283,13 +292,14 @@ function MainAppContent() {
     handleSelectTab('rooms');
   };
 
-  const handleOpenQuickExcel = (buildingId?: string) => {
+  const handleOpenQuickExcel = (buildingId?: string, monthKey?: string) => {
     if (isTenantLocked || isSeoLocked || !activePermissions.rooms.view) return;
     setTargetRoomsBuildingId(buildingId || null);
     updatePersistedNavState({
       tab: 'utility_closing',
       utilView: 'excel',
       ...(buildingId ? { utilBuilding: buildingId } : {}),
+      ...(monthKey ? { utilMonth: monthKey } : {}),
     });
     setActiveTab('utility_closing');
   };
@@ -398,6 +408,17 @@ function MainAppContent() {
               onOpenAddBuilding={handleOpenAddBuilding}
             />
           )}
+          {!isTenantLocked &&
+            !isSeoLocked &&
+            effectiveTab === 'todos' &&
+            permittedTabs.includes('todos') && (
+              <TodoPage
+                onNavigate={handleSelectTab}
+                onOpenRoom={handleOpenRoom}
+                onOpenResidence={handleOpenResidence}
+                onOpenQuickExcel={handleOpenQuickExcel}
+              />
+            )}
           {!isTenantLocked && !isSeoLocked && effectiveTab === 'buildings' && activePermissions.buildings.view && (
             <BuildingsPage
               initialOpenCreate={targetAddBuilding}

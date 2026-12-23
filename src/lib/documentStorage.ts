@@ -384,45 +384,122 @@ export function sanitizeAvatarUrl(raw: unknown): string {
   return '';
 }
 
-function encodeSquareAvatar(
+export const AVATAR_MAX_DIMENSION = 256;
+export const AVATAR_TARGET_MAX_BYTES = 120 * 1024; // 120 KB
+
+export interface CompressedAvatarResult {
+  dataUrl: string;
+  mimeType: 'image/webp' | 'image/jpeg';
+  width: number;
+  height: number;
+  sizeBytes: number;
+  originalSizeBytes: number;
+  quality: number;
+}
+
+function renderSquareAvatarCanvas(
   source: CanvasImageSource,
   srcWidth: number,
   srcHeight: number,
-  maxOutputBytes: number
-): string {
+  maxDim: number
+): { canvas: HTMLCanvasElement; width: number; height: number } {
   const safeW = Math.max(1, srcWidth);
   const safeH = Math.max(1, srcHeight);
   const cropSide = Math.min(safeW, safeH);
   const sx = Math.floor((safeW - cropSide) / 2);
   const sy = Math.floor((safeH - cropSide) / 2);
+  const targetDim = Math.max(1, Math.min(maxDim, cropSide));
 
-  const attempts: { dim: number; quality: number }[] = [
-    { dim: 384, quality: 0.84 },
-    { dim: 320, quality: 0.76 },
-    { dim: 256, quality: 0.68 },
-    { dim: 192, quality: 0.58 },
-    { dim: 144, quality: 0.5 },
-  ];
+  const canvas = document.createElement('canvas');
+  canvas.width = targetDim;
+  canvas.height = targetDim;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Trình duyệt không hỗ trợ xử lý ảnh đại diện (Canvas).');
+  }
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, targetDim, targetDim);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(source, sx, sy, cropSide, cropSide, 0, 0, targetDim, targetDim);
+  return { canvas, width: targetDim, height: targetDim };
+}
 
-  let latest = '';
-  for (const { dim, quality } of attempts) {
-    const targetDim = Math.max(64, Math.min(dim, cropSide));
-    const canvas = document.createElement('canvas');
-    canvas.width = targetDim;
-    canvas.height = targetDim;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) break;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, targetDim, targetDim);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(source, sx, sy, cropSide, cropSide, 0, 0, targetDim, targetDim);
-    latest = canvas.toDataURL('image/jpeg', quality);
-    if (latest.length <= maxOutputBytes) {
-      return latest;
+function encodeSquareAvatar(
+  source: CanvasImageSource,
+  srcWidth: number,
+  srcHeight: number,
+  maxOutputBytes: number,
+  originalSizeBytes: number
+): CompressedAvatarResult {
+  const safeW = Math.max(1, srcWidth);
+  const safeH = Math.max(1, srcHeight);
+  const cropSide = Math.min(safeW, safeH);
+
+  const webpSupported = supportsWebpEncoding();
+  let activeMime: 'image/webp' | 'image/jpeg' = webpSupported ? 'image/webp' : 'image/jpeg';
+  const initialQuality = activeMime === 'image/webp' ? 0.8 : 0.82;
+  const qualitySteps = [initialQuality, 0.72, 0.65];
+
+  const primary = renderSquareAvatarCanvas(source, safeW, safeH, AVATAR_MAX_DIMENSION);
+  let best: CompressedAvatarResult | null = null;
+
+  for (const q of qualitySteps) {
+    let dataUrl = primary.canvas.toDataURL(activeMime, q);
+    let actualMime: 'image/webp' | 'image/jpeg' = activeMime;
+    if (activeMime === 'image/webp' && !dataUrl.startsWith('data:image/webp')) {
+      cachedWebpSupport = false;
+      activeMime = 'image/jpeg';
+      actualMime = 'image/jpeg';
+      const fallbackQuality = q === 0.8 ? 0.82 : q;
+      dataUrl = primary.canvas.toDataURL('image/jpeg', fallbackQuality);
+    }
+    const sizeBytes = estimateDataUrlBytes(dataUrl);
+    const candidate: CompressedAvatarResult = {
+      dataUrl,
+      mimeType: actualMime,
+      width: primary.width,
+      height: primary.height,
+      sizeBytes,
+      originalSizeBytes,
+      quality: actualMime === 'image/jpeg' && q === 0.8 ? 0.82 : q,
+    };
+    if (!best || candidate.sizeBytes < best.sizeBytes) {
+      best = candidate;
+    }
+    if (candidate.sizeBytes <= maxOutputBytes && dataUrl.length <= MAX_AVATAR_URL_CHARS) {
+      return candidate;
     }
   }
-  return latest;
+
+  // Last-resort safety resize only if image is still above hard limit after quality 0.65
+  const safetyDims = [192, 144];
+  for (const dim of safetyDims) {
+    if (dim >= cropSide) continue;
+    const resized = renderSquareAvatarCanvas(source, safeW, safeH, dim);
+    const dataUrl = resized.canvas.toDataURL(activeMime, 0.65);
+    const sizeBytes = estimateDataUrlBytes(dataUrl);
+    const candidate: CompressedAvatarResult = {
+      dataUrl,
+      mimeType: activeMime,
+      width: resized.width,
+      height: resized.height,
+      sizeBytes,
+      originalSizeBytes,
+      quality: 0.65,
+    };
+    if (!best || candidate.sizeBytes < best.sizeBytes) {
+      best = candidate;
+    }
+    if (candidate.sizeBytes <= maxOutputBytes && dataUrl.length <= MAX_AVATAR_URL_CHARS) {
+      return candidate;
+    }
+  }
+
+  if (!best) {
+    throw new Error('Không thể xử lý ảnh đại diện. Vui lòng chọn ảnh khác.');
+  }
+  return best;
 }
 
 function loadImageFromObjectUrl(file: File): Promise<HTMLImageElement> {
@@ -435,16 +512,20 @@ function loadImageFromObjectUrl(file: File): Promise<HTMLImageElement> {
     };
     img.onerror = () => {
       URL.revokeObjectURL(objectUrl);
-      reject(new Error('Trình duyệt chưa hỗ trợ định dạng ảnh này. Vui lòng chọn ảnh JPG, PNG hoặc WebP.'));
+      reject(
+        new Error(
+          'Ảnh bị lỗi hoặc trình duyệt chưa hỗ trợ định dạng này. Vui lòng chọn ảnh JPG, PNG hoặc WebP.'
+        )
+      );
     };
     img.src = objectUrl;
   });
 }
 
-export async function compressAvatarImageFile(
+export async function compressAvatarFile(
   file: File,
-  maxOutputBytes = 120_000
-): Promise<string> {
+  maxOutputBytes = AVATAR_TARGET_MAX_BYTES
+): Promise<CompressedAvatarResult> {
   if (!file || file.size <= 0) {
     throw new Error('Tệp ảnh không hợp lệ hoặc bị rỗng.');
   }
@@ -452,7 +533,7 @@ export async function compressAvatarImageFile(
     file.type.startsWith('image/') ||
     /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i.test(file.name);
   if (!isImage) {
-    throw new Error('Vui lòng chọn tệp hình ảnh (JPG, PNG, WebP...).');
+    throw new Error('Vui lòng chỉ chọn tệp hình ảnh (JPG, PNG, WebP...).');
   }
   if (file.size > MAX_AVATAR_FILE_BYTES) {
     throw new Error(
@@ -460,30 +541,38 @@ export async function compressAvatarImageFile(
     );
   }
 
-  let encoded = '';
+  let result: CompressedAvatarResult;
   let bitmap: ImageBitmap | null = null;
   try {
     if (typeof createImageBitmap === 'function') {
+      const decodeOptions: ImageBitmapOptions =
+        file.size > 15 * 1024 * 1024
+          ? { imageOrientation: 'from-image', resizeWidth: 1024, resizeQuality: 'high' }
+          : { imageOrientation: 'from-image' };
       try {
-        bitmap =
-          file.size > 15 * 1024 * 1024
-            ? await createImageBitmap(file, { resizeWidth: 1024, resizeQuality: 'medium' })
-            : await createImageBitmap(file);
+        bitmap = await createImageBitmap(file, decodeOptions);
       } catch {
-        bitmap = null;
+        try {
+          bitmap =
+            file.size > 15 * 1024 * 1024
+              ? await createImageBitmap(file, { resizeWidth: 1024, resizeQuality: 'medium' })
+              : await createImageBitmap(file);
+        } catch {
+          bitmap = null;
+        }
       }
     }
 
     if (bitmap && bitmap.width > 0 && bitmap.height > 0) {
-      encoded = encodeSquareAvatar(bitmap, bitmap.width, bitmap.height, maxOutputBytes);
+      result = encodeSquareAvatar(bitmap, bitmap.width, bitmap.height, maxOutputBytes, file.size);
     } else {
       const img = await loadImageFromObjectUrl(file);
-      encoded = encodeSquareAvatar(
-        img,
-        img.naturalWidth || img.width,
-        img.naturalHeight || img.height,
-        maxOutputBytes
-      );
+      const natW = img.naturalWidth || img.width;
+      const natH = img.naturalHeight || img.height;
+      if (natW <= 0 || natH <= 0) {
+        throw new Error('Không thể đọc kích thước ảnh. Tệp ảnh có thể đã bị hỏng.');
+      }
+      result = encodeSquareAvatar(img, natW, natH, maxOutputBytes, file.size);
     }
   } finally {
     if (bitmap) {
@@ -491,11 +580,22 @@ export async function compressAvatarImageFile(
     }
   }
 
-  const safeEncoded = sanitizeAvatarUrl(encoded);
+  const safeEncoded = sanitizeAvatarUrl(result.dataUrl);
   if (!safeEncoded || safeEncoded.length > MAX_AVATAR_URL_CHARS) {
     throw new Error('Không thể nén ảnh đại diện xuống dung lượng phù hợp. Vui lòng thử ảnh khác.');
   }
-  return safeEncoded;
+  return {
+    ...result,
+    dataUrl: safeEncoded,
+  };
+}
+
+export async function compressAvatarImageFile(
+  file: File,
+  maxOutputBytes = AVATAR_TARGET_MAX_BYTES
+): Promise<string> {
+  const result = await compressAvatarFile(file, maxOutputBytes);
+  return result.dataUrl;
 }
 
 export async function readLeaseAttachmentFile(file: File): Promise<{

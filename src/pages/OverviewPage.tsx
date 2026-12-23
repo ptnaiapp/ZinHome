@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { formatDateDDMMYY } from '../lib/dateFormat';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -459,11 +460,11 @@ export function OverviewPage({
         if (missingContractEnd) {
           detailText = 'Chưa cập nhật ngày hết hạn hợp đồng';
         } else if (daysLeft !== null && daysLeft < 0) {
-          detailText = `Quá hạn ${Math.abs(daysLeft)} ngày (${r.contractEnd})`;
+          detailText = `Quá hạn ${Math.abs(daysLeft)} ngày (${formatDateDDMMYY(r.contractEnd)})`;
         } else if (daysLeft === 0) {
-          detailText = `Hết hạn hôm nay (${r.contractEnd})`;
+          detailText = `Hết hạn hôm nay (${formatDateDDMMYY(r.contractEnd)})`;
         } else if (daysLeft !== null) {
-          detailText = `Còn ${daysLeft} ngày (${r.contractEnd})`;
+          detailText = `Còn ${daysLeft} ngày (${formatDateDDMMYY(r.contractEnd)})`;
         }
 
         return {
@@ -508,11 +509,15 @@ export function OverviewPage({
 
       if (res.status === 'expiring' || (expiryDays !== null && expiryDays <= 15)) {
         if (expiryDays !== null && expiryDays < 0) {
-          missingItems.push(`Tạm trú quá hạn ${Math.abs(expiryDays)} ngày (${res.expiryDate})`);
+          missingItems.push(
+            `Tạm trú quá hạn ${Math.abs(expiryDays)} ngày (${formatDateDDMMYY(res.expiryDate)})`
+          );
         } else if (expiryDays === 0) {
-          missingItems.push(`Tạm trú hết hạn hôm nay (${res.expiryDate})`);
+          missingItems.push(`Tạm trú hết hạn hôm nay (${formatDateDDMMYY(res.expiryDate)})`);
         } else if (expiryDays !== null) {
-          missingItems.push(`Tạm trú còn ${expiryDays} ngày (${res.expiryDate})`);
+          missingItems.push(
+            `Tạm trú còn ${expiryDays} ngày (${formatDateDDMMYY(res.expiryDate)})`
+          );
         } else {
           missingItems.push('Tạm trú sắp hết hạn');
         }
@@ -1845,7 +1850,7 @@ export function OverviewPage({
                           </span>
                           {item.building.leaseEnd && (
                             <span className="text-[10px] text-slate-400 tabular-nums">
-                              Hết hạn: {item.building.leaseEnd}
+                              Hết hạn: {formatDateDDMMYY(item.building.leaseEnd)}
                             </span>
                           )}
                         </div>
@@ -2531,7 +2536,7 @@ export function OverviewPage({
                           ? `${group.district} · ${bldShort}`
                           : bldShort;
                         const shortExpiryDate = entry.availableFromDisplay
-                          ? entry.availableFromDisplay.slice(0, 5)
+                          ? formatDateDDMMYY(entry.availableFromDisplay, '')
                           : '';
                         const expiryMetaText = isExpiringSoon
                           ? entry.daysLeft === 0
@@ -3343,7 +3348,7 @@ export function OverviewPage({
                                     <>
                                       Khoản chi <strong>{exp.title || confirmName}</strong> trị giá{' '}
                                       <strong className="tabular-nums">{formatVND(exp.amount)}</strong>{' '}
-                                      ({exp.expenseDate}) sẽ bị xóa khỏi sổ thu chi lãi lỗ.
+                                      ({formatDateDDMMYY(exp.expenseDate)}) sẽ bị xóa khỏi sổ thu chi lãi lỗ.
                                     </>
                                   ),
                                   confirmText: confirmName,

@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { formatDateTimeDDMMYY } from '../lib/dateFormat';
 import {
   Building2,
   Camera,
@@ -42,16 +43,7 @@ const MAX_REPORT_IMAGES = 4;
 const MAX_SINGLE_REPORT_IMAGE_CHARS = 190_000;
 
 function formatDateTimeVi(iso?: string): string {
-  if (!iso) return '';
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return iso;
-  return new Intl.DateTimeFormat('vi-VN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(ts));
+  return formatDateTimeDDMMYY(iso, '—');
 }
 
 export function MaintenanceReportsPage() {

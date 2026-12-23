@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { formatDateDDMMYY } from '../lib/dateFormat';
 import {
   ArrowLeft,
   Building2,
@@ -852,7 +853,11 @@ export function CashflowReportPage() {
     const isMaint = getLedgerSourceType(entry) === 'maintenance';
     requestConfirm({
       title: 'Xác nhận xóa dòng Thu – Chi',
-      subtitle: `${activeDetail.building.name} · ${entry.expenseDate || formatMonthKeyVi(getLedgerMonthKey(entry))}`,
+      subtitle: `${activeDetail.building.name} · ${
+        entry.expenseDate
+          ? formatDateDDMMYY(entry.expenseDate)
+          : formatMonthKeyVi(getLedgerMonthKey(entry))
+      }`,
       targetName: `${entry.title || EXPENSE_CATEGORY_LABELS[entry.category]} (${formatVND(entry.amount)})`,
       tone: 'danger',
       confirmLabel: 'Đồng ý',
@@ -1368,7 +1373,9 @@ export function CashflowReportPage() {
             const periodLabel =
               isMasterRent || isAutoIncome || isEndMonthManual
                 ? formatMonthKeyVi(getLedgerMonthKey(entry)).replace('Tháng ', 'T')
-                : entry.expenseDate || getLedgerMonthKey(entry);
+                : entry.expenseDate
+                  ? formatDateDDMMYY(entry.expenseDate)
+                  : getLedgerMonthKey(entry);
             const parts: string[] = [periodLabel];
 
             if (entry.note && entry.note !== entry.title) {

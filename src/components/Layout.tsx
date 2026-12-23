@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
   CalendarRange,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Cloud,
   CloudOff,
@@ -12,14 +13,18 @@ import {
   FolderArchive,
   Home,
   LayoutGrid,
+  ListChecks,
   LogOut,
   Megaphone,
   Menu,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   PieChart,
   Receipt,
   RefreshCw,
   RotateCcw,
+  Settings2,
   ShieldCheck,
   TableProperties,
   UserCircle2,
@@ -40,6 +45,7 @@ import { useStore } from '../context/StoreContext';
 import { ZinHomeBrandMark, ZinHomeWhiteIcon } from './ZinHomeBrandMark';
 import { UserAvatar } from './UserAvatar';
 import { useConfirmAction } from './ConfirmDeleteModal';
+import { scanSystemTodos } from '../lib/todoScanner';
 
 interface LayoutProps {
   activeTab: NavTab;
@@ -48,27 +54,125 @@ interface LayoutProps {
   children: React.ReactNode;
 }
 
-const SIDEBAR_ITEMS: {
+type SidebarGroupId =
+  | 'overview_group'
+  | 'operations'
+  | 'assets_docs'
+  | 'finance_seo'
+  | 'system';
+
+interface SidebarNavItem {
   id: NavTab;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-}[] = [
-  { id: 'overview', label: 'Tổng quan', icon: Home },
-  { id: 'rooms', label: 'Sơ đồ phòng', icon: LayoutGrid },
-  { id: 'utility_closing', label: 'Chốt điện nước', icon: Zap },
-  { id: 'tenants', label: 'Người thuê', icon: Users },
-  { id: 'buildings', label: 'Quản lý Tòa nhà', icon: Building2 },
-  { id: 'room_history', label: 'Lịch sử phòng', icon: CalendarRange },
-  { id: 'maintenance_reports', label: 'Báo cáo sự cố', icon: Wrench },
-  { id: 'residence', label: 'Tạm trú & Giấy tờ', icon: FileCheck2 },
-  { id: 'assets', label: 'Tài sản thiết bị', icon: Package },
-  { id: 'documents', label: 'Lưu trữ hồ sơ', icon: FolderArchive },
-  { id: 'seo_portal', label: 'Thông tin SEO', icon: Megaphone },
-  { id: 'cashflow_report', label: 'Thu – Chi & Lãi/Lỗ', icon: Wallet },
-  { id: 'shareholders', label: 'Cổ đông & Góp vốn', icon: PieChart },
-  { id: 'accounts', label: 'Quản lý tài khoản', icon: ShieldCheck },
-  { id: 'profile', label: 'Tài khoản của tôi', icon: UserCircle2 },
+}
+
+interface SidebarNavGroup {
+  id: SidebarGroupId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  items: SidebarNavItem[];
+}
+
+const SIDEBAR_GROUPS: SidebarNavGroup[] = [
+  {
+    id: 'overview_group',
+    label: 'Tổng quan',
+    icon: Home,
+    items: [
+      { id: 'overview', label: 'Tổng quan', icon: Home },
+      { id: 'todos', label: 'Việc cần làm', icon: ListChecks },
+    ],
+  },
+  {
+    id: 'operations',
+    label: 'Vận hành',
+    icon: LayoutGrid,
+    items: [
+      { id: 'rooms', label: 'Sơ đồ phòng', icon: LayoutGrid },
+      { id: 'utility_closing', label: 'Chốt điện nước', icon: Zap },
+      { id: 'tenants', label: 'Người thuê', icon: Users },
+      { id: 'buildings', label: 'Quản lý Tòa nhà', icon: Building2 },
+      { id: 'room_history', label: 'Lịch sử phòng', icon: CalendarRange },
+    ],
+  },
+  {
+    id: 'assets_docs',
+    label: 'Tài sản & Hồ sơ',
+    icon: Package,
+    items: [
+      { id: 'assets', label: 'Tài sản thiết bị', icon: Package },
+      { id: 'maintenance_reports', label: 'Báo cáo sự cố', icon: Wrench },
+      { id: 'residence', label: 'Tạm trú & Giấy tờ', icon: FileCheck2 },
+      { id: 'documents', label: 'Lưu trữ hồ sơ', icon: FolderArchive },
+    ],
+  },
+  {
+    id: 'finance_seo',
+    label: 'Tài chính & SEO',
+    icon: Wallet,
+    items: [
+      { id: 'cashflow_report', label: 'Thu – Chi & Lãi/Lỗ', icon: Wallet },
+      { id: 'shareholders', label: 'Cổ đông & Góp vốn', icon: PieChart },
+      { id: 'seo_portal', label: 'Thông tin SEO', icon: Megaphone },
+    ],
+  },
+  {
+    id: 'system',
+    label: 'Hệ thống',
+    icon: Settings2,
+    items: [
+      { id: 'accounts', label: 'Quản lý tài khoản', icon: ShieldCheck },
+      { id: 'profile', label: 'Tài khoản của tôi', icon: UserCircle2 },
+    ],
+  },
 ];
+
+const DEFAULT_OPEN_GROUPS: Record<SidebarGroupId, boolean> = {
+  overview_group: true,
+  operations: true,
+  assets_docs: true,
+  finance_seo: true,
+  system: true,
+};
+
+function readStoredSidebarCollapsed(storageKey: string): boolean {
+  try {
+    return window.localStorage.getItem(storageKey) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function readStoredSidebarGroups(storageKey: string): Record<SidebarGroupId, boolean> {
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return { ...DEFAULT_OPEN_GROUPS };
+    const parsed = JSON.parse(raw) as Partial<Record<SidebarGroupId, unknown>>;
+    return {
+      overview_group:
+        typeof parsed.overview_group === 'boolean'
+          ? parsed.overview_group
+          : DEFAULT_OPEN_GROUPS.overview_group,
+      operations:
+        typeof parsed.operations === 'boolean'
+          ? parsed.operations
+          : DEFAULT_OPEN_GROUPS.operations,
+      assets_docs:
+        typeof parsed.assets_docs === 'boolean'
+          ? parsed.assets_docs
+          : DEFAULT_OPEN_GROUPS.assets_docs,
+      finance_seo:
+        typeof parsed.finance_seo === 'boolean'
+          ? parsed.finance_seo
+          : DEFAULT_OPEN_GROUPS.finance_seo,
+      system:
+        typeof parsed.system === 'boolean' ? parsed.system : DEFAULT_OPEN_GROUPS.system,
+    };
+  } catch {
+    return { ...DEFAULT_OPEN_GROUPS };
+  }
+}
 
 export function Layout({
   activeTab,
@@ -80,6 +184,11 @@ export function Layout({
     activeAccount,
     activePermissions,
     canAccessShareholders,
+    buildings,
+    rooms,
+    invoices,
+    residences,
+    roomHistories,
     maintenanceReports,
     cloudStatus,
     cloudError,
@@ -94,6 +203,103 @@ export function Layout({
 
   const { requestConfirm } = useConfirmAction();
   const [showMobileDrawer, setShowMobileDrawer] = useState(false);
+
+  const safeAccountStorageKey = useMemo(
+    () => (activeAccount.id || activeAccount.username || 'default').replace(/[^a-zA-Z0-9_-]/g, '_'),
+    [activeAccount.id, activeAccount.username]
+  );
+  const collapsedStorageKey = `zinhome_sidebar_collapsed_${safeAccountStorageKey}`;
+  const groupsStorageKey = `zinhome_sidebar_groups_${safeAccountStorageKey}`;
+
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() =>
+    readStoredSidebarCollapsed(collapsedStorageKey)
+  );
+  const [openGroups, setOpenGroups] = useState<Record<SidebarGroupId, boolean>>(() =>
+    readStoredSidebarGroups(groupsStorageKey)
+  );
+  const [popoverGroup, setPopoverGroup] = useState<{
+    id: SidebarGroupId;
+    top: number;
+    left: number;
+  } | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const sidebarNavRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setSidebarCollapsed(readStoredSidebarCollapsed(collapsedStorageKey));
+    setOpenGroups(readStoredSidebarGroups(groupsStorageKey));
+    setPopoverGroup(null);
+  }, [collapsedStorageKey, groupsStorageKey]);
+
+  const setAndPersistSidebarCollapsed = (next: boolean) => {
+    setSidebarCollapsed(next);
+    if (!next) {
+      setPopoverGroup(null);
+    }
+    try {
+      window.localStorage.setItem(collapsedStorageKey, next ? '1' : '0');
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const toggleGroup = (groupId: SidebarGroupId) => {
+    setOpenGroups((prev) => {
+      const next = { ...prev, [groupId]: !prev[groupId] };
+      try {
+        window.localStorage.setItem(groupsStorageKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    if (!popoverGroup) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (popoverRef.current?.contains(target)) return;
+      if (sidebarNavRef.current?.contains(target)) return;
+      setPopoverGroup(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPopoverGroup(null);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [popoverGroup]);
+
+  const handleOpenGroupPopover = (
+    groupId: SidebarGroupId,
+    buttonEl: HTMLButtonElement
+  ) => {
+    if (popoverGroup?.id === groupId) {
+      setPopoverGroup(null);
+      return;
+    }
+    const rect = buttonEl.getBoundingClientRect();
+    const maxTop = Math.max(12, window.innerHeight - 280);
+    setPopoverGroup({
+      id: groupId,
+      top: Math.min(Math.max(12, rect.top), maxTop),
+      left: rect.right + 10,
+    });
+  };
+
+  const handleSelectNavItem = (tab: NavTab, expandIfCollapsed = false) => {
+    setPopoverGroup(null);
+    if (expandIfCollapsed && sidebarCollapsed) {
+      setAndPersistSidebarCollapsed(false);
+    }
+    onChangeTab(tab);
+  };
 
   const handleRequestLogout = () => {
     requestConfirm({
@@ -118,6 +324,13 @@ export function Layout({
     switch (id) {
       case 'overview':
         return activePermissions.overview.view;
+      case 'todos':
+        return (
+          isAdminOrSuperAdmin(activeAccount) ||
+          activePermissions.rooms.view ||
+          activePermissions.residence.view ||
+          activePermissions.assets.view
+        );
       case 'buildings':
         return activePermissions.buildings.view;
       case 'tenants':
@@ -181,15 +394,82 @@ export function Layout({
     [isMinimalPortalUser, maintenanceReports]
   );
 
-  const visibleSidebarItems = useMemo(
-    () => (isMinimalPortalUser ? [] : SIDEBAR_ITEMS.filter((item) => canViewTab(item.id))),
+  const totalTodoCount = useMemo(() => {
+    if (isMinimalPortalUser) return 0;
+    const isAdmin = isAdminOrSuperAdmin(activeAccount);
+    return scanSystemTodos({
+      buildings,
+      rooms,
+      invoices,
+      residences,
+      roomHistories,
+      maintenanceReports,
+      permissions: {
+        maintenance: isAdmin || activePermissions.rooms.view || activePermissions.assets.view,
+        utility: activePermissions.rooms.view,
+        unpaid: activePermissions.rooms.view,
+        documents: activePermissions.residence.view || activePermissions.rooms.view,
+      },
+    }).counts.all;
+  }, [
+    isMinimalPortalUser,
+    activeAccount,
+    activePermissions,
+    buildings,
+    rooms,
+    invoices,
+    residences,
+    roomHistories,
+    maintenanceReports,
+  ]);
+
+  const visibleSidebarGroups = useMemo(
+    () =>
+      isMinimalPortalUser
+        ? []
+        : SIDEBAR_GROUPS.map((group) => ({
+            ...group,
+            items: group.items.filter((item) => canViewTab(item.id)),
+          })).filter((group) => group.items.length > 0),
     [isMinimalPortalUser, activePermissions, activeAccount, canAccessShareholders]
   );
 
+  const activePopoverGroupData = useMemo(
+    () =>
+      popoverGroup
+        ? visibleSidebarGroups.find((g) => g.id === popoverGroup.id) || null
+        : null,
+    [popoverGroup, visibleSidebarGroups]
+  );
+
+  const getGroupBadgeCount = (group: SidebarNavGroup): number => {
+    if (group.items.some((i) => i.id === 'todos')) return totalTodoCount;
+    if (group.items.some((i) => i.id === 'maintenance_reports')) return pendingMaintenanceCount;
+    return 0;
+  };
+
+  // Ensure the group containing the active tab stays expanded when switching tabs
+  useEffect(() => {
+    if (isMinimalPortalUser) return;
+    const owner = visibleSidebarGroups.find((g) => g.items.some((i) => i.id === activeTab));
+    if (!owner) return;
+    setOpenGroups((prev) => {
+      if (prev[owner.id]) return prev;
+      const next = { ...prev, [owner.id]: true };
+      try {
+        window.localStorage.setItem(groupsStorageKey, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, [activeTab, isMinimalPortalUser, groupsStorageKey, visibleSidebarGroups]);
+
   const roleMeta = ACCOUNT_ROLE_META[activeAccount.role];
   const isDrawerRouteActive =
+    activeTab === 'rooms' ||
+    activeTab === 'tenants' ||
     activeTab === 'buildings' ||
-    activeTab === 'utility_closing' ||
     activeTab === 'room_history' ||
     activeTab === 'maintenance_reports' ||
     activeTab === 'residence' ||
@@ -305,49 +585,383 @@ export function Layout({
     <div className={`min-h-screen max-w-full overflow-x-clip bg-[#F4FAFB] text-[#0F292E] flex flex-col ${isMinimalPortalUser ? '' : 'md:flex-row'}`}>
       {/* Desktop / Tablet Left Sidebar (hidden for SEO-locked & Tenant accounts) */}
       {!isMinimalPortalUser && (
-        <aside className="hidden md:flex md:w-64 lg:w-68 shrink-0 flex-col bg-white border-r border-[#D9EFF1] sticky top-0 h-screen">
-        <div className="px-5 py-4 border-b border-[#D9EFF1] bg-gradient-to-br from-[#E6F7F8]/65 via-white to-white">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-white border border-[#B2E5E8] shadow-[0_4px_12px_rgba(15,169,179,0.12)] flex items-center justify-center shrink-0">
-              <ZinHomeBrandMark className="w-7 h-7" />
+        <aside
+          className={`hidden md:flex shrink-0 flex-col bg-white border-r border-[#D9EFF1] sticky top-0 h-screen transition-all duration-200 ease-in-out ${
+            sidebarCollapsed ? 'w-14' : 'md:w-64 lg:w-68'
+          }`}
+        >
+          {/* Sidebar Header + Collapse/Expand Toggle */}
+          {sidebarCollapsed ? (
+            <div className="px-1.5 py-3 border-b border-[#D9EFF1] bg-gradient-to-br from-[#E6F7F8]/65 via-white to-white flex flex-col items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setAndPersistSidebarCollapsed(false)}
+                title="Mở rộng menu trái"
+                aria-label="Mở rộng menu trái"
+                className="w-9 h-9 rounded-xl bg-white border border-[#B2E5E8] shadow-[0_3px_10px_rgba(15,169,179,0.12)] flex items-center justify-center shrink-0 hover:bg-[#E6F7F8]/60 transition-colors"
+              >
+                <ZinHomeBrandMark className="w-6 h-6" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setAndPersistSidebarCollapsed(false)}
+                title="Mở rộng menu trái"
+                aria-label="Mở rộng menu trái"
+                className="w-9 h-8 rounded-lg border border-[#D9EFF1] bg-white hover:bg-[#E6F7F8] hover:border-[#0FA9B3]/60 text-[#0B8A93] flex items-center justify-center transition-colors shrink-0"
+              >
+                <PanelLeftOpen className="w-4 h-4" />
+              </button>
             </div>
-            <div className="min-w-0">
-              <span className="block text-lg font-bold tracking-tight text-[#0F292E] whitespace-nowrap">
-                Zin Home
-              </span>
-              <span className="block text-xs text-slate-500 truncate">
-                Quản lý BĐS cho thuê
-              </span>
+          ) : (
+            <div className="px-4 py-4 border-b border-[#D9EFF1] bg-gradient-to-br from-[#E6F7F8]/65 via-white to-white flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-white border border-[#B2E5E8] shadow-[0_4px_12px_rgba(15,169,179,0.12)] flex items-center justify-center shrink-0">
+                  <ZinHomeBrandMark className="w-7 h-7" />
+                </div>
+                <div className="min-w-0">
+                  <span className="block text-lg font-bold tracking-tight text-[#0F292E] whitespace-nowrap truncate">
+                    Zin Home
+                  </span>
+                  <span className="block text-xs text-slate-500 truncate">
+                    Quản lý BĐS cho thuê
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAndPersistSidebarCollapsed(true)}
+                title="Thu gọn menu trái"
+                aria-label="Thu gọn menu trái"
+                className="w-8 h-8 rounded-lg border border-[#D9EFF1] bg-white/90 hover:bg-[#E6F7F8] hover:border-[#0FA9B3]/60 text-slate-500 hover:text-[#0B8A93] flex items-center justify-center transition-colors shrink-0"
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
             </div>
-          </div>
-        </div>
+          )}
 
-        <nav className="flex-1 px-3 py-5 space-y-1.5 overflow-y-auto" aria-label="Điều hướng chính">
-          {visibleSidebarItems.map((item) => {
+          {/* Sidebar Navigation Groups */}
+          <nav
+            ref={sidebarNavRef}
+            className={`flex-1 overflow-y-auto overflow-x-hidden ${
+              sidebarCollapsed ? 'px-1.5 py-3 space-y-2' : 'px-3 py-3.5 space-y-2.5'
+            }`}
+            aria-label="Điều hướng chính"
+          >
+            {visibleSidebarGroups.map((group) => {
+              const GroupIcon = group.icon;
+              const isGroupOpen = openGroups[group.id] ?? true;
+              const groupHasActive = group.items.some((item) => item.id === activeTab);
+              const groupBadge = getGroupBadgeCount(group);
+
+              if (sidebarCollapsed) {
+                const isPopoverOpen = popoverGroup?.id === group.id;
+                return (
+                  <button
+                    key={group.id}
+                    type="button"
+                    onClick={(e) => handleOpenGroupPopover(group.id, e.currentTarget)}
+                    title={group.label}
+                    aria-label={group.label}
+                    aria-expanded={isPopoverOpen}
+                    aria-haspopup="menu"
+                    className={`relative w-10 h-10 mx-auto rounded-xl flex items-center justify-center transition-all shrink-0 ${
+                      groupHasActive
+                        ? 'bg-[#0FA9B3] text-white shadow-[0_6px_16px_rgba(15,169,179,0.24)]'
+                        : isPopoverOpen
+                          ? 'bg-[#E6F7F8] text-[#0B8A93] border border-[#0FA9B3]/60'
+                          : 'text-slate-500 hover:bg-[#E6F7F8]/80 hover:text-[#0B8A93]'
+                    }`}
+                  >
+                    <GroupIcon className="w-5 h-5 shrink-0" />
+                    {groupBadge > 0 && (
+                      <span
+                        className={`absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-bold inline-flex items-center justify-center tabular-nums ring-2 ring-white ${
+                          groupHasActive
+                            ? 'bg-[#F59E0B] text-white'
+                            : 'bg-[#F59E0B] text-white'
+                        }`}
+                      >
+                        {groupBadge > 99 ? '99+' : groupBadge}
+                      </span>
+                    )}
+                  </button>
+                );
+              }
+
+              return (
+                <div key={group.id} className="space-y-1 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(group.id)}
+                    aria-expanded={isGroupOpen}
+                    className={`w-full min-h-[28px] px-2.5 py-1 rounded-lg flex items-center justify-between gap-2 text-left transition-colors ${
+                      groupHasActive && !isGroupOpen
+                        ? 'bg-[#E6F7F8]/70 text-[#0B8A93]'
+                        : 'text-slate-500 hover:bg-slate-50 hover:text-[#0F292E]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`text-[11px] font-bold uppercase tracking-wider truncate ${
+                          groupHasActive ? 'text-[#0B8A93]' : 'text-slate-500'
+                        }`}
+                      >
+                        {group.label}
+                      </span>
+                      {groupHasActive && !isGroupOpen && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#0FA9B3] shrink-0" />
+                      )}
+                    </span>
+                    <span className="inline-flex items-center gap-1 shrink-0">
+                      {!isGroupOpen && groupBadge > 0 && (
+                        <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#F59E0B] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                          {groupBadge > 99 ? '99+' : groupBadge}
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                          isGroupOpen ? 'rotate-0 text-slate-400' : '-rotate-90 text-slate-400'
+                        }`}
+                      />
+                    </span>
+                  </button>
+
+                  {isGroupOpen && (
+                    <div className="space-y-1 pl-0.5 min-w-0">
+                      {group.items.map((item) => {
+                        const Icon = item.icon;
+                        const active = activeTab === item.id;
+                        const isOverview = item.id === 'overview';
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleSelectNavItem(item.id, false)}
+                            title={item.label}
+                            aria-label={item.label}
+                            className={`w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] transition-all whitespace-nowrap min-w-0 ${
+                              active
+                                ? isOverview
+                                  ? 'bg-gradient-to-r from-[#0FA9B3] to-[#0B8A93] text-white font-bold shadow-[0_6px_18px_rgba(15,169,179,0.28)]'
+                                  : 'bg-[#0FA9B3] text-white font-semibold shadow-[0_6px_16px_rgba(15,169,179,0.22)]'
+                                : isOverview
+                                  ? 'font-semibold text-[#0B8A93] bg-[#E6F7F8]/60 border border-[#B2E5E8]/70 hover:bg-[#E6F7F8]'
+                                  : 'font-medium text-slate-600 hover:bg-[#E6F7F8]/70 hover:text-[#0B8A93]'
+                            }`}
+                          >
+                            <Icon
+                              className={`w-[18px] h-[18px] shrink-0 ${
+                                active
+                                  ? 'text-white'
+                                  : isOverview
+                                    ? 'text-[#0FA9B3]'
+                                    : 'text-slate-400'
+                              }`}
+                            />
+                            <span className="flex-1 text-left truncate min-w-0">{item.label}</span>
+                            {item.id === 'todos' && totalTodoCount > 0 && (
+                              <span
+                                className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 ${
+                                  active ? 'bg-white text-[#0B8A93]' : 'bg-[#F59E0B] text-white'
+                                }`}
+                              >
+                                {totalTodoCount > 99 ? '99+' : totalTodoCount}
+                              </span>
+                            )}
+                            {item.id === 'maintenance_reports' && pendingMaintenanceCount > 0 && (
+                              <span
+                                className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 ${
+                                  active ? 'bg-white text-[#0B8A93]' : 'bg-[#F59E0B] text-white'
+                                }`}
+                              >
+                                {pendingMaintenanceCount}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </nav>
+
+          {/* Sidebar Footer */}
+          {sidebarCollapsed ? (
+            <div className="p-1.5 border-t border-[#D9EFF1] flex flex-col items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSelectNavItem('profile', true)}
+                title={`${activeAccount.fullName} · Tài khoản của tôi`}
+                aria-label="Mở Tài khoản của tôi"
+                className={`w-10 h-10 rounded-xl flex items-center justify-center border transition-colors shrink-0 ${
+                  activeTab === 'profile'
+                    ? 'border-[#0FA9B3] ring-2 ring-[#0FA9B3]/25'
+                    : 'border-[#D9EFF1] hover:border-[#0FA9B3]/60'
+                }`}
+              >
+                <UserAvatar
+                  avatarUrl={activeAccount.avatarUrl}
+                  name={activeAccount.fullName}
+                  sizeClass="w-8 h-8"
+                  textClass="text-[11px]"
+                  iconClass="w-4 h-4"
+                  roundedClass="rounded-[10px]"
+                />
+              </button>
+              {renderCloudBadge(true)}
+              <button
+                type="button"
+                onClick={handleRequestLogout}
+                title="Đăng xuất"
+                aria-label="Đăng xuất"
+                className="w-9 h-9 rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 flex items-center justify-center transition-colors shrink-0"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+              </button>
+            </div>
+          ) : (
+            <div className="p-4 border-t border-[#D9EFF1] space-y-3 shrink-0">
+              <div
+                className={`rounded-xl bg-[#F4FAFB] border p-3 space-y-2.5 transition-colors ${
+                  activeTab === 'profile' ? 'border-[#0FA9B3] bg-[#E6F7F8]/55' : 'border-[#D9EFF1]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSelectNavItem('profile', false)}
+                  title="Mở Tài khoản của tôi"
+                  className="w-full flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/80 transition-colors group"
+                >
+                  <UserAvatar
+                    avatarUrl={activeAccount.avatarUrl}
+                    name={activeAccount.fullName}
+                    sizeClass="w-9 h-9"
+                    textClass="text-xs"
+                    iconClass="w-4 h-4"
+                    roundedClass="rounded-xl"
+                    className="ring-1 ring-[#D9EFF1]"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-bold text-[#0F292E] truncate group-hover:text-[#0B8A93] transition-colors">
+                      {activeAccount.fullName}
+                    </p>
+                    <p className="text-[11px] text-slate-500 truncate">
+                      {roleMeta.shortLabel} · @{activeAccount.username}
+                    </p>
+                  </div>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#0FA9B3] shrink-0" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRequestLogout}
+                  className="w-full min-h-[38px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-600 transition-colors whitespace-nowrap"
+                >
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span>Đăng xuất</span>
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {renderCloudBadge(false)}
+
+                {isCloudEmpty && cloudStatus !== 'error' && !isMinimalPortalUser && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={syncLocalDataToFirebase}
+                      className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-60 text-white text-xs font-semibold transition-colors"
+                    >
+                      <CloudUpload className="w-4 h-4 shrink-0" />
+                      <span>Đồng bộ lên Firebase</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Khôi phục dữ liệu mẫu',
+                          targetName: 'Dữ liệu thử nghiệm cục bộ',
+                          tone: 'amber',
+                          changes: [
+                            {
+                              label: 'Trạng thái dữ liệu',
+                              from: 'Dữ liệu hiện tại trên thiết bị',
+                              to: 'Khôi phục bộ dữ liệu mẫu ban đầu',
+                            },
+                          ],
+                          description:
+                            'Các thay đổi cục bộ chưa đồng bộ sẽ được đặt lại về bộ dữ liệu mẫu Zin Home.',
+                          onConfirm: () => {
+                            resetTrialData();
+                          },
+                        })
+                      }
+                      className="w-full min-h-[36px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-500 hover:text-[#0F292E] hover:bg-[#E6F7F8]/60 transition-colors whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Khôi phục dữ liệu mẫu</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+        </aside>
+      )}
+
+      {/* Collapsed Sidebar Quick-Pick Group Popover */}
+      {!isMinimalPortalUser && sidebarCollapsed && popoverGroup && activePopoverGroupData && (
+        <div
+          ref={popoverRef}
+          role="menu"
+          aria-label={`Chọn nhanh nhóm ${activePopoverGroupData.label}`}
+          className="hidden md:flex fixed z-50 w-56 flex-col rounded-2xl bg-white border border-[#D9EFF1] shadow-[0_14px_38px_rgba(15,41,46,0.16)] p-2 space-y-1"
+          style={{ top: popoverGroup.top, left: popoverGroup.left }}
+        >
+          <div className="px-2.5 py-1.5 border-b border-[#D9EFF1] flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-[#0B8A93] truncate">
+              {activePopoverGroupData.label}
+            </span>
+            <button
+              type="button"
+              onClick={() => setAndPersistSidebarCollapsed(false)}
+              title="Mở rộng menu trái"
+              aria-label="Mở rộng menu trái"
+              className="p-1 rounded-md text-slate-400 hover:text-[#0B8A93] hover:bg-[#E6F7F8] shrink-0"
+            >
+              <PanelLeftOpen className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {activePopoverGroupData.items.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
-            const isOverview = item.id === 'overview';
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => onChangeTab(item.id)}
-                className={`w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-all whitespace-nowrap ${
+                role="menuitem"
+                onClick={() => handleSelectNavItem(item.id, true)}
+                className={`w-full min-h-[38px] px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-left text-[13px] transition-colors ${
                   active
-                    ? isOverview
-                      ? 'bg-gradient-to-r from-[#0FA9B3] to-[#0B8A93] text-white font-bold shadow-[0_6px_18px_rgba(15,169,179,0.28)]'
-                      : 'bg-[#0FA9B3] text-white font-semibold shadow-[0_6px_16px_rgba(15,169,179,0.22)]'
-                    : isOverview
-                      ? 'font-semibold text-[#0B8A93] bg-[#E6F7F8]/60 border border-[#B2E5E8]/70 hover:bg-[#E6F7F8]'
-                      : 'font-medium text-slate-600 hover:bg-[#E6F7F8]/70 hover:text-[#0B8A93]'
+                    ? 'bg-[#0FA9B3] text-white font-semibold'
+                    : 'text-slate-700 font-medium hover:bg-[#E6F7F8] hover:text-[#0B8A93]'
                 }`}
               >
                 <Icon
-                  className={`w-5 h-5 shrink-0 ${
-                    active ? 'text-white' : isOverview ? 'text-[#0FA9B3]' : 'text-slate-400'
-                  }`}
+                  className={`w-4 h-4 shrink-0 ${active ? 'text-white' : 'text-slate-400'}`}
                 />
-                <span className="flex-1 text-left truncate">{item.label}</span>
+                <span className="flex-1 truncate">{item.label}</span>
+                {item.id === 'todos' && totalTodoCount > 0 && (
+                  <span
+                    className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 ${
+                      active ? 'bg-white text-[#0B8A93]' : 'bg-[#F59E0B] text-white'
+                    }`}
+                  >
+                    {totalTodoCount > 99 ? '99+' : totalTodoCount}
+                  </span>
+                )}
                 {item.id === 'maintenance_reports' && pendingMaintenanceCount > 0 && (
                   <span
                     className={`min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold inline-flex items-center justify-center tabular-nums shrink-0 ${
@@ -360,94 +974,7 @@ export function Layout({
               </button>
             );
           })}
-        </nav>
-
-        <div className="p-4 border-t border-[#D9EFF1] space-y-3">
-          <div
-            className={`rounded-xl bg-[#F4FAFB] border p-3 space-y-2.5 transition-colors ${
-              activeTab === 'profile' ? 'border-[#0FA9B3] bg-[#E6F7F8]/55' : 'border-[#D9EFF1]'
-            }`}
-          >
-            <button
-              type="button"
-              onClick={() => onChangeTab('profile')}
-              title="Mở Tài khoản của tôi"
-              className="w-full flex items-center gap-2.5 text-left rounded-lg -m-1 p-1 hover:bg-white/80 transition-colors group"
-            >
-              <UserAvatar
-                avatarUrl={activeAccount.avatarUrl}
-                name={activeAccount.fullName}
-                sizeClass="w-9 h-9"
-                textClass="text-xs"
-                iconClass="w-4 h-4"
-                roundedClass="rounded-xl"
-                className="ring-1 ring-[#D9EFF1]"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-bold text-[#0F292E] truncate group-hover:text-[#0B8A93] transition-colors">
-                  {activeAccount.fullName}
-                </p>
-                <p className="text-[11px] text-slate-500 truncate">
-                  {roleMeta.shortLabel} · @{activeAccount.username}
-                </p>
-              </div>
-              <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-[#0FA9B3] shrink-0" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRequestLogout}
-              className="w-full min-h-[38px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-rose-200 hover:bg-rose-50 text-xs font-semibold text-rose-600 transition-colors whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5 shrink-0" />
-              <span>Đăng xuất</span>
-            </button>
-          </div>
-
-          <div className="space-y-2">
-            {renderCloudBadge(false)}
-
-            {isCloudEmpty && cloudStatus !== 'error' && !isMinimalPortalUser && (
-              <>
-                <button
-                  type="button"
-                  disabled={syncing}
-                  onClick={syncLocalDataToFirebase}
-                  className="w-full min-h-[40px] flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] disabled:opacity-60 text-white text-xs font-semibold transition-colors"
-                >
-                  <CloudUpload className="w-4 h-4 shrink-0" />
-                  <span>Đồng bộ lên Firebase</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    requestConfirm({
-                      title: 'Khôi phục dữ liệu mẫu',
-                      targetName: 'Dữ liệu thử nghiệm cục bộ',
-                      tone: 'amber',
-                      changes: [
-                        {
-                          label: 'Trạng thái dữ liệu',
-                          from: 'Dữ liệu hiện tại trên thiết bị',
-                          to: 'Khôi phục bộ dữ liệu mẫu ban đầu',
-                        },
-                      ],
-                      description:
-                        'Các thay đổi cục bộ chưa đồng bộ sẽ được đặt lại về bộ dữ liệu mẫu Zin Home.',
-                      onConfirm: () => {
-                        resetTrialData();
-                      },
-                    })
-                  }
-                  className="w-full min-h-[36px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-500 hover:text-[#0F292E] hover:bg-[#E6F7F8]/60 transition-colors whitespace-nowrap"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>Khôi phục dữ liệu mẫu</span>
-                </button>
-              </>
-            )}
-          </div>
         </div>
-      </aside>
       )}
 
       {/* Minimal top header for Tenant-locked or SEO-locked accounts */}
@@ -719,55 +1246,62 @@ export function Layout({
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#D9EFF1] shadow-[0_-4px_20px_rgba(15,41,46,0.06)] pb-safe"
         >
         <div className="grid grid-cols-5 items-end h-16 px-1">
-          {/* Slot 1: Phòng (Sơ đồ phòng) */}
+          {/* Slot 1: Chốt điện nước */}
           <button
             type="button"
-            disabled={!canViewTab('rooms')}
+            disabled={!canViewTab('utility_closing')}
             onClick={() => {
               setShowMobileDrawer(false);
-              onChangeTab('rooms');
+              onChangeTab('utility_closing');
             }}
-            className={`relative flex flex-col items-center justify-center gap-1 h-full min-h-[44px] px-0.5 transition-colors disabled:opacity-40 ${
-              activeTab === 'rooms'
+            className={`relative flex flex-col items-center justify-center gap-1 h-full min-h-[44px] min-w-0 px-0.5 transition-colors disabled:opacity-40 ${
+              activeTab === 'utility_closing'
                 ? 'text-[#0FA9B3]'
                 : 'text-slate-500 hover:text-[#0B8A93]'
             }`}
           >
-            <LayoutGrid
-              className={`w-5 h-5 ${activeTab === 'rooms' ? 'stroke-[2.25]' : 'stroke-[1.8]'}`}
+            <Zap
+              className={`w-5 h-5 shrink-0 ${activeTab === 'utility_closing' ? 'stroke-[2.25]' : 'stroke-[1.8]'}`}
             />
             <span
-              className={`text-[10px] leading-none whitespace-nowrap truncate max-w-full ${
-                activeTab === 'rooms' ? 'font-bold' : 'font-medium'
+              className={`text-[9.5px] sm:text-[10px] leading-tight whitespace-nowrap truncate max-w-full ${
+                activeTab === 'utility_closing' ? 'font-bold' : 'font-medium'
               }`}
             >
-              Phòng
+              Chốt điện nước
             </span>
           </button>
 
-          {/* Slot 2: Người thuê */}
+          {/* Slot 2: Việc cần làm */}
           <button
             type="button"
-            disabled={!canViewTab('tenants')}
+            disabled={!canViewTab('todos')}
             onClick={() => {
               setShowMobileDrawer(false);
-              onChangeTab('tenants');
+              onChangeTab('todos');
             }}
-            className={`relative flex flex-col items-center justify-center gap-1 h-full min-h-[44px] px-0.5 transition-colors disabled:opacity-40 ${
-              activeTab === 'tenants'
+            className={`relative flex flex-col items-center justify-center gap-1 h-full min-h-[44px] min-w-0 px-0.5 transition-colors disabled:opacity-40 ${
+              activeTab === 'todos'
                 ? 'text-[#0FA9B3]'
                 : 'text-slate-500 hover:text-[#0B8A93]'
             }`}
           >
-            <Users
-              className={`w-5 h-5 ${activeTab === 'tenants' ? 'stroke-[2.25]' : 'stroke-[1.8]'}`}
-            />
+            <span className="relative inline-flex items-center justify-center">
+              <ListChecks
+                className={`w-5 h-5 shrink-0 ${activeTab === 'todos' ? 'stroke-[2.25]' : 'stroke-[1.8]'}`}
+              />
+              {totalTodoCount > 0 && (
+                <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#F59E0B] text-white text-[9px] font-bold inline-flex items-center justify-center tabular-nums ring-2 ring-white">
+                  {totalTodoCount > 99 ? '99+' : totalTodoCount}
+                </span>
+              )}
+            </span>
             <span
-              className={`text-[10px] leading-none whitespace-nowrap truncate max-w-full ${
-                activeTab === 'tenants' ? 'font-bold' : 'font-medium'
+              className={`text-[9.5px] sm:text-[10px] leading-tight whitespace-nowrap truncate max-w-full ${
+                activeTab === 'todos' ? 'font-bold' : 'font-medium'
               }`}
             >
-              Người thuê
+              Việc cần làm
             </span>
           </button>
 
@@ -908,6 +1442,60 @@ export function Layout({
 
             {/* Deep Module Navigation List */}
             <div className="p-4 overflow-y-auto space-y-2.5">
+              {canViewTab('rooms') && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigateFromDrawer('rooms')}
+                  className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                    activeTab === 'rooms'
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                      : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-[#0F292E]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
+                      <LayoutGrid className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#0F292E] truncate">
+                        Sơ đồ phòng
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        Xem trạng thái phòng, giá thuê, hợp đồng & thành viên
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
+
+              {canViewTab('tenants') && (
+                <button
+                  type="button"
+                  onClick={() => handleNavigateFromDrawer('tenants')}
+                  className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors ${
+                    activeTab === 'tenants'
+                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                      : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-[#0F292E]'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-[#E6F7F8] text-[#0FA9B3] flex items-center justify-center shrink-0">
+                      <Users className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-[#0F292E] truncate">
+                        Người thuê
+                      </p>
+                      <p className="text-xs text-slate-500 truncate">
+                        Danh sách khách thuê, số điện thoại & phương tiện
+                      </p>
+                    </div>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              )}
+
               {canViewTab('buildings') && (
                 <button
                   type="button"

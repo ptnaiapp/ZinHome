@@ -1,6 +1,10 @@
 import React, { useRef, useState } from 'react';
-import { Camera, Loader2, RotateCcw } from 'lucide-react';
-import { compressAvatarImageFile, sanitizeAvatarUrl } from '../lib/documentStorage';
+import { Camera, CheckCircle2, Loader2, RotateCcw } from 'lucide-react';
+import {
+  compressAvatarFile,
+  formatFileSize,
+  sanitizeAvatarUrl,
+} from '../lib/documentStorage';
 import { UserAvatar } from './UserAvatar';
 
 interface AvatarUploadFieldProps {
@@ -12,6 +16,15 @@ interface AvatarUploadFieldProps {
   compact?: boolean;
   error?: string | null;
   onError?: (msg: string | null) => void;
+}
+
+interface CompressedInfo {
+  dataUrl: string;
+  sizeBytes: number;
+  originalSizeBytes: number;
+  width: number;
+  height: number;
+  mimeType: 'image/webp' | 'image/jpeg';
 }
 
 export function AvatarUploadField({
@@ -27,9 +40,14 @@ export function AvatarUploadField({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [processing, setProcessing] = useState(false);
   const [internalError, setInternalError] = useState<string | null>(null);
+  const [compressedInfo, setCompressedInfo] = useState<CompressedInfo | null>(null);
 
   const safeUrl = sanitizeAvatarUrl(avatarUrl);
   const displayError = externalError ?? internalError;
+  const activeCompressedInfo =
+    compressedInfo && safeUrl && compressedInfo.dataUrl === safeUrl
+      ? compressedInfo
+      : null;
 
   const setErrorMessage = (msg: string | null) => {
     setInternalError(msg);
@@ -42,11 +60,20 @@ export function AvatarUploadField({
     if (!file) return;
 
     setErrorMessage(null);
+    setCompressedInfo(null);
     setProcessing(true);
     onBusyChange?.(true);
     try {
-      const compressed = await compressAvatarImageFile(file);
-      onChange(compressed);
+      const compressed = await compressAvatarFile(file);
+      setCompressedInfo({
+        dataUrl: compressed.dataUrl,
+        sizeBytes: compressed.sizeBytes,
+        originalSizeBytes: compressed.originalSizeBytes,
+        width: compressed.width,
+        height: compressed.height,
+        mimeType: compressed.mimeType,
+      });
+      onChange(compressed.dataUrl);
     } catch (err) {
       const message =
         err instanceof Error
@@ -62,6 +89,7 @@ export function AvatarUploadField({
   const handleResetDefault = () => {
     if (disabled || processing) return;
     setErrorMessage(null);
+    setCompressedInfo(null);
     onChange('');
   };
 
@@ -88,7 +116,7 @@ export function AvatarUploadField({
               Ảnh đại diện
             </p>
             <p className="text-[11px] text-slate-500 leading-snug">
-              Tối đa 200 MB · JPG, PNG, WebP (tự nén gọn khi lưu)
+              JPG, PNG, WebP · tự cắt vuông 256×256 &amp; nén gọn
             </p>
           </div>
 
@@ -111,7 +139,7 @@ export function AvatarUploadField({
               {processing ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span>Đang xử lý...</span>
+                  <span>Đang nén...</span>
                 </>
               ) : (
                 <>
@@ -135,6 +163,20 @@ export function AvatarUploadField({
           </div>
         </div>
       </div>
+
+      {activeCompressedInfo && !displayError && (
+        <p className="mt-2.5 rounded-xl bg-emerald-50/90 border border-emerald-200/80 px-3 py-1.5 text-[11px] font-medium text-emerald-800 inline-flex flex-wrap items-center gap-1.5 tabular-nums max-w-full min-w-0">
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          <span className="min-w-0">
+            Đã nén: <strong>{formatFileSize(activeCompressedInfo.sizeBytes)}</strong> ·{' '}
+            {activeCompressedInfo.width}×{activeCompressedInfo.height} ·{' '}
+            {activeCompressedInfo.mimeType === 'image/webp' ? 'WebP' : 'JPEG'}
+            {activeCompressedInfo.originalSizeBytes > activeCompressedInfo.sizeBytes
+              ? ` (từ ${formatFileSize(activeCompressedInfo.originalSizeBytes)})`
+              : ''}
+          </span>
+        </p>
+      )}
 
       {displayError && (
         <p

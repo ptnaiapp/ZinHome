@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { formatDateDDMMYY } from '../lib/dateFormat';
 import {
   AlertTriangle,
   Bike,
@@ -3348,8 +3349,8 @@ export function RoomActionModal({
                                   Hóa đơn kỳ {entry.monthKey || entry.occurredAt.slice(0, 7)}
                                 </p>
                                 <p className="text-[11px] text-slate-500 tabular-nums">
-                                  Ghi nhận: {entry.occurredAt}
-                                  {entry.paidAt ? ` · Ngày thu: ${entry.paidAt}` : ''}
+                                  Ghi nhận: {formatDateDDMMYY(entry.occurredAt)}
+                                  {entry.paidAt ? ` · Ngày thu: ${formatDateDDMMYY(entry.paidAt)}` : ''}
                                 </p>
                               </div>
                             </div>
@@ -3412,15 +3413,15 @@ export function RoomActionModal({
                             </div>
 
                             <span className="px-2.5 py-0.5 rounded-full bg-sky-50 border border-sky-200 text-sky-800 text-[11px] font-bold tabular-nums">
-                              Trả phòng: {entry.moveOutDate || entry.occurredAt}
+                              Trả phòng: {formatDateDDMMYY(entry.moveOutDate || entry.occurredAt)}
                             </span>
                           </div>
 
                           <div className="text-xs text-slate-600 bg-slate-50 rounded-lg px-3 py-2 space-y-1 tabular-nums">
                             <div className="flex flex-wrap gap-x-4 gap-y-1">
                               <span>
-                                Hợp đồng: {entry.contractStart || '—'} →{' '}
-                                {entry.moveOutDate || entry.contractEnd || '—'}
+                                Hợp đồng: {formatDateDDMMYY(entry.contractStart)} →{' '}
+                                {formatDateDDMMYY(entry.moveOutDate || entry.contractEnd)}
                               </span>
                               <span>
                                 Tiền cọc: <strong>{formatVND(entry.depositAmount || 0)}</strong>
@@ -3450,7 +3451,7 @@ export function RoomActionModal({
                                   Hợp đồng & Tạm trú
                                 </p>
                                 <p className="text-[11px] text-slate-500 tabular-nums">
-                                  Ngày: {entry.occurredAt}
+                                  Ngày: {formatDateDDMMYY(entry.occurredAt)}
                                   {entry.handler ? ` · Xử lý: ${entry.handler}` : ''}
                                 </p>
                               </div>
@@ -3515,7 +3516,7 @@ export function RoomActionModal({
                                 Bảo trì / Sửa chữa
                               </p>
                               <p className="text-[11px] text-slate-500 tabular-nums">
-                                Ngày: {entry.occurredAt}
+                                Ngày: {formatDateDDMMYY(entry.occurredAt)}
                                 {entry.handler ? ` · Xử lý: ${entry.handler}` : ''}
                               </p>
                             </div>

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { formatDateDDMMYY } from '../lib/dateFormat';
 import {
   FileCheck2,
   History,
@@ -618,7 +619,7 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
               của phòng <strong>{entry.roomCode}</strong>
             </>
           ) : null}{' '}
-          ({entry.occurredAt || entry.monthKey})
+          ({entry.occurredAt ? formatDateDDMMYY(entry.occurredAt) : entry.monthKey})
           {entry.type === 'maintenance' && (entry.maintenanceTotal || 0) > 0 ? (
             <>
               {' '}
@@ -1097,7 +1098,9 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
                           <p className="text-xs font-semibold text-[#0F292E]">
                             {entry.monthKey ? formatMonthVi(entry.monthKey) : '—'}
                           </p>
-                          <p className="text-[11px] text-slate-500">{entry.occurredAt || '—'}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {entry.occurredAt ? formatDateDDMMYY(entry.occurredAt) : '—'}
+                          </p>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           <span
@@ -1231,7 +1234,10 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
                           {bldName}
                         </p>
                         <p className="text-xs text-slate-500 tabular-nums truncate">
-                          {meta.label} · {entry.occurredAt || formatMonthVi(entry.monthKey)}
+                          {meta.label} ·{' '}
+                          {entry.occurredAt
+                            ? formatDateDDMMYY(entry.occurredAt)
+                            : formatMonthVi(entry.monthKey)}
                         </p>
                       </div>
                     </div>

@@ -71,6 +71,7 @@ export interface PersistedNavState {
 
 const VALID_TABS: readonly NavTab[] = [
   'overview',
+  'todos',
   'buildings',
   'tenants',
   'rooms',
