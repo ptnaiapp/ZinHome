@@ -538,29 +538,35 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   const [portfolioUserId, setPortfolioUserId] = useState<string>('');
   const [portfolioExpandedOverride, setPortfolioExpandedOverride] = useState<boolean | null>(null);
 
-  // Unlimited lifetime history bounds — starts from earliest recorded project/building date
+  // Lifetime history bounds — starts from 2027-01-01 (or earliest effectiveFromMonth >= 2027-01)
   const todayIso = getTodayDateIso();
+  const minDateIso = `${DEFAULT_MIN_REPORT_MONTH}-01`;
+  const selectedMonthEndIso = getMonthEndIso(selectedMonth);
+  const maxDetailDateIso = selectedMonthEndIso > todayIso ? selectedMonthEndIso : todayIso;
+
   const earliestProjectDateIso = useMemo(() => {
     let earliest = '';
-    const consider = (raw?: string) => {
-      if (!raw) return;
-      const iso = /^\d{4}-\d{2}-\d{2}/.test(raw)
-        ? raw.slice(0, 10)
-        : /^\d{4}-\d{2}$/.test(raw)
-          ? `${raw}-01`
-          : '';
-      if (!iso) return;
+    const considerMonth = (raw?: string) => {
+      if (!raw || !/^\d{4}-\d{2}/.test(raw)) return;
+      const iso = `${raw.slice(0, 7)}-01`;
+      if (iso < minDateIso) return;
       if (!earliest || iso < earliest) earliest = iso;
     };
-    shareholderBuildings.forEach((b) => consider(b.leaseStart));
-    shareholderReports.forEach((r) => consider(r.monthKey));
-    shareholderInvoices.forEach((inv) => consider(inv.monthKey));
-    shareholderExpenses.forEach((e) => consider(getExpenseMonthKey(e)));
-    const fallback = `${todayIso.slice(0, 7)}-01`;
-    if (!earliest || earliest > todayIso) return fallback;
+    shareholderBuildings.forEach((b) => considerMonth(getBuildingEffectiveFromMonth(b)));
+    shareholderReports.forEach((r) => considerMonth(r.monthKey));
+    shareholderInvoices.forEach((inv) => considerMonth(inv.monthKey));
+    shareholderExpenses.forEach((e) => considerMonth(getExpenseMonthKey(e)));
+    if (!earliest || earliest < minDateIso) return minDateIso;
+    if (earliest > maxDetailDateIso) return minDateIso;
     return earliest;
-  }, [shareholderBuildings, shareholderReports, shareholderInvoices, shareholderExpenses, todayIso]);
-  const minDateIso = '2020-01-01';
+  }, [
+    shareholderBuildings,
+    shareholderReports,
+    shareholderInvoices,
+    shareholderExpenses,
+    minDateIso,
+    maxDetailDateIso,
+  ]);
 
   // Per-shareholder detail breakdown view (opened by clicking any shareholder name)
   const [detailShareholder, setDetailShareholder] = useState<{
@@ -568,12 +574,17 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     fallbackName: string;
   } | null>(null);
   const [detailBuildingFilter, setDetailBuildingFilter] = useState<string>('all');
+  const initialDetailMonth =
+    initialNav.shMonth &&
+    /^\d{4}-\d{2}$/.test(initialNav.shMonth) &&
+    initialNav.shMonth >= DEFAULT_MIN_REPORT_MONTH
+      ? initialNav.shMonth
+      : DEFAULT_MIN_REPORT_MONTH;
   const [detailStartDate, setDetailStartDate] = useState<string>(
-    () =>
-      getMonthRangeClamped(initialNav.shMonth || getCurrentMonthIso(), minDateIso, todayIso).start
+    () => `${initialDetailMonth}-01`
   );
-  const [detailEndDate, setDetailEndDate] = useState<string>(
-    () => getMonthRangeClamped(initialNav.shMonth || getCurrentMonthIso(), minDateIso, todayIso).end
+  const [detailEndDate, setDetailEndDate] = useState<string>(() =>
+    getMonthEndIso(initialDetailMonth)
   );
   const [detailStartInput, setDetailStartInput] = useState<string>(detailStartDate);
   const [detailEndInput, setDetailEndInput] = useState<string>(detailEndDate);
@@ -581,8 +592,12 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     'none' | 'min_clamped' | 'max_clamped'
   >('none');
 
-  const effectiveDetailStart = clampDateIso(detailStartDate, minDateIso, todayIso);
-  const effectiveDetailEnd = clampDateIso(detailEndDate, effectiveDetailStart, todayIso);
+  const effectiveDetailStart = clampDateIso(detailStartDate, minDateIso, maxDetailDateIso);
+  const effectiveDetailEnd = clampDateIso(
+    detailEndDate,
+    effectiveDetailStart,
+    maxDetailDateIso
+  );
   const detailMonthKeys = useMemo(
     () => getMonthKeysInRange(effectiveDetailStart, effectiveDetailEnd),
     [effectiveDetailStart, effectiveDetailEnd]
@@ -594,21 +609,21 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       nextEnd: string,
       notice: 'none' | 'min_clamped' | 'max_clamped' = 'none'
     ) => {
-      const safeStart = clampDateIso(nextStart, minDateIso, todayIso);
-      const safeEnd = clampDateIso(nextEnd, safeStart, todayIso);
+      const safeStart = clampDateIso(nextStart, minDateIso, maxDetailDateIso);
+      const safeEnd = clampDateIso(nextEnd, safeStart, maxDetailDateIso);
       setDetailStartDate(safeStart);
       setDetailEndDate(safeEnd);
       setDetailStartInput(safeStart);
       setDetailEndInput(safeEnd);
       setDetailDateNotice(notice);
     },
-    [minDateIso, todayIso]
+    [minDateIso, maxDetailDateIso]
   );
 
   const handleDetailStartChange = (raw: string, inputEl?: HTMLInputElement | null) => {
     setDetailStartInput(raw);
     if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return;
-    // Allow completing all 4 digits when manually typing a year (e.g. 2 -> 20 -> 202 -> 2025)
+    // Allow completing all 4 digits when manually typing a year (e.g. 2 -> 20 -> 202 -> 2027)
     if (Number(raw.slice(0, 4)) < 1000) return;
     const valid = parseValidIsoDate(raw);
     if (!valid) return;
@@ -618,8 +633,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     if (valid < minDateIso) {
       clamped = minDateIso;
       notice = 'min_clamped';
-    } else if (valid > todayIso) {
-      clamped = todayIso;
+    } else if (valid > maxDetailDateIso) {
+      clamped = maxDetailDateIso;
       notice = 'max_clamped';
     }
     const nextEnd = clamped > effectiveDetailEnd ? clamped : effectiveDetailEnd;
@@ -640,8 +655,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       commitDetailDateRange(minDateIso, nextEnd, 'min_clamped');
       return;
     }
-    if (valid > todayIso) {
-      commitDetailDateRange(todayIso, todayIso, 'max_clamped');
+    if (valid > maxDetailDateIso) {
+      commitDetailDateRange(maxDetailDateIso, maxDetailDateIso, 'max_clamped');
       return;
     }
     if (valid !== effectiveDetailStart) {
@@ -664,8 +679,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     if (valid < minDateIso) {
       clamped = minDateIso;
       notice = 'min_clamped';
-    } else if (valid > todayIso) {
-      clamped = todayIso;
+    } else if (valid > maxDetailDateIso) {
+      clamped = maxDetailDateIso;
       notice = 'max_clamped';
     }
     const nextStart = clamped < effectiveDetailStart ? clamped : effectiveDetailStart;
@@ -685,8 +700,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       commitDetailDateRange(minDateIso, minDateIso, 'min_clamped');
       return;
     }
-    if (valid > todayIso) {
-      commitDetailDateRange(effectiveDetailStart, todayIso, 'max_clamped');
+    if (valid > maxDetailDateIso) {
+      commitDetailDateRange(effectiveDetailStart, maxDetailDateIso, 'max_clamped');
       return;
     }
     if (valid !== effectiveDetailEnd) {
@@ -705,14 +720,17 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   const handleOpenShareholderDetail = useCallback(
     (userId: string, fallbackName: string) => {
       if (!userId) return;
-      const latestToday = getTodayDateIso();
-      const latestMin = '2020-01-01';
-      const initialRange = getMonthRangeClamped(selectedMonth, latestMin, latestToday);
-      setDetailStartDate(initialRange.start);
-      setDetailEndDate(initialRange.end);
-      setDetailStartInput(initialRange.start);
-      setDetailEndInput(initialRange.end);
-      setDetailDateNotice(initialRange.wasMaxClamped ? 'max_clamped' : 'none');
+      const safeMonth =
+        /^\d{4}-\d{2}$/.test(selectedMonth) && selectedMonth >= DEFAULT_MIN_REPORT_MONTH
+          ? selectedMonth
+          : DEFAULT_MIN_REPORT_MONTH;
+      const initialRangeStart = `${safeMonth}-01`;
+      const initialRangeEnd = getMonthEndIso(safeMonth);
+      setDetailStartDate(initialRangeStart);
+      setDetailEndDate(initialRangeEnd);
+      setDetailStartInput(initialRangeStart);
+      setDetailEndInput(initialRangeEnd);
+      setDetailDateNotice('none');
       setDetailBuildingFilter('all');
       setDetailShareholder({ userId, fallbackName });
       try {
@@ -1337,6 +1355,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     }
 
     const currentMonthKey = getCurrentMonthIso();
+    const maxMonthKey = /^\d{4}-\d{2}$/.test(selectedMonth) ? selectedMonth : currentMonthKey;
     let totalRevenue = 0;
     let totalExp = 0;
     const activeMonthSet = new Set<string>();
@@ -1346,6 +1365,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     for (const b of targetBuildings) {
       const bId = b.id;
       const effFrom = getBuildingEffectiveFromMonth(b);
+      const minValidMonth =
+        effFrom > DEFAULT_MIN_REPORT_MONTH ? effFrom : DEFAULT_MIN_REPORT_MONTH;
       const bInvoices = shareholderInvoices.filter((inv) => inv.buildingId === bId);
       const bReports = shareholderReports.filter((r) => r.buildingId === bId);
       const bExpenses = shareholderExpenses.filter((e) => e.buildingId === bId);
@@ -1359,38 +1380,46 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       }
 
       const monthKeySet = new Set<string>();
-      for (const r of bReports) {
-        if (/^\d{4}-\d{2}$/.test(r.monthKey) && r.monthKey >= effFrom) monthKeySet.add(r.monthKey);
-      }
-      for (const inv of bInvoices) {
-        if (/^\d{4}-\d{2}$/.test(inv.monthKey) && inv.monthKey >= effFrom) monthKeySet.add(inv.monthKey);
-      }
-      for (const exp of bExpenses) {
-        const mKey = getExpenseMonthKey(exp);
-        if (/^\d{4}-\d{2}$/.test(mKey) && mKey >= effFrom) monthKeySet.add(mKey);
-      }
-      if (/^\d{4}-\d{2}$/.test(selectedMonth) && selectedMonth >= effFrom) {
-        monthKeySet.add(selectedMonth);
-      }
-      if (!bEnded && currentMonthKey >= effFrom) {
-        monthKeySet.add(currentMonthKey);
-      }
+      const addIfInRange = (mKey: string) => {
+        if (
+          /^\d{4}-\d{2}$/.test(mKey) &&
+          mKey >= minValidMonth &&
+          mKey <= maxMonthKey
+        ) {
+          monthKeySet.add(mKey);
+        }
+      };
+
+      for (const r of bReports) addIfInRange(r.monthKey);
+      for (const inv of bInvoices) addIfInRange(inv.monthKey);
+      for (const exp of bExpenses) addIfInRange(getExpenseMonthKey(exp));
+      addIfInRange(selectedMonth);
+      if (!bEnded) addIfInRange(currentMonthKey);
 
       const reportByMonth = new Map(bReports.map((r) => [r.monthKey, r]));
       const sortedMonths = Array.from(monthKeySet).sort();
 
       for (const mKey of sortedMonths) {
-        if (mKey < effFrom || mKey < DEFAULT_MIN_REPORT_MONTH) continue;
+        if (mKey < minValidMonth || mKey > maxMonthKey) continue;
         const isSingleSelected = !isAllBuildingsMode && mKey === selectedMonth;
         const rep = reportByMonth.get(mKey);
 
         let mRevenue = 0;
         let mExpenses = 0;
         if (isSingleSelected) {
+          if (
+            activeBuildingSnapshot?.isBeforeEffectiveMonth ||
+            activeBuildingSnapshot?.isPeriodLocked
+          ) {
+            continue;
+          }
           mRevenue = effectiveMonthRevenue;
           mExpenses = totalExpenses;
         } else {
           const snap = computeBuildingMonthFinancials(b, mKey);
+          if (snap.isBeforeEffectiveMonth || snap.isPeriodLocked) {
+            continue;
+          }
           mRevenue = snap.monthRevenue;
           mExpenses = snap.monthExpenses;
         }
@@ -1422,7 +1451,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     isAllBuildingsMode,
     shareholderBuildings,
     activeBuilding,
-    shareholderRooms,
+    activeBuildingSnapshot,
     shareholderInvoices,
     shareholderReports,
     shareholderExpenses,
@@ -1791,42 +1820,25 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
         let lastPaidAt = '';
         let hasUnsavedExpenses = false;
 
+        const effFrom = getBuildingEffectiveFromMonth(b);
+        const minValidMonth =
+          effFrom > DEFAULT_MIN_REPORT_MONTH ? effFrom : DEFAULT_MIN_REPORT_MONTH;
+
         for (const mKey of effectiveMonths) {
+          if (mKey < minValidMonth) continue;
           const isActiveMonthDraft = isCurrentlyActive && mKey === selectedMonth;
-          const report = shareholderReports.find(
-            (r) => r.buildingId === b.id && r.monthKey === mKey
-          );
-          const baseRevenue = isActiveMonthDraft
-            ? revenueSummary.totalRevenue
-            : computeBuildingMonthlyRevenue(b, bRooms, bInvoices, mKey).totalRevenue;
-          const repEntries = getShareholderReportEntries(report);
-          const repSum = sumShareholderCashflowEntries(repEntries);
-          const monthLedger = getBuildingMonthCashflowSummary(
-            shareholderExpenses,
+          const snap = computeBuildingMonthFinancials(
             b,
-            bInvoices,
             mKey,
-            bRooms
+            isActiveMonthDraft && isSuperAdmin ? activeCashflowEntries : undefined
           );
-          let extraLedgerExp = 0;
-          (Object.keys(monthLedger.expenseByShareholderKey) as ShareholderExpenseKey[]).forEach(
-            (key) => {
-              const ledgerVal = monthLedger.expenseByShareholderKey[key] || 0;
-              const repVal = Math.max(0, Number(repSum.expenseByCategory[key]) || 0);
-              extraLedgerExp += Math.max(0, ledgerVal - repVal);
-            }
-          );
+          if (snap.isBeforeEffectiveMonth || snap.isPeriodLocked) continue;
+
+          const report = snap.report;
           const mRevenue =
-            isActiveMonthDraft && isSuperAdmin
-              ? effectiveMonthRevenue
-              : Math.max(
-                  0,
-                  baseRevenue + repSum.totalIncome + monthLedger.extraIncomeForShareholders
-                );
+            isActiveMonthDraft && isSuperAdmin ? effectiveMonthRevenue : snap.monthRevenue;
           const mExpenses =
-            isActiveMonthDraft && isSuperAdmin
-              ? totalExpenses
-              : repSum.totalExpense + extraLedgerExp;
+            isActiveMonthDraft && isSuperAdmin ? totalExpenses : snap.monthExpenses;
           const mNetProfit = mRevenue - mExpenses;
           const mShareAmount = Math.round(mNetProfit * (percentage / 100));
           const payout = report?.payouts?.[sh.id] || report?.payouts?.[sh.userId];
@@ -1916,13 +1928,10 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     },
     [
       shareholderBuildings,
-      shareholderReports,
       selectedMonth,
       activeBuilding?.id,
-      revenueSummary.totalRevenue,
-      shareholderRooms,
-      shareholderInvoices,
-      shareholderExpenses,
+      computeBuildingMonthFinancials,
+      activeCashflowEntries,
       isSuperAdmin,
       effectiveMonthRevenue,
       totalExpenses,
@@ -2562,7 +2571,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       (effectiveDetailStart !== `${effectiveDetailStart.slice(0, 7)}-01` &&
         effectiveDetailStart !== minDateIso) ||
       (effectiveDetailEnd !== getMonthEndIso(effectiveDetailEnd.slice(0, 7)) &&
-        effectiveDetailEnd !== todayIso);
+        effectiveDetailEnd !== maxDetailDateIso);
 
     const detailLinkedAccount = isSuperAdmin ? accountById.get(detailSummary.userId) : undefined;
     const detailIsSuper = detailLinkedAccount ? isSuperAdminAccount(detailLinkedAccount) : false;
@@ -2573,18 +2582,18 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       allDetailItems.some((it) => it.building.id === detailBuildingFilter)
         ? detailBuildingFilter
         : 'all';
-    const scopedDetailItems =
-      effectiveDetailBuildingFilter === 'all'
-        ? allDetailItems
-        : allDetailItems.filter((it) => it.building.id === effectiveDetailBuildingFilter);
+    const isSingleBuildingFiltered = effectiveDetailBuildingFilter !== 'all';
+    const scopedDetailItems = isSingleBuildingFiltered
+      ? allDetailItems.filter((it) => it.building.id === effectiveDetailBuildingFilter)
+      : allDetailItems;
 
-    // All-buildings totals (never affected by building scope filter — used in KPI #4)
+    // All-buildings totals (used when Phạm vi căn nhà = Tất cả)
     const allCapital = detailSummary.totalCapitalContributed;
     const allShareProfit = detailSummary.totalShareProfit;
     const isAllTotalLoss = allShareProfit < 0;
     const allRoiPercent = allCapital > 0 ? (allShareProfit / allCapital) * 100 : null;
 
-    // Scoped totals (affected by building scope filter — used in KPI #1–#3, list & TỔNG row)
+    // Scoped totals (affected 100% by building scope filter — matches KPI #1–#3, list & TỔNG row)
     const scopedCapital = scopedDetailItems.reduce((sum, it) => sum + it.contributedAmount, 0);
     const scopedBuildingCapital = scopedDetailItems.reduce(
       (sum, it) => sum + it.buildingTotalCapital,
@@ -2625,6 +2634,81 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
               ) / 100
             : 0;
     const scopedRoiPercent = scopedCapital > 0 ? (scopedShareProfit / scopedCapital) * 100 : null;
+
+    // KPI #4 dynamic calculation:
+    // - 'Tất cả': Tổng lợi nhuận tất cả các căn (matches TỔNG row)
+    // - 1 căn cụ thể: Lợi nhuận lũy kế căn này (>= 2027-01, >= effectiveFromMonth, <= kỳ đang xem, / vốn riêng căn này)
+    const singleFilteredItem =
+      isSingleBuildingFiltered && scopedDetailItems.length === 1 ? scopedDetailItems[0] : null;
+    const singleBuildingCumulative = (() => {
+      if (!singleFilteredItem) {
+        return {
+          profit: 0,
+          roiPercent: null as number | null,
+          periodCount: 0,
+          firstMonthKey: '',
+          minValidMonth: DEFAULT_MIN_REPORT_MONTH,
+        };
+      }
+      const b = singleFilteredItem.building;
+      const effFrom = getBuildingEffectiveFromMonth(b);
+      const minValidMonth =
+        effFrom > DEFAULT_MIN_REPORT_MONTH ? effFrom : DEFAULT_MIN_REPORT_MONTH;
+      const maxValidMonth = effectiveDetailEnd.slice(0, 7);
+      const monthKeySet = new Set<string>();
+      const addIfValid = (mKey: string) => {
+        if (
+          /^\d{4}-\d{2}$/.test(mKey) &&
+          mKey >= minValidMonth &&
+          mKey <= maxValidMonth
+        ) {
+          monthKeySet.add(mKey);
+        }
+      };
+      shareholderReports
+        .filter((r) => r.buildingId === b.id)
+        .forEach((r) => addIfValid(r.monthKey));
+      shareholderInvoices
+        .filter((inv) => inv.buildingId === b.id)
+        .forEach((inv) => addIfValid(inv.monthKey));
+      shareholderExpenses
+        .filter((e) => e.buildingId === b.id)
+        .forEach((e) => addIfValid(getExpenseMonthKey(e)));
+      addIfValid(maxValidMonth);
+
+      const sortedMonths = Array.from(monthKeySet).sort();
+      let cumShareProfit = 0;
+      const countedMonths: string[] = [];
+      for (const mKey of sortedMonths) {
+        const isLiveDraft = isSuperAdmin && activeBuilding?.id === b.id && mKey === selectedMonth;
+        const snap = computeBuildingMonthFinancials(
+          b,
+          mKey,
+          isLiveDraft ? activeCashflowEntries : undefined
+        );
+        if (snap.isBeforeEffectiveMonth || snap.isPeriodLocked) continue;
+        const mRev = isLiveDraft ? effectiveMonthRevenue : snap.monthRevenue;
+        const mExp = isLiveDraft ? totalExpenses : snap.monthExpenses;
+        const mNet = mRev - mExp;
+        const mShare = Math.round(mNet * (singleFilteredItem.percentage / 100));
+        if (mRev > 0 || mExp > 0 || Boolean(snap.report)) {
+          countedMonths.push(mKey);
+        }
+        cumShareProfit += mShare;
+      }
+      const roi =
+        singleFilteredItem.contributedAmount > 0
+          ? (cumShareProfit / singleFilteredItem.contributedAmount) * 100
+          : null;
+      return {
+        profit: cumShareProfit,
+        roiPercent: roi,
+        periodCount: countedMonths.length,
+        firstMonthKey: countedMonths[0] || '',
+        minValidMonth,
+      };
+    })();
+
     const scopedPaidCount = scopedDetailItems.filter((it) => it.status === 'paid').length;
     const scopedPaidSlots = scopedDetailItems.reduce((sum, it) => sum + it.paidMonthsCount, 0);
     const scopedTotalSlots = scopedDetailItems.length * activeMonths.length;
@@ -2640,24 +2724,35 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       ? `Đã CK: ${scopedPaidCount}/${scopedDetailItems.length} căn`
       : `Đã CK: ${scopedPaidSlots}/${scopedTotalSlots} kỳ`;
 
-    const thisMonthStart = clampDateIso(`${todayIso.slice(0, 7)}-01`, minDateIso, todayIso);
-    const prevMonthRange = getMonthRangeClamped(
-      shiftMonthKey(currentMonthIso, -1),
+    const presetBaseMonth =
+      selectedMonth >= DEFAULT_MIN_REPORT_MONTH ? selectedMonth : DEFAULT_MIN_REPORT_MONTH;
+    const presetBaseStart = `${presetBaseMonth}-01`;
+    const presetBaseEnd = clampDateIso(
+      getMonthEndIso(presetBaseMonth),
       minDateIso,
-      todayIso
+      maxDetailDateIso
+    );
+    const prevMonthRange = getMonthRangeClamped(
+      shiftMonthKey(presetBaseMonth, -1),
+      minDateIso,
+      maxDetailDateIso
     );
     const threeMonthsStart = clampDateIso(
-      `${shiftMonthKey(currentMonthIso, -2)}-01`,
+      `${shiftMonthKey(presetBaseMonth, -2)}-01`,
       minDateIso,
-      todayIso
+      maxDetailDateIso
     );
-    const oneYearStart = clampDateIso(shiftDateIso(todayIso, -365), minDateIso, todayIso);
+    const oneYearStart = clampDateIso(
+      shiftDateIso(presetBaseEnd, -365),
+      minDateIso,
+      maxDetailDateIso
+    );
     const rangePresets = [
-      { key: 'this_month', label: 'Tháng này', start: thisMonthStart, end: todayIso },
+      { key: 'this_month', label: 'Tháng đang xem', start: presetBaseStart, end: presetBaseEnd },
       { key: 'prev_month', label: 'Tháng trước', start: prevMonthRange.start, end: prevMonthRange.end },
-      { key: '3_months', label: '3 tháng', start: threeMonthsStart, end: todayIso },
-      { key: '1_year', label: '1 năm', start: oneYearStart, end: todayIso },
-      { key: 'all_time', label: 'Tất cả', start: earliestProjectDateIso, end: todayIso },
+      { key: '3_months', label: '3 tháng', start: threeMonthsStart, end: presetBaseEnd },
+      { key: '1_year', label: '1 năm', start: oneYearStart, end: presetBaseEnd },
+      { key: 'all_time', label: 'Tất cả', start: earliestProjectDateIso, end: maxDetailDateIso },
     ];
 
     const handleJumpToBuilding = (buildingId: string) => {
@@ -2894,7 +2989,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                     type="date"
                     lang="vi"
                     min={minDateIso}
-                    max={todayIso}
+                    max={maxDetailDateIso}
                     value={detailStartInput}
                     onChange={(e) => handleDetailStartChange(e.target.value, e.currentTarget)}
                     onBlur={(e) => handleDetailStartBlur(e.currentTarget.value)}
@@ -2913,7 +3008,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                     type="date"
                     lang="vi"
                     min={minDateIso}
-                    max={todayIso}
+                    max={maxDetailDateIso}
                     value={detailEndInput}
                     onChange={(e) => handleDetailEndChange(e.target.value, e.currentTarget)}
                     onBlur={(e) => handleDetailEndBlur(e.currentTarget.value)}
@@ -2950,7 +3045,15 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                   className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5 leading-snug"
                 >
                   <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B] shrink-0 mt-0.5" />
-                  <span>Chỉ hỗ trợ xem lịch sử đến ngày hôm nay ({formatDateVn(todayIso)})</span>
+                  <span>Chỉ hỗ trợ xem dữ liệu đến ngày {formatDateVn(maxDetailDateIso)}</span>
+                </p>
+              ) : detailDateNotice === 'min_clamped' ? (
+                <p
+                  role="status"
+                  className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5 leading-snug"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B] shrink-0 mt-0.5" />
+                  <span>Dữ liệu báo cáo bắt đầu từ ngày {formatDateVn(minDateIso)}</span>
                 </p>
               ) : null}
 
@@ -3178,54 +3281,78 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             </div>
           </div>
 
-          {/* 4. Tổng lợi nhuận tất cả các căn (không bị ảnh hưởng bởi bộ lọc căn lẻ) */}
-          <div
-            className={`zin-card p-3 sm:p-4 flex flex-col justify-between gap-2 min-w-0 ${
-              isAllTotalLoss ? 'border-rose-200 bg-rose-50/45' : 'border-[#0FA9B3]/50 bg-[#E6F7F8]/55'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[11px] sm:text-xs font-semibold text-slate-700 leading-snug">
-                Tổng lợi nhuận tất cả các căn
-              </span>
-              <span
-                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                  isAllTotalLoss
-                    ? 'bg-rose-100 text-rose-600'
-                    : 'bg-[#0FA9B3] text-white'
+          {/* 4. Dynamic: Tổng lợi nhuận tất cả các căn (Tất cả) | Lợi nhuận lũy kế căn này (1 căn cụ thể) */}
+          {(() => {
+            const kpi4Profit = singleFilteredItem
+              ? singleBuildingCumulative.profit
+              : allShareProfit;
+            const kpi4Loss = kpi4Profit < 0;
+            const kpi4Roi = singleFilteredItem
+              ? singleBuildingCumulative.roiPercent
+              : allRoiPercent;
+            const kpi4Capital = singleFilteredItem
+              ? singleFilteredItem.contributedAmount
+              : allCapital;
+            const kpi4Subtitle = singleFilteredItem
+              ? singleBuildingCumulative.periodCount === 0
+                ? `Chưa có kỳ hợp lệ · ${singleFilteredItem.shortName}`
+                : `Từ T${formatMonthLabel(singleBuildingCumulative.firstMonthKey)} · ${singleBuildingCumulative.periodCount} kỳ · ${singleFilteredItem.shortName}`
+              : `${allDetailItems.length} căn · / vốn cá nhân`;
+
+            return (
+              <div
+                className={`zin-card p-3 sm:p-4 flex flex-col justify-between gap-2 min-w-0 ${
+                  kpi4Loss
+                    ? 'border-rose-200 bg-rose-50/45'
+                    : 'border-[#0FA9B3]/50 bg-[#E6F7F8]/55'
                 }`}
               >
-                <Layers className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-              </span>
-            </div>
-            <div className="min-w-0 space-y-1">
-              <p
-                className={`text-sm sm:text-xl font-bold tabular-nums break-words leading-tight ${
-                  isAllTotalLoss
-                    ? 'text-rose-600'
-                    : allShareProfit > 0
-                      ? 'text-[#0B8A93]'
-                      : 'text-[#0F292E]'
-                }`}
-              >
-                {allShareProfit > 0 ? `+${formatVND(allShareProfit)}` : formatVND(allShareProfit)}
-              </p>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span
-                  className={`px-1.5 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold tabular-nums ${
-                    isAllTotalLoss
-                      ? 'bg-rose-100 text-rose-700'
-                      : 'bg-white border border-[#B2E5E8] text-[#0B8A93]'
-                  }`}
-                >
-                  {allCapital > 0 ? formatSignedPercent(allRoiPercent) : '—'}
-                </span>
-                <span className="text-[10px] sm:text-[11px] text-slate-600 truncate tabular-nums">
-                  {allDetailItems.length} căn · / vốn cá nhân
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-[11px] sm:text-xs font-semibold text-slate-700 leading-snug">
+                    {singleFilteredItem
+                      ? 'Lợi nhuận lũy kế căn này'
+                      : 'Tổng lợi nhuận tất cả các căn'}
+                  </span>
+                  <span
+                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                      kpi4Loss
+                        ? 'bg-rose-100 text-rose-600'
+                        : 'bg-[#0FA9B3] text-white'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                  </span>
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <p
+                    className={`text-sm sm:text-xl font-bold tabular-nums break-words leading-tight ${
+                      kpi4Loss
+                        ? 'text-rose-600'
+                        : kpi4Profit > 0
+                          ? 'text-[#0B8A93]'
+                          : 'text-[#0F292E]'
+                    }`}
+                  >
+                    {kpi4Profit > 0 ? `+${formatVND(kpi4Profit)}` : formatVND(kpi4Profit)}
+                  </p>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md text-[10px] sm:text-[11px] font-bold tabular-nums ${
+                        kpi4Loss
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-white border border-[#B2E5E8] text-[#0B8A93]'
+                      }`}
+                    >
+                      {kpi4Capital > 0 ? formatSignedPercent(kpi4Roi) : '—'}
+                    </span>
+                    <span className="text-[10px] sm:text-[11px] text-slate-600 truncate tabular-nums">
+                      {kpi4Subtitle}
+                    </span>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
+            );
+          })()}
         </section>
 
         {/* Per-Building Breakdown List / Table + Prominent TỔNG Row */}
