@@ -472,6 +472,9 @@ interface StoreContextValue extends WorkspaceData {
     roomId: string,
     monthKeys: string[]
   ) => Promise<{ ok: boolean; deletedCount: number; error?: string }>;
+  deleteBuildingUtilityPeriodEntriesBatch: (
+    entries: Array<{ roomId: string; monthKey: string }>
+  ) => Promise<{ ok: boolean; deletedCount: number; error?: string }>;
   updateRoomHistory: (
     historyId: string,
     patch: Partial<RoomHistoryRecord>,
@@ -10578,6 +10581,91 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [activeAccount, beginWrite, endWrite, showToast]
   );
 
+  const deleteBuildingUtilityPeriodEntriesBatch = useCallback(
+    async (
+      entries: Array<{ roomId: string; monthKey: string }>
+    ): Promise<{ ok: boolean; deletedCount: number; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: 'Chỉ tài khoản quản trị mới có quyền xóa lịch sử kỳ chốt.',
+        };
+      }
+      const pairSet = new Set<string>();
+      entries.forEach((e) => {
+        if (e.roomId && e.monthKey) {
+          pairSet.add(`${e.roomId}__${e.monthKey}`);
+        }
+      });
+      if (pairSet.size === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+
+      const snapshot = dataRef.current;
+      const invIds = snapshot.invoices
+        .filter((inv) => pairSet.has(`${inv.roomId}__${inv.monthKey}`))
+        .map((inv) => inv.id);
+      const histIds = snapshot.roomHistories
+        .filter(
+          (h) =>
+            h.type === 'invoice' &&
+            Boolean(h.monthKey && pairSet.has(`${h.roomId}__${h.monthKey}`))
+        )
+        .map((h) => h.id);
+
+      const invSet = new Set(invIds);
+      const histSet = new Set(histIds);
+
+      if (invSet.size === 0 && histSet.size === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+
+      const prevState = snapshot;
+      setData((prev) => {
+        const nextState: WorkspaceData = {
+          ...prev,
+          invoices: invSet.size > 0 ? prev.invoices.filter((i) => !invSet.has(i.id)) : prev.invoices,
+          roomHistories:
+            histSet.size > 0
+              ? prev.roomHistories.filter((h) => !histSet.has(h.id))
+              : prev.roomHistories,
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
+
+      beginWrite();
+      try {
+        const ops: Array<{ col: string; id: string }> = [
+          ...invIds.map((id) => ({ col: FIRESTORE_COLLECTIONS.invoices, id })),
+          ...histIds.map((id) => ({ col: FIRESTORE_COLLECTIONS.room_histories, id })),
+        ];
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+            batch.delete(doc(db, op.col, op.id));
+          }
+          await batch.commit();
+        }
+        endWrite();
+        showToast(`Đã xóa ${pairSet.size} kỳ phòng`);
+        return { ok: true, deletedCount: pairSet.size };
+      } catch (err) {
+        dataRef.current = prevState;
+        setData(prevState);
+        endWrite(err);
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
   return (
     <StoreContext.Provider
       value={{
@@ -10657,6 +10745,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         addRoomHistory,
         deleteRoomHistory,
         deleteRoomUtilityPeriodsBatch,
+        deleteBuildingUtilityPeriodEntriesBatch,
         updateRoomHistory,
         addExpense,
         updateExpense,

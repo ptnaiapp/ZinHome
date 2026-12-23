@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Columns3,
   Copy,
   Droplets,
@@ -45,6 +47,7 @@ import { ViewModeIconToggle } from './ViewModeIconToggle';
 import { UtilityHistoryModal } from './UtilityHistoryModal';
 import { RoomModalTab } from './RoomActionModal';
 import {
+  buildBuildingRoomUtilityHistoryRows,
   buildBuildingUtilityPeriodHistory,
   formatPeriodTMMYYYY,
   getEffectiveCurrentBillingMonth,
@@ -654,6 +657,41 @@ export function RoomsExcelTable({
       }),
     [building, rooms, invoices, roomHistories, billingMonth]
   );
+
+  const buildingRoomHistoryRows = useMemo(
+    () =>
+      buildBuildingRoomUtilityHistoryRows({
+        building,
+        rooms,
+        invoices,
+        roomHistories,
+      }),
+    [building, rooms, invoices, roomHistories]
+  );
+
+  const activePeriodStats = useMemo(() => {
+    const matched = buildingHistoryRows.find((r) => r.monthKey === billingMonth);
+    const closedCount = matched?.closedCount ?? 0;
+    const totalRooms = rooms.length;
+    const totalExpected = matched?.hasRecordedDocs
+      ? matched.totalExpected
+      : 0;
+    const totalCollected = matched?.totalCollected ?? 0;
+    const unpaidCount = matched?.unpaidCount ?? 0;
+    const unpaidAmount = Math.max(0, totalExpected - totalCollected);
+    const isFullyPaid = Boolean(matched?.isFullyPaid);
+    const hasRecordedDocs = Boolean(matched?.hasRecordedDocs);
+    return {
+      closedCount,
+      totalRooms,
+      totalExpected,
+      totalCollected,
+      unpaidCount,
+      unpaidAmount,
+      isFullyPaid,
+      hasRecordedDocs,
+    };
+  }, [buildingHistoryRows, billingMonth, rooms.length]);
 
   const [showHistoryModal, setShowHistoryModal] = useState(false);
 
@@ -1524,15 +1562,6 @@ export function RoomsExcelTable({
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowHistoryModal(true)}
-            className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#B2E5E8] bg-[#E6F7F8]/70 hover:bg-[#E6F7F8] text-[#0B8A93] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-          >
-            <History className="w-4 h-4 shrink-0" />
-            <span>Lịch sử</span>
-          </button>
-
           {canCalcBilling && (
             <button
               type="button"
@@ -1551,6 +1580,65 @@ export function RoomsExcelTable({
             </button>
           )}
         </div>
+      </div>
+
+      {/* Period Summary Strip + Lịch sử kỳ */}
+      <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/85 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs tabular-nums min-w-0">
+          <span className="inline-flex items-center gap-1.5 text-slate-600 whitespace-nowrap">
+            <span>Đã chốt:</span>
+            <strong className="text-[#0F292E]">
+              {activePeriodStats.closedCount}/{activePeriodStats.totalRooms}
+            </strong>
+          </span>
+          <span aria-hidden="true" className="text-slate-300 hidden sm:inline">
+            ·
+          </span>
+          <span className="inline-flex items-center gap-1.5 text-slate-600 whitespace-nowrap">
+            <span>Tổng tiền:</span>
+            <strong className="text-[#0B8A93]">
+              {formatVND(
+                activePeriodStats.hasRecordedDocs
+                  ? activePeriodStats.totalExpected
+                  : summary.totalBillable
+              )}
+            </strong>
+          </span>
+          <span aria-hidden="true" className="text-slate-300 hidden sm:inline">
+            ·
+          </span>
+          {activePeriodStats.hasRecordedDocs ? (
+            activePeriodStats.isFullyPaid ? (
+              <span className="px-2 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Đã thu đủ</span>
+              </span>
+            ) : (
+              <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap">
+                <Clock className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Chưa thu: {activePeriodStats.unpaidCount} phòng
+                  {activePeriodStats.unpaidAmount > 0
+                    ? ` (${formatVND(activePeriodStats.unpaidAmount)})`
+                    : ''}
+                </span>
+              </span>
+            )
+          ) : (
+            <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 text-[11px] font-semibold whitespace-nowrap">
+              Chưa thu: —
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowHistoryModal(true)}
+          className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#B2E5E8] bg-white hover:bg-[#E6F7F8] text-[#0B8A93] text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ml-auto"
+        >
+          <History className="w-3.5 h-3.5 shrink-0" />
+          <span>Lịch sử kỳ</span>
+        </button>
       </div>
 
       {/* Drift guard banner for paid/locked periods */}
@@ -2791,8 +2879,10 @@ export function RoomsExcelTable({
         activeMonth={billingMonth}
         currentMonth={currentMonthKey}
         rows={buildingHistoryRows}
+        roomRows={buildingRoomHistoryRows}
         onClose={() => setShowHistoryModal(false)}
         onSelectMonth={(mk) => setBillingMonth(mk)}
+        onOpenRoomDetail={(roomId) => onOpenRoomDetail(roomId, 'utility_history')}
       />
     </div>
   );

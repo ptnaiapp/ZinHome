@@ -39,6 +39,13 @@ export interface RoomPeriodHistoryRow {
   paymentStatus: RoomPaymentStatus;
 }
 
+export interface BuildingRoomPeriodHistoryRow extends RoomPeriodHistoryRow {
+  id: string;
+  roomId: string;
+  roomCode: string;
+  floor: number;
+}
+
 export function isValidMonthKey(raw?: string | null): raw is string {
   return Boolean(raw && /^\d{4}-\d{2}$/.test(raw));
 }
@@ -234,6 +241,96 @@ export function buildRoomUtilityPeriodHistory(params: {
   });
 
   return Array.from(byMonth.values()).sort((a, b) => b.monthKey.localeCompare(a.monthKey));
+}
+
+export function buildBuildingRoomUtilityHistoryRows(params: {
+  building: Building;
+  rooms: Room[];
+  invoices: RoomInvoice[];
+  roomHistories: RoomHistoryRecord[];
+}): BuildingRoomPeriodHistoryRow[] {
+  const { building, rooms, invoices, roomHistories } = params;
+  const roomById = new Map<string, Room>();
+  rooms.forEach((r) => roomById.set(r.id, r));
+  const rowMap = new Map<string, BuildingRoomPeriodHistoryRow>();
+
+  const makeKey = (roomId: string, monthKey: string) => `${roomId}__${monthKey}`;
+
+  // First fill from roomHistories (type === 'invoice')
+  roomHistories.forEach((h) => {
+    if (h.type !== 'invoice') return;
+    if (h.buildingId !== building.id && !roomById.has(h.roomId)) return;
+    if (!isValidMonthKey(h.monthKey) || h.monthKey < DEFAULT_MIN_REPORT_MONTH) return;
+    const key = makeKey(h.roomId, h.monthKey);
+    if (rowMap.has(key)) return;
+    const rm = roomById.get(h.roomId);
+    const elecOld = Math.max(0, Number(h.elecOld) || 0);
+    const elecNew = Math.max(0, Number(h.elecNew) || 0);
+    const waterOld = Math.max(0, Number(h.waterOld) || 0);
+    const waterNew = Math.max(0, Number(h.waterNew) || 0);
+    const waterBillingMode = normalizeRoomWaterBillingMode(
+      h.waterBillingType ?? h.waterBillingMode ?? h.waterMode
+    );
+    rowMap.set(key, {
+      id: key,
+      roomId: h.roomId,
+      roomCode: rm?.code || h.roomCode || h.roomId,
+      floor: rm?.floor ?? 0,
+      monthKey: h.monthKey,
+      label: formatPeriodTMMYYYY(h.monthKey),
+      elecOld,
+      elecNew,
+      elecUsed: Math.max(0, Number(h.elecUsed ?? elecNew - elecOld) || 0),
+      waterOld,
+      waterNew,
+      waterUsed: Math.max(0, Number(h.waterUsed ?? waterNew - waterOld) || 0),
+      waterMode: h.waterMode || 'meter',
+      waterBillingMode,
+      totalAmount: Math.max(0, Number(h.totalAmount) || 0),
+      recordedAt: h.occurredAt || h.createdAt || h.paidAt || '',
+      paymentStatus: normalizePaymentStatus(h.paymentStatus, h.paymentStatus === 'paid'),
+    });
+  });
+
+  // Override with authoritative invoices
+  invoices.forEach((inv) => {
+    if (inv.buildingId !== building.id && !roomById.has(inv.roomId)) return;
+    if (!isValidMonthKey(inv.monthKey) || inv.monthKey < DEFAULT_MIN_REPORT_MONTH) return;
+    const key = makeKey(inv.roomId, inv.monthKey);
+    const rm = roomById.get(inv.roomId);
+    const elecOld = Math.max(0, Number(inv.elecOld) || 0);
+    const elecNew = Math.max(0, Number(inv.elecNew) || 0);
+    const waterOld = Math.max(0, Number(inv.waterOld) || 0);
+    const waterNew = Math.max(0, Number(inv.waterNew) || 0);
+    const waterBillingMode = normalizeRoomWaterBillingMode(
+      inv.waterBillingType ?? inv.waterBillingMode ?? inv.waterMode
+    );
+    rowMap.set(key, {
+      id: key,
+      roomId: inv.roomId,
+      roomCode: rm?.code || inv.roomCode || inv.roomId,
+      floor: rm?.floor ?? 0,
+      monthKey: inv.monthKey,
+      label: formatPeriodTMMYYYY(inv.monthKey),
+      elecOld,
+      elecNew,
+      elecUsed: Math.max(0, Number(inv.elecUsed ?? elecNew - elecOld) || 0),
+      waterOld,
+      waterNew,
+      waterUsed: Math.max(0, Number(inv.waterUsed ?? waterNew - waterOld) || 0),
+      waterMode: inv.waterMode || 'meter',
+      waterBillingMode,
+      totalAmount: Math.max(0, Number(inv.totalAmount) || 0),
+      recordedAt: inv.updatedAt || inv.paidAt || '',
+      paymentStatus: normalizePaymentStatus(inv.paymentStatus, inv.isPaid),
+    });
+  });
+
+  return Array.from(rowMap.values()).sort((a, b) => {
+    const monthCmp = b.monthKey.localeCompare(a.monthKey);
+    if (monthCmp !== 0) return monthCmp;
+    return a.roomCode.localeCompare(b.roomCode, 'vi', { numeric: true });
+  });
 }
 
 export function hasBuildingRecordedMonth(
