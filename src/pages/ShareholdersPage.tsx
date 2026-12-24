@@ -465,7 +465,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
   const [capitalInput, setCapitalInput] = useState<string>('');
   const [savingCapital, setSavingCapital] = useState(false);
 
-  // Add shareholder form state (Super Admin only)
+  // Add shareholder form state (Admin / Super Admin)
   const [showAddForm, setShowAddForm] = useState(false);
   const [addUserId, setAddUserId] = useState('');
   const [addAmountInput, setAddAmountInput] = useState('');
@@ -876,7 +876,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
 
   // Strictly hide superadmin (@admin / Super Admin) from the Add Shareholder picker
   const selectableShareholderAccounts = useMemo(() => {
-    if (!isSuperAdmin) return [];
+    if (!canManageShareholders) return [];
     return accounts
       .filter((a) => !isSuperAdminAccount(a) && a.username.toLowerCase() !== 'admin')
       .sort((a, b) => {
@@ -889,7 +889,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
         if (a.status !== b.status) return a.status === 'active' ? -1 : 1;
         return a.fullName.localeCompare(b.fullName, 'vi');
       });
-  }, [isSuperAdmin, accounts, existingShareholderUserIds]);
+  }, [canManageShareholders, accounts, existingShareholderUserIds]);
 
   const availableAccountsToAdd = useMemo(
     () => selectableShareholderAccounts.filter((a) => !existingShareholderUserIds.has(a.id)),
@@ -1488,18 +1488,16 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
         }
       >();
       for (const b of shareholderBuildings) {
-        const bCapital = Math.max(0, Number(b.totalCapital) || 0);
         const snap = computeBuildingMonthFinancials(b, selectedMonth);
+        const bBlocked = Boolean(snap.isBeforeEffectiveMonth || snap.isPeriodLocked);
+        const bCapital = Math.max(0, Number(b.totalCapital) || 0);
         const bPayouts = snap.report?.payouts || {};
         for (const sh of b.shareholders || []) {
           if (!sh.userId) continue;
-          const bPct =
+          const shPct =
             bCapital > 0 ? calculateShareholderPercentage(sh.contributedAmount, bCapital) : 0;
-          const activeInMonth =
-            !snap.isBeforeEffectiveMonth &&
-            !snap.isPeriodLocked &&
-            isShareholderActiveInMonth(sh, selectedMonth);
-          const bShare = activeInMonth ? Math.round(snap.netProfit * (bPct / 100)) : 0;
+          const bActive = !bBlocked && isShareholderActiveInMonth(sh, selectedMonth);
+          const bShare = bActive ? Math.round((snap.netProfit * shPct) / 100) : 0;
           const payout = bPayouts[sh.id] || bPayouts[sh.userId];
           const isPaid = payout?.status === 'paid';
           const linkedAcc = accountById.get(sh.userId);
@@ -1536,6 +1534,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             savedTotalCapital > 0
               ? calculateShareholderPercentage(item.contributedAmount, savedTotalCapital)
               : 0;
+          const allPaid =
+            item.totalBuildingsCount > 0 && item.paidBuildingsCount === item.totalBuildingsCount;
           return {
             id: item.userId,
             userId: item.userId,
@@ -1546,10 +1546,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             effectivePercentage,
             addedAt: item.addedAt,
             shareAmount: item.shareAmount,
-            status:
-              item.totalBuildingsCount > 0 && item.paidBuildingsCount === item.totalBuildingsCount
-                ? ('paid' as const)
-                : ('unpaid' as const),
+            status: allPaid ? ('paid' as const) : ('unpaid' as const),
             paidAt: item.lastPaidAt,
             paidBuildingsCount: item.paidBuildingsCount,
             totalBuildingsCount: item.totalBuildingsCount,
@@ -1561,17 +1558,16 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     const bBlocked = Boolean(
       activeBuildingSnapshot?.isBeforeEffectiveMonth || activeBuildingSnapshot?.isPeriodLocked
     );
+
     return shareholdersWithPct.map((s) => {
-      const activeInMonth = !bBlocked && isShareholderActiveInMonth(s, selectedMonth);
-      const shareAmount = activeInMonth
-        ? Math.round(netProfit * (s.effectivePercentage / 100))
-        : 0;
       const payout = payouts[s.id] || payouts[s.userId];
-      const status = payout?.status === 'paid' ? 'paid' : 'unpaid';
+      const isPaid = payout?.status === 'paid';
+      const isActive = !bBlocked && isShareholderActiveInMonth(s, selectedMonth);
+      const shareAmount = isActive ? Math.round((netProfit * s.effectivePercentage) / 100) : 0;
       return {
         ...s,
         shareAmount,
-        status: status as 'paid' | 'unpaid',
+        status: isPaid ? ('paid' as const) : ('unpaid' as const),
         paidAt: payout?.paidAt || '',
       };
     });
@@ -1583,6 +1579,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     accountById,
     savedTotalCapital,
     shareholdersWithPct,
+    activeBuildingSnapshot,
     netProfit,
     savedReport,
   ]);
@@ -1979,7 +1976,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
 
   const handleAddShareholder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isSuperAdmin || !activeBuilding) return;
+    if (!canManageShareholders || !activeBuilding) return;
     const picked = accountById.get(addUserId);
     if (!picked || isSuperAdminAccount(picked) || picked.username.toLowerCase() === 'admin') {
       showToast('Vui lòng chọn tài khoản cổ đông.');
@@ -3754,6 +3751,11 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
               <Crown className="w-3.5 h-3.5 text-[#F59E0B]" />
               <span>Toàn quyền Super Admin</span>
             </span>
+          ) : canManageShareholders ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-xs font-semibold">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>Quản trị cổ đông (Admin)</span>
+            </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-xs font-semibold">
               <Eye className="w-3.5 h-3.5" />
@@ -4556,7 +4558,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                 </span>
               </span>
             )}
-            {isSuperAdmin && !isAllBuildingsMode && (
+            {canManageShareholders && !isAllBuildingsMode && (
               <button
                 type="button"
                 onClick={() => {
@@ -4700,13 +4702,13 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           )}
         </div>
 
-        {/* Add Shareholder Inline Form (Super Admin only, single building mode) */}
-        {isSuperAdmin && !isAllBuildingsMode && showAddForm && (
+        {/* Add Shareholder Inline Form (Admin / Super Admin, single building mode) */}
+        {canManageShareholders && !isAllBuildingsMode && showAddForm && (
           <form
             onSubmit={(e) => void handleAddShareholder(e)}
             className="rounded-2xl border-2 border-[#0FA9B3]/35 bg-white p-4 space-y-3.5"
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-[#0F292E] flex items-center gap-1.5">
                 <Plus className="w-4 h-4 text-[#0FA9B3]" />
                 <span>Thêm cổ đông vào {shortBuildingName}</span>
@@ -4722,12 +4724,12 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             </div>
 
             {availableAccountsToAdd.length === 0 ? (
-              <p className="text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2.5">
-                Tất cả tài khoản trong hệ thống đều đã có trong danh sách cổ đông của tòa nhà này.
-              </p>
+              <div className="text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2.5">
+                Tất cả tài khoản hiện có đều đã có trong danh sách cổ đông của tòa nhà này.
+              </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div className="space-y-1 min-w-0">
                     <span className="text-xs font-semibold text-slate-600 block">
                       Chọn tài khoản cổ đông *
@@ -4793,27 +4795,9 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                       </p>
                     )}
                   </div>
-
-                  <div className="space-y-1 min-w-0">
-                    <label
-                      htmlFor="sh-add-note"
-                      className="text-xs font-semibold text-slate-600 block"
-                    >
-                      Ghi chú đợt góp (tùy chọn)
-                    </label>
-                    <input
-                      id="sh-add-note"
-                      type="text"
-                      value={addNote}
-                      onChange={(e) => setAddNote(e.target.value)}
-                      placeholder="VD: Góp đợt 1..."
-                      maxLength={200}
-                      className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
-                    />
-                  </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 min-w-0">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 min-w-0">
                   <div className="space-y-1 min-w-0">
                     <label
                       htmlFor="sh-add-start-month"
@@ -4841,7 +4825,24 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                       type="month"
                       value={addEndMonth}
                       onChange={(e) => setAddEndMonth(e.target.value)}
-                      className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm text-[#0F292E] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                      className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                    />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <label
+                      htmlFor="sh-add-note"
+                      className="text-xs font-semibold text-slate-600 block"
+                    >
+                      Ghi chú đợt góp (tùy chọn)
+                    </label>
+                    <input
+                      id="sh-add-note"
+                      type="text"
+                      value={addNote}
+                      onChange={(e) => setAddNote(e.target.value)}
+                      placeholder="VD: Góp đợt 2..."
+                      maxLength={200}
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-sm text-[#0F292E] focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
                     />
                   </div>
                 </div>
@@ -4880,7 +4881,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
         )}
 
         {/* Searchable Account Picker Modal for Add Shareholder */}
-        {isSuperAdmin && showAccountPickerModal && (
+        {canManageShareholders && showAccountPickerModal && (
           <div
             className="fixed inset-0 z-50 bg-[#0F292E]/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
             onClick={() => setShowAccountPickerModal(false)}
@@ -5321,7 +5322,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                               {row.note ? ` · ${row.note}` : ''}
                             </p>
 
-                            {/* 3 slim rows: Lãi / Góp / Tỷ lệ */}
+                            {/* 3 slim rows: Thực nhận / Góp / Tỷ lệ */}
                             <div
                               className={`rounded-lg px-2 py-1 flex items-center justify-between gap-1 text-[10px] tabular-nums min-w-0 ${
                                 row.shareAmount < 0
@@ -5330,7 +5331,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                               }`}
                             >
                               <span className="text-slate-600 shrink-0">
-                                {row.shareAmount < 0 ? 'Lỗ' : 'Lãi'}
+                                {row.shareAmount < 0 ? 'Lỗ' : 'Thực nhận'}
                               </span>
                               <span
                                 className={`text-[11px] font-bold truncate ${
@@ -5377,7 +5378,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                   disabled={isBusy}
                                   title={
                                     isPaid && row.paidAt
-                                      ? `Đã chi lúc ${formatPaidAt(row.paidAt)}`
+                                      ? `Đã chi trả lúc ${formatPaidAt(row.paidAt)}`
                                       : undefined
                                   }
                                   className={`min-h-[24px] px-1.5 py-0.5 text-[9.5px] sm:text-[10px] rounded-lg border font-semibold inline-flex items-center gap-0.5 transition-colors disabled:opacity-60 whitespace-nowrap max-w-full ${
@@ -5394,7 +5395,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                     <Clock className="w-2.5 h-2.5 shrink-0" />
                                   )}
                                   <span className="truncate">
-                                    {isPaid ? 'Đã chi' : 'Chưa chi'}
+                                    {isPaid ? 'Đã chi trả' : 'Chờ chi trả'}
                                   </span>
                                 </button>
                               ) : (
@@ -5411,7 +5412,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                     <Clock className="w-2.5 h-2.5 shrink-0" />
                                   )}
                                   <span className="truncate">
-                                    {isPaid ? 'Đã chi' : 'Chưa chi'}
+                                    {isPaid ? 'Đã chi trả' : 'Chờ chi trả'}
                                     {isAllBuildingsMode && (row.totalBuildingsCount || 0) >= 2
                                       ? ` (${row.paidBuildingsCount || 0}/${row.totalBuildingsCount})`
                                       : ''}
@@ -5477,11 +5478,11 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
 
             {/* 'grid' mode: Excel-style Spreadsheet Table across all viewports */}
             {shareholderViewMode === 'grid' && (() => {
-              const showActionsCol = isSuperAdmin && !isAllBuildingsMode;
+              const showActionsCol = canManageShareholders && !isAllBuildingsMode;
               const totalCols = showActionsCol ? 6 : 5;
               return (
                 <div className="overflow-x-auto max-h-[70vh] overflow-y-auto rounded-xl border border-[#B2E5E8] bg-white min-w-0">
-                  <table className="w-full min-w-[600px] text-left border-collapse text-xs">
+                  <table className="w-full min-w-[620px] text-left border-collapse text-xs">
                     <thead className="sticky top-0 z-10">
                       <tr className="bg-[#E6F7F8] text-[#0F292E] font-bold">
                         <th className="sticky left-0 z-20 bg-[#E6F7F8] px-2.5 py-2 border-b border-r border-[#B2E5E8] whitespace-nowrap">
@@ -5491,10 +5492,10 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                           Vốn góp
                         </th>
                         <th className="px-2.5 py-2 border-b border-r border-[#B2E5E8] text-right whitespace-nowrap">
-                          Tỷ lệ %
+                          {isLoss ? 'Lỗ / Thực nhận' : 'Thực nhận kỳ'}
                         </th>
                         <th className="px-2.5 py-2 border-b border-r border-[#B2E5E8] text-right whitespace-nowrap">
-                          {isLoss ? 'Lỗ tháng' : 'Lãi tháng'}
+                          Tỷ lệ vốn
                         </th>
                         <th
                           className={`px-2.5 py-2 border-b border-[#B2E5E8] text-center whitespace-nowrap ${
@@ -5514,7 +5515,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                       {profitRows.map((row, idx) => {
                         const linkedAccount = accountById.get(row.userId);
                         const isMe = row.userId === activeAccount.id;
-                        const canMutateRow = isSuperAdmin && !isAllBuildingsMode;
+                        const canMutateRow = canManageShareholders && !isAllBuildingsMode;
                         const isEditing = canMutateRow && editingShareholderId === row.id;
                         const linkedIsSuper = linkedAccount
                           ? isSuperAdminAccount(linkedAccount)
@@ -5548,7 +5549,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                   <span className="font-bold text-[#0F292E] whitespace-nowrap">
                                     {row.fullName}
                                   </span>
-                                  <div className="relative w-36">
+                                  <div className="relative w-32">
                                     <input
                                       type="text"
                                       inputMode="numeric"
@@ -5559,7 +5560,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                         )
                                       }
                                       placeholder="Số tiền góp vốn"
-                                      className="w-full min-h-[34px] pl-2.5 pr-9 py-1 rounded-lg border border-[#0FA9B3] bg-white text-xs font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                                      className="w-full min-h-[34px] pl-2.5 pr-6 py-1 rounded-lg border border-[#0FA9B3] bg-white text-xs font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
                                     />
                                     <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-slate-400">
                                       đ
@@ -5572,22 +5573,22 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                     onChange={(e) =>
                                       setEditStartMonth(e.target.value || DEFAULT_MIN_REPORT_MONTH)
                                     }
-                                    className="w-[126px] min-h-[34px] px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white text-[11px] font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                                    className="w-[120px] min-h-[34px] px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white text-[11px] font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
                                   />
                                   <input
                                     type="month"
                                     aria-label="Đến kỳ"
                                     value={editEndMonth}
                                     onChange={(e) => setEditEndMonth(e.target.value)}
-                                    className="w-[126px] min-h-[34px] px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white text-[11px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                                    className="w-[120px] min-h-[34px] px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white text-[11px] tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
                                   />
                                   <input
                                     type="text"
                                     value={editNote}
                                     onChange={(e) => setEditNote(e.target.value)}
-                                    placeholder="Ghi chú đợt góp"
+                                    placeholder="Ghi chú"
                                     maxLength={200}
-                                    className="flex-1 min-w-[120px] min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
+                                    className="flex-1 min-w-[100px] min-h-[34px] px-2.5 py-1 rounded-lg border border-[#D9EFF1] bg-white text-xs focus:outline-none focus:ring-2 focus:ring-[#0FA9B3]"
                                   />
                                   <div className="flex items-center gap-1 ml-auto">
                                     <button
@@ -5638,7 +5639,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                     Bạn
                                   </span>
                                 )}
-                                {isSuperAdmin && (
+                                {canManageShareholders ? (
                                   <span
                                     className={`text-[10px] font-medium truncate ${
                                       linkedAccount ? 'text-slate-500' : 'text-rose-600'
@@ -5646,8 +5647,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                   >
                                     {roleLabel}
                                   </span>
-                                )}
-                                {!isSuperAdmin && (
+                                ) : (
                                   <span className="text-[10px] text-slate-500">Cổ đông</span>
                                 )}
                                 {(visibleBuildingCountByUserId.get(row.userId) || 0) >= 2 && (
@@ -5660,15 +5660,15 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                             <td className="px-2.5 py-2 border-b border-r border-[#D9EFF1] text-right font-medium text-slate-700 tabular-nums whitespace-nowrap">
                               {formatVND(row.contributedAmount)}
                             </td>
-                            <td className="px-2.5 py-2 border-b border-r border-[#D9EFF1] text-right font-semibold text-[#0B8A93] tabular-nums whitespace-nowrap">
-                              {formatPercent(row.effectivePercentage)}
-                            </td>
                             <td
                               className={`px-2.5 py-2 border-b border-r border-[#D9EFF1] text-right font-bold tabular-nums whitespace-nowrap ${
                                 row.shareAmount < 0 ? 'text-rose-600' : 'text-[#0FA9B3]'
                               }`}
                             >
                               {formatVND(row.shareAmount)}
+                            </td>
+                            <td className="px-2.5 py-2 border-b border-r border-[#D9EFF1] text-right font-semibold text-[#0B8A93] tabular-nums whitespace-nowrap">
+                              {formatPercent(row.effectivePercentage)}
                             </td>
                             <td
                               className={`px-2 py-2 border-b border-[#D9EFF1] text-center whitespace-nowrap ${
@@ -5682,7 +5682,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                   disabled={isBusy}
                                   title={
                                     isPaid && row.paidAt
-                                      ? `Đã chi lúc ${formatPaidAt(row.paidAt)}`
+                                      ? `Đã chi trả lúc ${formatPaidAt(row.paidAt)}`
                                       : 'Bấm để đổi trạng thái chi'
                                   }
                                   className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 transition-colors disabled:opacity-60 whitespace-nowrap ${
@@ -5698,7 +5698,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                   ) : (
                                     <Clock className="w-2.5 h-2.5 shrink-0" />
                                   )}
-                                  <span>{isPaid ? 'Đã chi' : 'Chưa chi'}</span>
+                                  <span>{isPaid ? 'Đã chi trả' : 'Chờ chi trả'}</span>
                                 </button>
                               ) : (
                                 <span
@@ -5714,7 +5714,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                                     <Clock className="w-2.5 h-2.5 shrink-0" />
                                   )}
                                   <span>
-                                    {isPaid ? 'Đã chi' : 'Chưa chi'}
+                                    {isPaid ? 'Đã chi trả' : 'Chờ chi trả'}
                                     {isAllBuildingsMode && (row.totalBuildingsCount || 0) >= 2
                                       ? ` (${row.paidBuildingsCount || 0}/${row.totalBuildingsCount})`
                                       : ''}
@@ -5758,15 +5758,15 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                         <td className="px-2.5 py-2 border-t border-r border-[#B2E5E8] text-right tabular-nums whitespace-nowrap">
                           {formatVND(totalContributed)}
                         </td>
-                        <td className="px-2.5 py-2 border-t border-r border-[#B2E5E8] text-right text-[#0B8A93] tabular-nums whitespace-nowrap">
-                          {formatPercent(totalPercent)}
-                        </td>
                         <td
                           className={`px-2.5 py-2 border-t border-r border-[#B2E5E8] text-right tabular-nums whitespace-nowrap ${
                             totalDistributed < 0 ? 'text-rose-600' : 'text-[#0F292E]'
                           }`}
                         >
                           {formatVND(totalDistributed)}
+                        </td>
+                        <td className="px-2.5 py-2 border-t border-r border-[#B2E5E8] text-right text-[#0B8A93] tabular-nums whitespace-nowrap">
+                          {formatPercent(totalPercent)}
                         </td>
                         <td
                           colSpan={showActionsCol ? 2 : 1}

@@ -152,6 +152,9 @@ export interface StaffAccount {
   activeSessionId?: string;
   lastLoginAt?: string;
   lastDeviceInfo?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankAccountHolder?: string;
 }
 
 export interface RoomMember {
@@ -2266,7 +2269,12 @@ export function normalizeAccountPermissions(
   raw?: Partial<AccountPermissions> | null
 ): AccountPermissions {
   const base = getDefaultPermissionsForRole(role);
-  if (role === 'seo_leader' || role === 'seo' || role === 'viewer' || role === 'tenant') {
+  if (
+    role === 'seo_leader' ||
+    role === 'seo' ||
+    role === 'viewer' ||
+    role === 'tenant'
+  ) {
     return base;
   }
   if (!raw) return base;
@@ -2374,7 +2382,7 @@ export function isSeoTeamLeader(
   return account?.role === 'seo_leader';
 }
 
-export type AccountPortalKind = 'admin' | 'tenant' | 'seo' | 'shareholder' | 'staff';
+export type AccountPortalKind = 'admin' | 'tenant' | 'seo' | 'staff';
 
 /**
  * Detects tenant accounts robustly — including legacy/corrupted Firestore docs
@@ -2502,22 +2510,16 @@ export function isSeoRestrictedAccount(
  *  1. super_admin / admin -> 'admin'
  *  2. tenant              -> 'tenant' (locked Tenant Portal: Tiền phòng, Bảo trì, Tài khoản)
  *  3. seo_leader / seo    -> 'seo'    (locked SEO Portal)
- *  4. shareholder-only    -> 'shareholder'
- *  5. manager/staff/acct  -> 'staff'
+ *  4. manager/staff/acct  -> 'staff'
  */
 export function resolveAccountPortalKind(
   account?: StaffAccount | null,
-  permissions?: AccountPermissions | null,
-  canAccessShareholders = false
+  permissions?: AccountPermissions | null
 ): AccountPortalKind {
   if (!account) return 'staff';
   if (isAdminOrSuperAdmin(account)) return 'admin';
   if (isTenantAccount(account)) return 'tenant';
   if (isSeoRestrictedAccount(account, permissions)) return 'seo';
-  const effectivePerms = permissions ?? account.permissions;
-  if (canAccessShareholders && !hasAnyManagementPermission(effectivePerms)) {
-    return 'shareholder';
-  }
   return 'staff';
 }
 

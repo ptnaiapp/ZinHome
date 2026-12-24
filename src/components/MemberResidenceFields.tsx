@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   ChevronLeft,
   ChevronRight,
   FileText,
@@ -797,37 +798,55 @@ export function MemberResidenceFields({
               <span>{ref in resolvedPreviews ? 'Lỗi ảnh' : 'Đang tải...'}</span>
             </div>
           ) : canEdit ? (
-            <label className="w-full h-full flex flex-col items-center justify-center gap-1 text-slate-500 hover:text-[#0B8A93] hover:bg-[#E6F7F8]/50 cursor-pointer transition-colors px-1 text-center">
-              <Upload className="w-4 h-4 text-[#0FA9B3]" />
-              <span className="text-[10px] sm:text-[11px] font-medium">
-                {isBusy ? 'Đang nén...' : 'Tải ảnh'}
+            <div className="w-full h-full flex flex-col items-center justify-center gap-1 text-slate-400 px-1 text-center">
+              <Camera className="w-4 h-4 text-[#0FA9B3]/70" />
+              <span className="text-[10px] sm:text-[11px] font-medium text-slate-500 truncate max-w-full">
+                {isBusy ? 'Đang nén ảnh...' : 'Chưa có ảnh'}
               </span>
-              <input
-                type="file"
-                accept="image/*"
-                disabled={uploadingSlot !== null}
-                className="sr-only"
-                onChange={(e) => {
-                  void handleCccdUpload(slot, e.target.files?.[0]);
-                  e.target.value = '';
-                }}
-              />
-            </label>
+            </div>
           ) : (
             <span className="text-[10px] text-slate-400">Chưa có ảnh</span>
           )}
         </div>
 
         {canEdit && (
-          <div className="flex items-center gap-1 min-w-0">
-            {ref && (
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex gap-1.5 min-w-0">
               <label
-                className={`min-h-[30px] px-2 rounded-lg border border-[#D9EFF1] bg-[#F4FAFB] hover:bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-semibold inline-flex items-center justify-center gap-1 shrink-0 cursor-pointer transition-colors ${
-                  uploadingSlot !== null ? 'opacity-50 pointer-events-none' : ''
+                aria-label={`${ref ? 'Chụp lại' : 'Chụp ảnh'} ${label}`}
+                title={`${ref ? 'Chụp lại' : 'Chụp ảnh'} bằng camera`}
+                className={`flex-1 min-w-0 min-h-[30px] px-1 sm:px-2 rounded-lg bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-[10px] sm:text-[11px] font-semibold inline-flex items-center justify-center gap-0.5 sm:gap-1 whitespace-nowrap overflow-hidden cursor-pointer transition-colors ${
+                  uploadingSlot !== null ? 'opacity-55 pointer-events-none' : ''
                 }`}
               >
-                <Upload className="w-3 h-3 shrink-0" />
-                <span>{isBusy ? '...' : 'Đổi'}</span>
+                <Camera className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="truncate">
+                  {isBusy ? 'Đang nén...' : ref ? 'Chụp lại' : 'Chụp ảnh'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  disabled={uploadingSlot !== null}
+                  className="sr-only"
+                  onChange={(e) => {
+                    void handleCccdUpload(slot, e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+
+              <label
+                aria-label={`${ref ? 'Tải lại' : 'Tải ảnh'} ${label}`}
+                title={`${ref ? 'Tải lại' : 'Tải ảnh'} từ thiết bị`}
+                className={`flex-1 min-w-0 min-h-[30px] px-1 sm:px-2 rounded-lg border border-[#B2E5E8] bg-[#F4FAFB] hover:bg-[#E6F7F8] text-[#0B8A93] text-[10px] sm:text-[11px] font-semibold inline-flex items-center justify-center gap-0.5 sm:gap-1 whitespace-nowrap overflow-hidden cursor-pointer transition-colors ${
+                  uploadingSlot !== null ? 'opacity-55 pointer-events-none' : ''
+                }`}
+              >
+                <Upload className="w-3 h-3 sm:w-3.5 sm:h-3.5 shrink-0" />
+                <span className="truncate">
+                  {isBusy ? '...' : ref ? 'Tải lại' : 'Tải ảnh'}
+                </span>
                 <input
                   type="file"
                   accept="image/*"
@@ -839,7 +858,8 @@ export function MemberResidenceFields({
                   }}
                 />
               </label>
-            )}
+            </div>
+
             <input
               type="url"
               value={isEditableUrlRef(ref) ? ref : ''}
@@ -851,7 +871,7 @@ export function MemberResidenceFields({
               }}
               placeholder="Hoặc link Drive..."
               aria-label={`Link Google Drive ${label}`}
-              className="flex-1 min-w-0 max-w-full min-h-[30px] px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white text-[10px] sm:text-[11px] focus:outline-none focus:border-[#0FA9B3]"
+              className="w-full min-w-0 max-w-full min-h-[30px] px-2 py-1 rounded-lg border border-[#D9EFF1] bg-white text-[10px] sm:text-[11px] focus:outline-none focus:border-[#0FA9B3]"
             />
           </div>
         )}

@@ -362,6 +362,9 @@ interface StoreContextValue extends WorkspaceData {
     phone: string;
     email?: string;
     avatarUrl?: string;
+    bankName?: string;
+    bankAccountNumber?: string;
+    bankAccountHolder?: string;
     currentPassword?: string;
     newPassword?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
@@ -1663,6 +1666,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const sessionStartedAtRef = useRef<number>(0);
   const tenantRoleRepairIdsRef = useRef<Set<string>>(new Set());
+  const repairedHieuNhatLinkRef = useRef(false);
 
   const clearForcedLogoutNotice = useCallback(() => {
     setForcedLogoutNotice(null);
@@ -2159,6 +2163,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const chunkDocs: Record<string, unknown>[][] = idChunks.map(() => []);
         const loadedChunks = new Set<number>();
 
+        const mergeAndApply = () => {
+          const merged = new Map<string, Record<string, unknown>>();
+          chunkDocs.forEach((list) =>
+            list.forEach((item) => merged.set(String(item.id || ''), item))
+          );
+          cloudCache[key] = Array.from(merged.values());
+          loadedCols.add(key);
+          applyDetailSnapshot();
+        };
+
         idChunks.forEach((chunk, chunkIdx) => {
           const q = query(collection(db, colName), where('buildingId', 'in', chunk));
           unsubscribers.push(
@@ -2173,13 +2187,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 }));
                 loadedChunks.add(chunkIdx);
                 if (loadedChunks.size >= idChunks.length) {
-                  const merged = new Map<string, Record<string, unknown>>();
-                  chunkDocs.forEach((list) =>
-                    list.forEach((item) => merged.set(String(item.id || ''), item))
-                  );
-                  cloudCache[key] = Array.from(merged.values());
-                  loadedCols.add(key);
-                  applyDetailSnapshot();
+                  mergeAndApply();
                 }
               },
               (error) => {
@@ -2382,7 +2390,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         permissions: provisionalPermissions,
         note: '',
         createdAt: '',
-        seoTeamId: storedSession?.seoTeamId,
+        seoTeamId:
+          provisionalRole === 'tenant'
+            ? undefined
+            : storedSession?.seoTeamId,
         createdBy: storedSession?.createdBy,
         linkedBuildingId: storedSession?.linkedBuildingId,
         linkedRoomId: storedSession?.linkedRoomId,
@@ -2558,14 +2569,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const shareholderScope = useMemo(() => {
     const activeBuildings = data.buildings.filter((b) => !isBuildingArchived(b));
     const archivedAll = data.buildings.filter((b) => isBuildingArchived(b));
+    const realReports = data.shareholderReports;
 
-    if (isSuperAdmin) {
+    if (isAdminOrSuperAdmin(activeAccount)) {
       const activeIds = new Set(activeBuildings.map((b) => b.id));
       return {
         buildings: activeBuildings,
         buildingIds: activeBuildings.map((b) => b.id),
         archivedBuildings: archivedAll,
-        reports: data.shareholderReports.filter((r) => activeIds.has(r.buildingId)),
+        reports: realReports.filter((r) => activeIds.has(r.buildingId)),
         invoices: data.invoices.filter((inv) => activeIds.has(inv.buildingId)),
         rooms: data.rooms.filter((r) => activeIds.has(r.buildingId)),
         expenses: data.expenses.filter((e) => activeIds.has(e.buildingId)),
@@ -2593,24 +2605,23 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       buildings: allowedActiveBuildings,
       buildingIds: Array.from(allowedSet),
       archivedBuildings: allowedArchivedBuildings,
-      reports: data.shareholderReports.filter((r) => allowedSet.has(r.buildingId)),
+      reports: realReports.filter((r) => allowedSet.has(r.buildingId)),
       invoices: data.invoices.filter((inv) => allowedSet.has(inv.buildingId)),
       rooms: data.rooms.filter((r) => allowedSet.has(r.buildingId)),
       expenses: data.expenses.filter((e) => allowedSet.has(e.buildingId)),
     };
   }, [
-    isSuperAdmin,
+    activeAccount,
     data.buildings,
     data.shareholderReports,
     data.invoices,
     data.rooms,
     data.expenses,
-    activeAccount.id,
   ]);
 
   const canAccessShareholders =
     !isTenantAccount(activeAccount) &&
-    (isSuperAdmin ||
+    (isAdminOrSuperAdmin(activeAccount) ||
       shareholderScope.buildings.length > 0 ||
       shareholderScope.archivedBuildings.length > 0);
 
@@ -2817,10 +2828,20 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       try {
         await setDoc(
           doc(db, FIRESTORE_COLLECTIONS.users, updatedMatch.id),
-          stripUndefined({
-            ...updatedMatch,
+          {
+            ...stripUndefined(updatedMatch),
+            ...(isMatchTenant
+              ? {
+                  seoTeamId: deleteField(),
+                  isSeo: deleteField(),
+                  isSeoLead: deleteField(),
+                  seoOnly: deleteField(),
+                  seoRole: deleteField(),
+                  seoPermissions: deleteField(),
+                }
+              : {}),
             _updatedAt: serverTimestamp(),
-          }),
+          },
           { merge: true }
         );
       } catch {
@@ -2935,8 +2956,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       const role: AccountRole = mustPreserveSuperAdmin ? 'super_admin' : account.role;
       const nextIsSuperAdmin = role === 'super_admin' || isPrimaryOwnerTarget;
-      const cleanPermissions = normalizeAccountPermissions(role, account.permissions);
-      if (!callerIsSuperAdmin && role !== 'super_admin') {
+      const isTenantTarget = role === 'tenant';
+      const cleanPermissions = isTenantTarget
+        ? getDefaultPermissionsForRole('tenant')
+        : normalizeAccountPermissions(role, account.permissions);
+      if (!callerIsSuperAdmin && role !== 'super_admin' && !isTenantTarget) {
         cleanPermissions.overview.viewProfitAndExpenses =
           role === 'admin'
             ? false
@@ -2959,7 +2983,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const resolvedCreatedBy =
         clampStr((account.createdBy || activeAccountId || '').trim(), 128) || undefined;
 
-      const isTenantTarget = role === 'tenant';
       const resolvedLinkedBuildingId =
         account.linkedBuildingId ?? existingTarget?.linkedBuildingId;
       const resolvedLinkedRoomId =
@@ -2992,7 +3015,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? [resolvedLinkedBuildingId]
             : cleanBuildingIds.slice(0, 1)
           : cleanBuildingIds,
-        permissions: isTenantTarget ? getDefaultPermissionsForRole('tenant') : cleanPermissions,
+        permissions: cleanPermissions,
         note: clampStr(account.note.trim(), LIMITS.NOTE_MAX),
         createdAt: coerceDateString(account.createdAt, new Date().toISOString().slice(0, 10)),
         seoTeamId: isTenantTarget ? undefined : resolvedSeoTeamId,
@@ -3023,10 +3046,55 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           doc(db, FIRESTORE_COLLECTIONS.users, clean.id),
           {
             ...clean,
+            shareholderId: deleteField(),
+            isShareholder: deleteField(),
+            ...(isTenantTarget
+              ? {
+                  seoTeamId: deleteField(),
+                  isSeo: deleteField(),
+                  isSeoLead: deleteField(),
+                  seoOnly: deleteField(),
+                  seoRole: deleteField(),
+                  seoPermissions: deleteField(),
+                }
+              : {}),
             _updatedAt: serverTimestamp(),
           },
           { merge: true }
         );
+
+        // Keep local stored session in sync immediately if saving the currently active account
+        const currentStored = readStoredAuthSession();
+        if (currentStored && currentStored.accountId === clean.id) {
+          const isPersistent = (() => {
+            try {
+              return Boolean(localStorage.getItem(AUTH_SESSION_STORAGE_KEY));
+            } catch {
+              return false;
+            }
+          })();
+          writeStoredAuthSession(
+            {
+              ...currentStored,
+              username: clean.username,
+              fullName: clean.fullName,
+              role: clean.role,
+              roleLabel: clean.roleLabel,
+              isSuperAdmin: Boolean(clean.isSuperAdmin),
+              buildingScope: clean.buildingScope,
+              allowedBuildingIds: clean.allowedBuildingIds,
+              permissions: clean.permissions,
+              seoTeamId: clean.seoTeamId,
+            },
+            isPersistent
+          );
+          if (isTenantTarget) {
+            updatePersistedNavState({ tab: 'tenant_billing' });
+          } else if (isSeoRestrictedAccount(clean, clean.permissions)) {
+            updatePersistedNavState({ tab: 'seo_portal' });
+          }
+        }
+
         endWrite();
         showToast(
           isNew
@@ -3428,6 +3496,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       phone: string;
       email?: string;
       avatarUrl?: string;
+      bankName?: string;
+      bankAccountNumber?: string;
+      bankAccountHolder?: string;
       currentPassword?: string;
       newPassword?: string;
     }): Promise<{ ok: boolean; error?: string }> => {
@@ -3492,12 +3563,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         finalPass = clampStr(requestedNewPass, 64);
       }
 
+      const cleanBankName =
+        input.bankName !== undefined
+          ? clampStr(input.bankName.trim(), 120)
+          : target.bankName || '';
+      const cleanBankAccountNumber =
+        input.bankAccountNumber !== undefined
+          ? clampStr(input.bankAccountNumber.replace(/\s+/g, ''), 48)
+          : target.bankAccountNumber || '';
+      const cleanBankAccountHolder =
+        input.bankAccountHolder !== undefined
+          ? clampStr(input.bankAccountHolder.trim().toUpperCase(), 120)
+          : target.bankAccountHolder || '';
+
       const updated: StaffAccount = stripUndefined({
         ...target,
         fullName: cleanFullName,
         email: cleanEmail,
         phone: cleanPhone,
         avatarUrl: cleanAvatarUrl,
+        bankName: cleanBankName || undefined,
+        bankAccountNumber: cleanBankAccountNumber || undefined,
+        bankAccountHolder: cleanBankAccountHolder || undefined,
         password: finalPass,
         accessCode: finalPass,
       });
@@ -3514,6 +3601,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         email: cleanEmail,
         phone: cleanPhone,
         avatarUrl: cleanAvatarUrl,
+        bankName: cleanBankName || deleteField(),
+        bankAccountNumber: cleanBankAccountNumber || deleteField(),
+        bankAccountHolder: cleanBankAccountHolder || deleteField(),
         _updatedAt: serverTimestamp(),
       };
       if (requestedNewPass) {
@@ -8898,8 +8988,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       otherExpenseNote: string,
       entries?: ShareholderCashflowEntry[]
     ): Promise<boolean> => {
-      if (!isSuperAdminAccount(activeAccount)) {
-        showToast('Chỉ Super Admin mới có quyền cập nhật thu/chi vận hành cổ đông.');
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        showToast('Chỉ Admin trở lên mới có quyền cập nhật thu/chi vận hành cổ đông.');
         return false;
       }
       if (!buildingId || !/^\d{4}-\d{2}$/.test(monthKey)) {
@@ -9029,6 +9119,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
 
       const cleanReport: ShareholderMonthlyReport = stripUndefined({
+        ...existing,
         id: existing?.id || reportId,
         ownerId: existing?.ownerId || DEFAULT_OWNER_ID,
         buildingId,
@@ -9632,6 +9723,146 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     data.accounts,
     syncExistingTenantAccounts,
   ]);
+
+  // One-time safe cleanup: remove accidental binding between `hieu.nc` and `Thạch Xuân Nhật (@nhat.tx)`
+  useEffect(() => {
+    if (
+      repairedHieuNhatLinkRef.current ||
+      !isAuthenticated ||
+      !accountResolved ||
+      loadingData ||
+      isCloudEmpty ||
+      cloudStatus !== 'connected'
+    ) {
+      return;
+    }
+    if (!isAdminOrSuperAdmin(activeAccount)) return;
+
+    const hieuAcc = data.accounts.find(
+      (a) => a.username.trim().toLowerCase() === 'hieu.nc'
+    );
+    if (!hieuAcc) {
+      repairedHieuNhatLinkRef.current = true;
+      return;
+    }
+    const nhatAcc = data.accounts.find(
+      (a) =>
+        a.id !== hieuAcc.id &&
+        !isSuperAdminAccount(a) &&
+        a.username.trim().toLowerCase() === 'nhat.tx'
+    );
+
+    const foldText = (val: string) =>
+      val
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd');
+
+    const affectedBuildings = data.buildings.filter((b) =>
+      (b.shareholders || []).some(
+        (sh) =>
+          sh.userId === hieuAcc.id &&
+          (sh.username.trim().toLowerCase() === 'nhat.tx' ||
+            foldText(sh.fullName || '').includes('thach xuan nhat'))
+      )
+    );
+
+    repairedHieuNhatLinkRef.current = true;
+    if (affectedBuildings.length === 0) return;
+
+    void (async () => {
+      const removedBuildingIds = new Set<string>();
+      for (const b of affectedBuildings) {
+        removedBuildingIds.add(b.id);
+        const nextShareholders = (b.shareholders || []).map((sh) => {
+          const isMismatch =
+            sh.userId === hieuAcc.id &&
+            (sh.username.trim().toLowerCase() === 'nhat.tx' ||
+              foldText(sh.fullName || '').includes('thach xuan nhat'));
+          if (!isMismatch) return sh;
+          return nhatAcc
+            ? {
+                ...sh,
+                userId: nhatAcc.id,
+                fullName: nhatAcc.fullName || sh.fullName,
+                username: nhatAcc.username || sh.username,
+              }
+            : {
+                ...sh,
+                userId: `unlinked_${sh.id}`,
+              };
+        });
+        const nextShareholderUserIds = Array.from(
+          new Set(nextShareholders.map((s) => s.userId).filter(Boolean))
+        );
+        setData((prev) => ({
+          ...prev,
+          buildings: prev.buildings.map((item) =>
+            item.id === b.id
+              ? {
+                  ...item,
+                  shareholders: nextShareholders,
+                  shareholderUserIds: nextShareholderUserIds,
+                }
+              : item
+          ),
+        }));
+        try {
+          await setDoc(
+            doc(db, FIRESTORE_COLLECTIONS.buildings, b.id),
+            stripUndefined({
+              shareholders: nextShareholders,
+              shareholderUserIds: nextShareholderUserIds,
+              _updatedAt: serverTimestamp(),
+            }),
+            { merge: true }
+          );
+        } catch {
+          // Ignore transient network errors; next admin save can retry via "Gỡ liên kết"
+        }
+      }
+
+      const nextAllowedIds = (hieuAcc.allowedBuildingIds || []).filter(
+        (id) => !removedBuildingIds.has(id)
+      );
+      if (nextAllowedIds.length !== (hieuAcc.allowedBuildingIds || []).length) {
+        setData((prev) => ({
+          ...prev,
+          accounts: prev.accounts.map((a) =>
+            a.id === hieuAcc.id ? { ...a, allowedBuildingIds: nextAllowedIds } : a
+          ),
+        }));
+      }
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.users, hieuAcc.id),
+          {
+            allowedBuildingIds: nextAllowedIds,
+            shareholderId: deleteField(),
+            isShareholder: deleteField(),
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } catch {
+        // Ignore transient network errors
+      }
+      showToast('Đã gỡ liên kết nhầm Thạch Xuân Nhật (@nhat.tx) khỏi tài khoản hieu.nc');
+    })();
+  }, [
+    isAuthenticated,
+    accountResolved,
+    loadingData,
+    isCloudEmpty,
+    cloudStatus,
+    activeAccount,
+    data.accounts,
+    data.buildings,
+    showToast,
+  ]);
+
 
   const mergeDuplicateTenantAccounts = useCallback(
     async (

@@ -67,15 +67,16 @@ function MainAppContent() {
   // 1. super_admin / admin -> full management
   // 2. tenant              -> mandatory Tenant Portal (3 tabs)
   // 3. seo_leader / seo    -> SEO Portal only
-  // 4. shareholder-only    -> Shareholders portal
-  // 5. staff/manager/acct  -> permitted management tabs
+  // 4. staff/manager/acct  -> permitted management tabs
   const portalKind = useMemo(
-    () => resolveAccountPortalKind(activeAccount, activePermissions, canAccessShareholders),
-    [activeAccount, activePermissions, canAccessShareholders]
+    () => resolveAccountPortalKind(activeAccount, activePermissions),
+    [activeAccount, activePermissions]
   );
 
   const isTenantLocked = portalKind === 'tenant' || isTenantAccount(activeAccount);
-  const isSeoLocked = !isTenantLocked && (portalKind === 'seo' || isSeoRestrictedAccount(activeAccount, activePermissions));
+  const isSeoLocked =
+    !isTenantLocked &&
+    (portalKind === 'seo' || isSeoRestrictedAccount(activeAccount, activePermissions));
 
   const permittedTabs = useMemo<NavTab[]>(() => {
     if (isTenantLocked) {
@@ -491,9 +492,9 @@ function MainAppContent() {
             (isAdminOrSuperAdmin(activeAccount) || (activePermissions.documents?.view ?? true)) && (
               <DocumentArchivePage />
             )}
-          {!isTenantLocked && effectiveTab === 'seo_portal' && permittedTabs.includes('seo_portal') && (
-            <SeoPortalPage />
-          )}
+          {!isTenantLocked &&
+            effectiveTab === 'seo_portal' &&
+            permittedTabs.includes('seo_portal') && <SeoPortalPage />}
           {!isTenantLocked &&
             !isSeoLocked &&
             effectiveTab === 'cashflow_report' &&
@@ -519,7 +520,9 @@ function MainAppContent() {
                     ? () => handleSelectTab('seo_portal')
                     : undefined
               }
-              backLabel={isTenantLocked ? 'Quay lại Tiền phòng' : 'Quay lại Thông tin SEO'}
+              backLabel={
+                isTenantLocked ? 'Quay lại Tiền phòng' : 'Quay lại Thông tin SEO'
+              }
             />
           )}
         </>

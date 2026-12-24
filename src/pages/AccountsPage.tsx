@@ -27,6 +27,7 @@ import {
   AccountPermissions,
   AccountRole,
   AccountStatus,
+  Building,
   BuildingScopeMode,
   DuplicateTenantGroup,
   DuplicateTenantReason,
@@ -690,7 +691,7 @@ export function AccountsPage() {
                         </span>
                         <span
                           title={permSummary.length > 0 ? permSummary.join(' · ') : 'Chưa được cấp quyền'}
-                          className="inline-flex items-center px-1.5 py-[1px] rounded bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-semibold tabular-nums whitespace-nowrap shrink-0 leading-tight"
+                          className="inline-flex items-center px-1.5 py-[1px] rounded text-[10px] font-semibold tabular-nums whitespace-nowrap shrink-0 leading-tight bg-[#E6F7F8] text-[#0B8A93]"
                         >
                           {permCount} quyền
                         </span>
@@ -715,10 +716,12 @@ export function AccountsPage() {
 
                   {/* Single clean Role · Scope strip */}
                   <div
-                    className="w-full min-w-0 rounded-lg bg-[#F0FDFA] px-2 py-1 text-[11px] leading-snug truncate"
+                    className="w-full min-w-0 rounded-lg px-2 py-1 text-[11px] leading-snug truncate bg-[#F0FDFA]"
                     title={`${roleMeta.label} · ${scopeText}`}
                   >
-                    <span className="font-semibold text-[#0B8A93]">{roleMeta.label}</span>
+                    <span className="font-semibold text-[#0B8A93]">
+                      {roleMeta.label}
+                    </span>
                     <span className="text-slate-400 mx-1">·</span>
                     <span className="text-slate-700">{scopeText}</span>
                   </div>
@@ -1104,7 +1107,7 @@ interface AccountEditorModalProps {
   initialAccount: StaffAccount;
   isNew: boolean;
   existingAccounts: StaffAccount[];
-  allBuildings: { id: string; name: string; address: string }[];
+  allBuildings: Building[];
   seoLeaderByTeamId: Map<string, StaffAccount>;
   isCurrentAccount: boolean;
   isCurrentUserSuperAdmin: boolean;
@@ -1609,15 +1612,17 @@ function AccountEditorModal({
                         key={roleKey}
                         type="button"
                         onClick={() => handleRoleChange(roleKey)}
-                        className={`text-left rounded-xl p-3 border transition-colors ${
+                        className={`text-left rounded-xl p-3 border transition-colors min-w-0 ${
                           selected
                             ? 'border-[#0FA9B3] bg-[#E6F7F8]/70'
                             : 'border-[#D9EFF1] bg-white hover:bg-[#F4FAFB]'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-[#0F292E]">{meta.label}</span>
-                          {selected && <Check className="w-4 h-4 text-[#0FA9B3] shrink-0" />}
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <span className="text-xs font-bold text-[#0F292E] truncate">
+                            {meta.label}
+                          </span>
+                          {selected && <Check className="w-4 h-4 shrink-0 text-[#0FA9B3]" />}
                         </div>
                         <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
                           {meta.description}

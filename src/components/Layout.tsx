@@ -383,7 +383,9 @@ export function Layout({
   };
 
   const isTenantOnlyUser = isTenantAccount(activeAccount);
-  const isSeoOnlyUser = !isTenantOnlyUser && isSeoRestrictedAccount(activeAccount, activePermissions);
+  const isSeoOnlyUser =
+    !isTenantOnlyUser &&
+    isSeoRestrictedAccount(activeAccount, activePermissions);
   const isMinimalPortalUser = isTenantOnlyUser || isSeoOnlyUser;
 
   const pendingMaintenanceCount = useMemo(
@@ -983,9 +985,7 @@ export function Layout({
           <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] px-3.5 sm:px-6 flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() =>
-                onChangeTab(isTenantOnlyUser ? 'tenant_billing' : 'seo_portal')
-              }
+              onClick={() => onChangeTab(isTenantOnlyUser ? 'tenant_billing' : 'seo_portal')}
               className="flex items-center gap-2.5 min-w-0 text-left"
             >
               <div className="w-8 h-8 rounded-lg bg-white border border-[#B2E5E8] shadow-xs flex items-center justify-center shrink-0">
@@ -1073,6 +1073,7 @@ export function Layout({
               </div>
             </nav>
           )}
+
         </>
       ) : (
         !isOverviewTab && (

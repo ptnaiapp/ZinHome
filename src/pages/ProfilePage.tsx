@@ -46,6 +46,13 @@ export function ProfilePage({
   const [email, setEmail] = useState(activeAccount.email || '');
   const [phone, setPhone] = useState(activeAccount.phone || '');
   const [avatarUrl, setAvatarUrl] = useState(sanitizeAvatarUrl(activeAccount.avatarUrl));
+  const [bankName, setBankName] = useState(activeAccount.bankName || '');
+  const [bankAccountNumber, setBankAccountNumber] = useState(
+    activeAccount.bankAccountNumber || ''
+  );
+  const [bankAccountHolder, setBankAccountHolder] = useState(
+    activeAccount.bankAccountHolder || ''
+  );
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -62,11 +69,17 @@ export function ProfilePage({
     setEmail(activeAccount.email || '');
     setPhone(activeAccount.phone || '');
     setAvatarUrl(syncedAvatar);
+    setBankName(activeAccount.bankName || '');
+    setBankAccountNumber(activeAccount.bankAccountNumber || '');
+    setBankAccountHolder(activeAccount.bankAccountHolder || '');
   }, [
     activeAccount.id,
     activeAccount.fullName,
     activeAccount.email,
     activeAccount.phone,
+    activeAccount.bankName,
+    activeAccount.bankAccountNumber,
+    activeAccount.bankAccountHolder,
     syncedAvatar,
   ]);
 
@@ -110,6 +123,9 @@ export function ProfilePage({
     fullName.trim() !== activeAccount.fullName.trim() ||
     email.trim() !== (activeAccount.email || '').trim() ||
     phone.trim() !== (activeAccount.phone || '').trim() ||
+    bankName.trim() !== (activeAccount.bankName || '').trim() ||
+    bankAccountNumber.trim() !== (activeAccount.bankAccountNumber || '').trim() ||
+    bankAccountHolder.trim() !== (activeAccount.bankAccountHolder || '').trim() ||
     avatarUrl !== syncedAvatar ||
     wantsPasswordChange;
 
@@ -157,6 +173,9 @@ export function ProfilePage({
         email: trimmedEmail,
         phone: trimmedPhone,
         avatarUrl,
+        bankName: bankName.trim(),
+        bankAccountNumber: bankAccountNumber.replace(/\s+/g, ''),
+        bankAccountHolder: bankAccountHolder.trim().toUpperCase(),
         currentPassword: wantsPasswordChange ? currentPassword : '',
         newPassword: wantsPasswordChange ? newPassword.trim() : '',
       });
@@ -385,6 +404,65 @@ export function ProfilePage({
                 />
               </div>
             </div>
+
+            {/* Bank Account for Dividends */}
+            {canAccessShareholders && !isTenant && (
+              <div className="pt-4 border-t border-[#D9EFF1] space-y-3 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-[#0B8A93] truncate">
+                    Tài khoản ngân hàng nhận cổ tức
+                  </h3>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3 min-w-0">
+                  <div className="min-w-0">
+                    <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                      Ngân hàng
+                    </label>
+                    <input
+                      type="text"
+                      value={bankName}
+                      onChange={(e) => {
+                        setBankName(e.target.value);
+                        setSavedSuccess(false);
+                      }}
+                      placeholder="VD: Vietcombank, Techcombank..."
+                      className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                      Số tài khoản
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={bankAccountNumber}
+                      onChange={(e) => {
+                        setBankAccountNumber(e.target.value.replace(/\s+/g, ''));
+                        setSavedSuccess(false);
+                      }}
+                      placeholder="VD: 0123456789"
+                      className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    />
+                  </div>
+                  <div className="min-w-0">
+                    <label className="block text-[11px] sm:text-xs font-semibold text-slate-700 truncate leading-tight mb-1">
+                      Tên chủ tài khoản
+                    </label>
+                    <input
+                      type="text"
+                      value={bankAccountHolder}
+                      onChange={(e) => {
+                        setBankAccountHolder(e.target.value.toUpperCase());
+                        setSavedSuccess(false);
+                      }}
+                      placeholder="VIẾT HOA KHÔNG DẤU"
+                      className="w-full min-w-0 max-w-full min-h-[42px] px-2.5 sm:px-3 py-2 rounded-xl border border-[#D9EFF1] text-xs sm:text-sm uppercase text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Password Section */}
             <div className="pt-4 border-t border-[#D9EFF1] space-y-3 min-w-0">
