@@ -475,6 +475,24 @@ interface StoreContextValue extends WorkspaceData {
   deleteBuildingUtilityPeriodEntriesBatch: (
     entries: Array<{ roomId: string; monthKey: string }>
   ) => Promise<{ ok: boolean; deletedCount: number; error?: string }>;
+  updateUtilityPeriodEntry: (payload: {
+    roomId: string;
+    monthKey: string;
+    elecOld: number;
+    elecNew: number;
+    waterOld: number;
+    waterNew: number;
+    totalAmount: number;
+    paymentStatus: RoomPaymentStatus;
+    recordedAt: string;
+    note?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  deleteHistoryEntriesBatch: (
+    entries: Array<{
+      sourceKind: 'room_history' | 'maintenance_report' | 'maintenance_expense';
+      sourceId: string;
+    }>
+  ) => Promise<{ ok: boolean; deletedCount: number; error?: string }>;
   updateRoomHistory: (
     historyId: string,
     patch: Partial<RoomHistoryRecord>,
@@ -10666,6 +10684,292 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [activeAccount, beginWrite, endWrite, showToast]
   );
 
+  const updateUtilityPeriodEntry = useCallback(
+    async (payload: {
+      roomId: string;
+      monthKey: string;
+      elecOld: number;
+      elecNew: number;
+      waterOld: number;
+      waterNew: number;
+      totalAmount: number;
+      paymentStatus: RoomPaymentStatus;
+      recordedAt: string;
+      note?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          error: 'Chỉ tài khoản quản trị mới có quyền chỉnh sửa lịch sử kỳ chốt.',
+        };
+      }
+      const { roomId, monthKey } = payload;
+      if (!roomId || !monthKey) {
+        return { ok: false, error: 'Thiếu thông tin phòng hoặc kỳ chốt.' };
+      }
+
+      const elecOld = Math.max(0, Math.round(Number(payload.elecOld) || 0));
+      const elecNew = Math.max(0, Math.round(Number(payload.elecNew) || 0));
+      const elecUsed = Math.max(0, elecNew - elecOld);
+      const waterOld = Math.max(0, Math.round(Number(payload.waterOld) || 0));
+      const waterNew = Math.max(0, Math.round(Number(payload.waterNew) || 0));
+      const waterUsed = Math.max(0, waterNew - waterOld);
+      const totalAmount = Math.max(0, Math.round(Number(payload.totalAmount) || 0));
+      const paymentStatus: RoomPaymentStatus =
+        payload.paymentStatus === 'paid'
+          ? 'paid'
+          : payload.paymentStatus === 'debt'
+            ? 'debt'
+            : 'upcoming';
+      const isPaid = paymentStatus === 'paid';
+      const paidAmount = isPaid ? totalAmount : 0;
+      const recordedDate = (payload.recordedAt || '').trim() || new Date().toISOString().slice(0, 10);
+      const note = (payload.note || '').trim();
+
+      const snapshot = dataRef.current;
+      const matchingInvoices = snapshot.invoices.filter(
+        (inv) => inv.roomId === roomId && inv.monthKey === monthKey
+      );
+      const matchingHistories = snapshot.roomHistories.filter(
+        (h) => h.roomId === roomId && h.type === 'invoice' && h.monthKey === monthKey
+      );
+
+      if (matchingInvoices.length === 0 && matchingHistories.length === 0) {
+        return {
+          ok: false,
+          error: 'Không tìm thấy bản ghi kỳ chốt tương ứng trên Cloud Firestore.',
+        };
+      }
+
+      const invPatchBase = {
+        elecOld,
+        elecNew,
+        elecUsed,
+        waterOld,
+        waterNew,
+        waterUsed,
+        totalAmount,
+        paymentStatus,
+        isPaid,
+        paidAmount,
+        updatedAt: recordedDate,
+        note,
+      };
+      const histPatchBase = {
+        elecOld,
+        elecNew,
+        elecUsed,
+        waterOld,
+        waterNew,
+        waterUsed,
+        totalAmount,
+        paymentStatus,
+        occurredAt: recordedDate,
+        note,
+      };
+
+      const invIds = new Set(matchingInvoices.map((i) => i.id));
+      const histIds = new Set(matchingHistories.map((h) => h.id));
+      const prevState = snapshot;
+
+      setData((prev) => {
+        const nextState: WorkspaceData = {
+          ...prev,
+          invoices: prev.invoices.map((inv) => {
+            if (!invIds.has(inv.id)) return inv;
+            return {
+              ...inv,
+              ...invPatchBase,
+              paidAt: isPaid ? inv.paidAt || recordedDate : '',
+            };
+          }),
+          roomHistories: prev.roomHistories.map((h) => {
+            if (!histIds.has(h.id)) return h;
+            return {
+              ...h,
+              ...histPatchBase,
+              paidAt: isPaid ? h.paidAt || recordedDate : '',
+            };
+          }),
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
+
+      beginWrite();
+      try {
+        const ops: Array<{ col: string; id: string; data: Record<string, unknown> }> = [
+          ...matchingInvoices.map((inv) => ({
+            col: FIRESTORE_COLLECTIONS.invoices,
+            id: inv.id,
+            data: {
+              ...invPatchBase,
+              paidAt: isPaid ? inv.paidAt || recordedDate : '',
+            },
+          })),
+          ...matchingHistories.map((h) => ({
+            col: FIRESTORE_COLLECTIONS.room_histories,
+            id: h.id,
+            data: {
+              ...histPatchBase,
+              paidAt: isPaid ? h.paidAt || recordedDate : '',
+            },
+          })),
+        ];
+
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+            batch.update(doc(db, op.col, op.id), op.data);
+          }
+          await batch.commit();
+        }
+
+        endWrite();
+        const [yr, mo] = monthKey.split('-');
+        const periodLabel = yr && mo ? `T${mo}/${yr}` : monthKey;
+        const rmCode =
+          matchingInvoices[0]?.roomCode || matchingHistories[0]?.roomCode || roomId;
+        showToast(`Đã cập nhật P.${rmCode} · ${periodLabel}`);
+        return { ok: true };
+      } catch (err) {
+        dataRef.current = prevState;
+        setData(prevState);
+        endWrite(err);
+        return {
+          ok: false,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const deleteHistoryEntriesBatch = useCallback(
+    async (
+      entries: Array<{
+        sourceKind: 'room_history' | 'maintenance_report' | 'maintenance_expense';
+        sourceId: string;
+      }>
+    ): Promise<{ ok: boolean; deletedCount: number; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: 'Chỉ tài khoản quản trị mới có quyền xóa hàng loạt lịch sử.',
+        };
+      }
+      if (!entries || entries.length === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+
+      const snapshot = dataRef.current;
+      const rhIdSet = new Set<string>();
+      const mrIdSet = new Set<string>();
+      const expIdSet = new Set<string>();
+
+      entries.forEach((e) => {
+        if (!e.sourceId) return;
+        if (e.sourceKind === 'room_history') {
+          if (snapshot.roomHistories.some((h) => h.id === e.sourceId)) {
+            rhIdSet.add(e.sourceId);
+            const linkedExpId = `exp_rh_${e.sourceId}`;
+            if (snapshot.expenses.some((ex) => ex.id === linkedExpId)) {
+              expIdSet.add(linkedExpId);
+            }
+          }
+        } else if (e.sourceKind === 'maintenance_report') {
+          const target = snapshot.maintenanceReports.find((r) => r.id === e.sourceId);
+          if (target) {
+            mrIdSet.add(target.id);
+            const fixedId = target.expenseId || buildMaintenanceExpenseId(target.id);
+            snapshot.expenses.forEach((ex) => {
+              if (ex.id === fixedId || ex.sourceReportId === target.id) {
+                expIdSet.add(ex.id);
+              }
+            });
+          }
+        } else if (e.sourceKind === 'maintenance_expense') {
+          if (snapshot.expenses.some((ex) => ex.id === e.sourceId)) {
+            expIdSet.add(e.sourceId);
+          }
+        }
+      });
+
+      const deletedItemCount =
+        entries.filter((e) => {
+          if (e.sourceKind === 'room_history') return rhIdSet.has(e.sourceId);
+          if (e.sourceKind === 'maintenance_report') return mrIdSet.has(e.sourceId);
+          return expIdSet.has(e.sourceId);
+        }).length;
+
+      if (rhIdSet.size === 0 && mrIdSet.size === 0 && expIdSet.size === 0) {
+        return { ok: true, deletedCount: 0 };
+      }
+
+      const prevState = snapshot;
+      setData((prev) => {
+        const nextState: WorkspaceData = {
+          ...prev,
+          roomHistories:
+            rhIdSet.size > 0
+              ? prev.roomHistories.filter((h) => !rhIdSet.has(h.id))
+              : prev.roomHistories,
+          maintenanceReports:
+            mrIdSet.size > 0
+              ? prev.maintenanceReports.filter((r) => !mrIdSet.has(r.id))
+              : prev.maintenanceReports,
+          expenses:
+            expIdSet.size > 0
+              ? prev.expenses.filter((ex) => !expIdSet.has(ex.id))
+              : prev.expenses,
+        };
+        dataRef.current = nextState;
+        return nextState;
+      });
+
+      beginWrite();
+      try {
+        const ops: Array<{ col: string; id: string }> = [
+          ...Array.from(rhIdSet).map((id) => ({
+            col: FIRESTORE_COLLECTIONS.room_histories,
+            id,
+          })),
+          ...Array.from(mrIdSet).map((id) => ({
+            col: FIRESTORE_COLLECTIONS.maintenance_reports,
+            id,
+          })),
+          ...Array.from(expIdSet).map((id) => ({
+            col: FIRESTORE_COLLECTIONS.expenses,
+            id,
+          })),
+        ];
+        const CHUNK_SIZE = 400;
+        for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+          const batch = writeBatch(db);
+          for (const op of ops.slice(i, i + CHUNK_SIZE)) {
+            batch.delete(doc(db, op.col, op.id));
+          }
+          await batch.commit();
+        }
+        endWrite();
+        showToast(`Đã xóa ${deletedItemCount} mục`);
+        return { ok: true, deletedCount: deletedItemCount };
+      } catch (err) {
+        dataRef.current = prevState;
+        setData(prevState);
+        endWrite(err);
+        return {
+          ok: false,
+          deletedCount: 0,
+          error: formatFirestoreErrorMessage(err),
+        };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
   return (
     <StoreContext.Provider
       value={{
@@ -10746,6 +11050,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         deleteRoomHistory,
         deleteRoomUtilityPeriodsBatch,
         deleteBuildingUtilityPeriodEntriesBatch,
+        updateUtilityPeriodEntry,
+        deleteHistoryEntriesBatch,
         updateRoomHistory,
         addExpense,
         updateExpense,

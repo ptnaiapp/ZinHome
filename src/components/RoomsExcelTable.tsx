@@ -1550,7 +1550,7 @@ export function RoomsExcelTable({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 flex-wrap min-w-0 shrink-0">
           {summary.dirtyCount > 0 && (
             <button
               type="button"
@@ -1579,10 +1579,19 @@ export function RoomsExcelTable({
               </span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowHistoryModal(true)}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl border border-[#0FA9B3] bg-white hover:bg-[#E6F7F8] text-[#0B8A93] text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <History className="w-4 h-4 text-[#0FA9B3] shrink-0" />
+            <span>Xem lịch sử các kỳ</span>
+          </button>
         </div>
       </div>
 
-      {/* Period Summary Strip + Lịch sử kỳ */}
+      {/* Period Summary Strip */}
       <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/85 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 min-w-0">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs tabular-nums min-w-0">
           <span className="inline-flex items-center gap-1.5 text-slate-600 whitespace-nowrap">
@@ -1630,15 +1639,6 @@ export function RoomsExcelTable({
             </span>
           )}
         </div>
-
-        <button
-          type="button"
-          onClick={() => setShowHistoryModal(true)}
-          className="min-h-[34px] px-3 py-1.5 rounded-xl border border-[#B2E5E8] bg-white hover:bg-[#E6F7F8] text-[#0B8A93] text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ml-auto"
-        >
-          <History className="w-3.5 h-3.5 shrink-0" />
-          <span>Lịch sử kỳ</span>
-        </button>
       </div>
 
       {/* Drift guard banner for paid/locked periods */}
@@ -2875,6 +2875,7 @@ export function RoomsExcelTable({
 
       <UtilityHistoryModal
         open={showHistoryModal}
+        buildingId={building.id}
         buildingName={building.name}
         activeMonth={billingMonth}
         currentMonth={currentMonthKey}

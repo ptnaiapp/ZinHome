@@ -41,8 +41,12 @@ export interface RoomPeriodHistoryRow {
 
 export interface BuildingRoomPeriodHistoryRow extends RoomPeriodHistoryRow {
   id: string;
+  buildingId: string;
+  buildingName: string;
   roomId: string;
   roomCode: string;
+  tenantName: string;
+  note: string;
   floor: number;
 }
 
@@ -250,20 +254,51 @@ export function buildBuildingRoomUtilityHistoryRows(params: {
   roomHistories: RoomHistoryRecord[];
 }): BuildingRoomPeriodHistoryRow[] {
   const { building, rooms, invoices, roomHistories } = params;
+  return buildAllBuildingsRoomUtilityHistoryRows({
+    buildings: [building],
+    rooms,
+    invoices: invoices.filter(
+      (inv) =>
+        inv.buildingId === building.id ||
+        rooms.some((r) => r.id === inv.roomId)
+    ),
+    roomHistories: roomHistories.filter(
+      (h) =>
+        h.buildingId === building.id ||
+        rooms.some((r) => r.id === h.roomId)
+    ),
+  });
+}
+
+export function buildAllBuildingsRoomUtilityHistoryRows(params: {
+  buildings: Building[];
+  rooms: Room[];
+  invoices: RoomInvoice[];
+  roomHistories: RoomHistoryRecord[];
+}): BuildingRoomPeriodHistoryRow[] {
+  const { buildings, rooms, invoices, roomHistories } = params;
+  const buildingById = new Map<string, Building>();
+  buildings.forEach((b) => buildingById.set(b.id, b));
   const roomById = new Map<string, Room>();
   rooms.forEach((r) => roomById.set(r.id, r));
   const rowMap = new Map<string, BuildingRoomPeriodHistoryRow>();
 
   const makeKey = (roomId: string, monthKey: string) => `${roomId}__${monthKey}`;
+  const getBuildingName = (buildingId: string, rm?: Room) => {
+    const resolvedId = buildingId || rm?.buildingId || '';
+    const b = buildingById.get(resolvedId);
+    return (b?.name || '').replace(/^Zin Home\s*[—–-]\s*/i, '').trim() || 'Tòa nhà';
+  };
 
   // First fill from roomHistories (type === 'invoice')
   roomHistories.forEach((h) => {
     if (h.type !== 'invoice') return;
-    if (h.buildingId !== building.id && !roomById.has(h.roomId)) return;
+    const rm = roomById.get(h.roomId);
+    const resolvedBuildingId = h.buildingId || rm?.buildingId || '';
+    if (!buildingById.has(resolvedBuildingId) && !rm) return;
     if (!isValidMonthKey(h.monthKey) || h.monthKey < DEFAULT_MIN_REPORT_MONTH) return;
     const key = makeKey(h.roomId, h.monthKey);
     if (rowMap.has(key)) return;
-    const rm = roomById.get(h.roomId);
     const elecOld = Math.max(0, Number(h.elecOld) || 0);
     const elecNew = Math.max(0, Number(h.elecNew) || 0);
     const waterOld = Math.max(0, Number(h.waterOld) || 0);
@@ -273,8 +308,12 @@ export function buildBuildingRoomUtilityHistoryRows(params: {
     );
     rowMap.set(key, {
       id: key,
+      buildingId: resolvedBuildingId,
+      buildingName: getBuildingName(resolvedBuildingId, rm),
       roomId: h.roomId,
       roomCode: rm?.code || h.roomCode || h.roomId,
+      tenantName: (h.tenantName || rm?.tenantName || '').trim(),
+      note: (h.note || '').trim(),
       floor: rm?.floor ?? 0,
       monthKey: h.monthKey,
       label: formatPeriodTMMYYYY(h.monthKey),
@@ -294,10 +333,11 @@ export function buildBuildingRoomUtilityHistoryRows(params: {
 
   // Override with authoritative invoices
   invoices.forEach((inv) => {
-    if (inv.buildingId !== building.id && !roomById.has(inv.roomId)) return;
+    const rm = roomById.get(inv.roomId);
+    const resolvedBuildingId = inv.buildingId || rm?.buildingId || '';
+    if (!buildingById.has(resolvedBuildingId) && !rm) return;
     if (!isValidMonthKey(inv.monthKey) || inv.monthKey < DEFAULT_MIN_REPORT_MONTH) return;
     const key = makeKey(inv.roomId, inv.monthKey);
-    const rm = roomById.get(inv.roomId);
     const elecOld = Math.max(0, Number(inv.elecOld) || 0);
     const elecNew = Math.max(0, Number(inv.elecNew) || 0);
     const waterOld = Math.max(0, Number(inv.waterOld) || 0);
@@ -307,8 +347,12 @@ export function buildBuildingRoomUtilityHistoryRows(params: {
     );
     rowMap.set(key, {
       id: key,
+      buildingId: resolvedBuildingId,
+      buildingName: getBuildingName(resolvedBuildingId, rm),
       roomId: inv.roomId,
       roomCode: rm?.code || inv.roomCode || inv.roomId,
+      tenantName: (inv.tenantName || rm?.tenantName || '').trim(),
+      note: (inv.note || '').trim(),
       floor: rm?.floor ?? 0,
       monthKey: inv.monthKey,
       label: formatPeriodTMMYYYY(inv.monthKey),
@@ -329,6 +373,8 @@ export function buildBuildingRoomUtilityHistoryRows(params: {
   return Array.from(rowMap.values()).sort((a, b) => {
     const monthCmp = b.monthKey.localeCompare(a.monthKey);
     if (monthCmp !== 0) return monthCmp;
+    const bldgCmp = a.buildingName.localeCompare(b.buildingName, 'vi', { numeric: true });
+    if (bldgCmp !== 0) return bldgCmp;
     return a.roomCode.localeCompare(b.roomCode, 'vi', { numeric: true });
   });
 }

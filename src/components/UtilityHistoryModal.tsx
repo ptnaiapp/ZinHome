@@ -3,22 +3,33 @@ import {
   CalendarClock,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Columns3,
+  Edit3,
   History,
   LayoutList,
   Lock,
   RotateCcw,
+  Search,
   Table2,
   X,
 } from 'lucide-react';
-import { formatVND, isAdminOrSuperAdmin } from '../types';
+import {
+  DEFAULT_MIN_REPORT_MONTH,
+  formatVND,
+  getBuildingPeriodLockStatus,
+  isAdminOrSuperAdmin,
+} from '../types';
 import { useStore } from '../context/StoreContext';
 import { formatDateDDMMYY } from '../lib/dateFormat';
 import {
   BuildingPeriodHistoryRow,
   BuildingRoomPeriodHistoryRow,
+  buildAllBuildingsRoomUtilityHistoryRows,
   formatPeriodTMMYYYY,
+  hasBuildingRecordedMonth,
 } from '../lib/utilityHistory';
 import { ExcelColumnDef, exportToExcelXlsx } from '../lib/excelExport';
 import {
@@ -27,15 +38,24 @@ import {
   SelectAllToggleButton,
 } from './BulkSelectionBar';
 import { BulkDeleteConfirmModal } from './BulkDeleteConfirmModal';
+import { EditUtilityPeriodModal } from './EditUtilityPeriodModal';
 
 type HistoryModalMode = 'summary' | 'rooms';
-type BldgRoomColKey = 'period' | 'elec' | 'water' | 'total' | 'recordedAt' | 'status';
+type BldgRoomColKey =
+  | 'period'
+  | 'elec'
+  | 'water'
+  | 'total'
+  | 'recordedAt'
+  | 'status'
+  | 'actions';
 
 interface BldgRoomColDef {
   key: BldgRoomColKey;
   label: string;
   colClass: string;
   minWidthPx: number;
+  adminOnly?: boolean;
 }
 
 const BLDG_ROOM_COLUMNS: BldgRoomColDef[] = [
@@ -45,17 +65,18 @@ const BLDG_ROOM_COLUMNS: BldgRoomColDef[] = [
   { key: 'total', label: 'Tổng tiền', colClass: 'w-[108px]', minWidthPx: 108 },
   { key: 'recordedAt', label: 'Ngày chốt', colClass: 'w-[86px]', minWidthPx: 86 },
   { key: 'status', label: 'Trạng thái', colClass: 'w-[94px]', minWidthPx: 94 },
+  { key: 'actions', label: 'Thao tác', colClass: 'w-[78px]', minWidthPx: 78, adminOnly: true },
 ];
 
 const ALL_BLDG_COL_KEYS: BldgRoomColKey[] = BLDG_ROOM_COLUMNS.map((c) => c.key);
-const COMPACT_BLDG_COL_KEYS: BldgRoomColKey[] = ['period', 'elec', 'water', 'total'];
+const COMPACT_BLDG_COL_KEYS: BldgRoomColKey[] = ['period', 'elec', 'water', 'total', 'actions'];
 
 function getStorageKey(accountIdOrName?: string): string {
   const safe = (accountIdOrName || 'default')
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, '_');
-  return `zinhome_bldg_util_cols_${safe}`;
+  return `zinhome_bldg_util_cols_v2_${safe}`;
 }
 
 function loadVisibleCols(key: string): BldgRoomColKey[] {
@@ -82,11 +103,21 @@ function resolveTableMinWidthClass(totalPx: number): string {
   if (totalPx <= 520) return 'min-w-[500px]';
   if (totalPx <= 620) return 'min-w-[600px]';
   if (totalPx <= 720) return 'min-w-[680px]';
-  return 'min-w-[740px]';
+  if (totalPx <= 820) return 'min-w-[780px]';
+  return 'min-w-[840px]';
+}
+
+function normalizeSearchText(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
 }
 
 interface UtilityHistoryModalProps {
   open: boolean;
+  buildingId?: string;
   buildingName: string;
   activeMonth: string;
   currentMonth: string;
@@ -99,6 +130,7 @@ interface UtilityHistoryModalProps {
 
 export function UtilityHistoryModal({
   open,
+  buildingId,
   buildingName,
   activeMonth,
   currentMonth,
@@ -108,7 +140,16 @@ export function UtilityHistoryModal({
   onSelectMonth,
   onOpenRoomDetail,
 }: UtilityHistoryModalProps) {
-  const { activeAccount, deleteBuildingUtilityPeriodEntriesBatch, showToast } = useStore();
+  const {
+    buildings,
+    rooms,
+    invoices,
+    roomHistories,
+    activeAccount,
+    deleteBuildingUtilityPeriodEntriesBatch,
+    updateUtilityPeriodEntry,
+    showToast,
+  } = useStore();
   const isAdmin = isAdminOrSuperAdmin(activeAccount);
 
   const storageKey = useMemo(
@@ -117,6 +158,9 @@ export function UtilityHistoryModal({
   );
 
   const [mode, setMode] = useState<HistoryModalMode>('summary');
+  const [selectedBuildingId, setSelectedBuildingId] = useState<string>(buildingId || 'all');
+  const [selectedRoomId, setSelectedRoomId] = useState<string>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [periodFilter, setPeriodFilter] = useState<string>(activeMonth);
   const [visibleCols, setVisibleCols] = useState<BldgRoomColKey[]>(() =>
     loadVisibleCols(storageKey)
@@ -124,6 +168,7 @@ export function UtilityHistoryModal({
   const [showColPicker, setShowColPicker] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [editingRow, setEditingRow] = useState<BuildingRoomPeriodHistoryRow | null>(null);
   const colPickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -133,14 +178,18 @@ export function UtilityHistoryModal({
 
   useEffect(() => {
     if (!open) return;
+    setSelectedBuildingId(buildingId || 'all');
+    setSelectedRoomId('all');
+    setSearchQuery('');
     setPeriodFilter(activeMonth);
     setSelectedIds(new Set());
     setShowColPicker(false);
     setBulkDeleteOpen(false);
-  }, [open, activeMonth]);
+    setEditingRow(null);
+  }, [open, buildingId, activeMonth]);
 
   useEffect(() => {
-    if (!open || bulkDeleteOpen) return;
+    if (!open || bulkDeleteOpen || editingRow) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (showColPicker) setShowColPicker(false);
@@ -149,7 +198,7 @@ export function UtilityHistoryModal({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, bulkDeleteOpen, showColPicker, onClose]);
+  }, [open, bulkDeleteOpen, editingRow, showColPicker, onClose]);
 
   useEffect(() => {
     if (!showColPicker) return;
@@ -161,18 +210,140 @@ export function UtilityHistoryModal({
     return () => document.removeEventListener('mousedown', handlePointerDown);
   }, [showColPicker]);
 
-  const availablePeriods = useMemo(() => {
+  const sortedBuildings = useMemo(
+    () =>
+      [...buildings].sort((a, b) =>
+        a.name.localeCompare(b.name, 'vi', { numeric: true })
+      ),
+    [buildings]
+  );
+
+  // Dynamic room history rows across all permitted buildings (>= 2027-01)
+  const allPermittedRoomRows = useMemo(() => {
+    if (buildings.length === 0) return roomRows;
+    return buildAllBuildingsRoomUtilityHistoryRows({
+      buildings,
+      rooms,
+      invoices,
+      roomHistories,
+    });
+  }, [buildings, rooms, invoices, roomHistories, roomRows]);
+
+  // Rooms scoped by selected building combobox
+  const availableRoomOptions = useMemo(() => {
+    const filtered =
+      selectedBuildingId === 'all'
+        ? rooms
+        : rooms.filter((r) => r.buildingId === selectedBuildingId);
+    return [...filtered].sort((a, b) =>
+      a.code.localeCompare(b.code, 'vi', { numeric: true })
+    );
+  }, [rooms, selectedBuildingId]);
+
+  // Reset room filter if selected room doesn't belong to newly chosen building
+  useEffect(() => {
+    if (selectedRoomId === 'all') return;
+    if (!availableRoomOptions.some((r) => r.id === selectedRoomId)) {
+      setSelectedRoomId('all');
+    }
+  }, [availableRoomOptions, selectedRoomId]);
+
+  // Periods that have data (respecting >= 2027-01 and day-25 lock rule for selected building)
+  const selectedBuildingObj = useMemo(
+    () =>
+      selectedBuildingId === 'all'
+        ? null
+        : buildings.find((b) => b.id === selectedBuildingId) || null,
+    [buildings, selectedBuildingId]
+  );
+
+  const availablePeriodsAsc = useMemo(() => {
     const set = new Set<string>();
-    rows.forEach((r) => set.add(r.monthKey));
-    roomRows.forEach((r) => set.add(r.monthKey));
-    if (activeMonth) set.add(activeMonth);
-    return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [rows, roomRows, activeMonth]);
+    const scopedRows =
+      selectedBuildingId === 'all'
+        ? allPermittedRoomRows
+        : allPermittedRoomRows.filter((r) => r.buildingId === selectedBuildingId);
+    scopedRows.forEach((r) => {
+      if (r.monthKey >= DEFAULT_MIN_REPORT_MONTH) set.add(r.monthKey);
+    });
+    if (activeMonth >= DEFAULT_MIN_REPORT_MONTH) {
+      if (!selectedBuildingObj) {
+        set.add(activeMonth);
+      } else {
+        const hasDocs = hasBuildingRecordedMonth(
+          selectedBuildingObj.id,
+          activeMonth,
+          invoices,
+          roomHistories
+        );
+        const lock = getBuildingPeriodLockStatus(selectedBuildingObj, activeMonth, hasDocs);
+        if (!lock.isPeriodLocked || hasDocs) set.add(activeMonth);
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [
+    allPermittedRoomRows,
+    selectedBuildingId,
+    selectedBuildingObj,
+    activeMonth,
+    invoices,
+    roomHistories,
+  ]);
+
+  const availablePeriodsDesc = useMemo(
+    () => [...availablePeriodsAsc].reverse(),
+    [availablePeriodsAsc]
+  );
+
+  // Navigation targets for < / > period arrows
+  const currentPeriodIdxAsc = periodFilter === 'all' ? -1 : availablePeriodsAsc.indexOf(periodFilter);
+  const prevPeriodKey =
+    periodFilter === 'all'
+      ? availablePeriodsDesc[0] || null
+      : currentPeriodIdxAsc > 0
+        ? availablePeriodsAsc[currentPeriodIdxAsc - 1]
+        : null;
+  const nextPeriodKeyCandidate =
+    periodFilter === 'all'
+      ? null
+      : currentPeriodIdxAsc >= 0 && currentPeriodIdxAsc < availablePeriodsAsc.length - 1
+        ? availablePeriodsAsc[currentPeriodIdxAsc + 1]
+        : null;
+  const nextPeriodLockInfo = useMemo(() => {
+    if (!nextPeriodKeyCandidate || !selectedBuildingObj) return null;
+    const hasDocs = hasBuildingRecordedMonth(
+      selectedBuildingObj.id,
+      nextPeriodKeyCandidate,
+      invoices,
+      roomHistories
+    );
+    return getBuildingPeriodLockStatus(
+      selectedBuildingObj,
+      nextPeriodKeyCandidate,
+      hasDocs
+    );
+  }, [nextPeriodKeyCandidate, selectedBuildingObj, invoices, roomHistories]);
+
+  const canGoPrevPeriod = Boolean(prevPeriodKey && prevPeriodKey >= DEFAULT_MIN_REPORT_MONTH);
+  const canGoNextPeriod = Boolean(
+    nextPeriodKeyCandidate && !nextPeriodLockInfo?.isPeriodLocked
+  );
 
   const filteredRoomRows = useMemo(() => {
-    if (periodFilter === 'all') return roomRows;
-    return roomRows.filter((r) => r.monthKey === periodFilter);
-  }, [roomRows, periodFilter]);
+    const q = normalizeSearchText(searchQuery);
+    return allPermittedRoomRows.filter((r) => {
+      if (selectedBuildingId !== 'all' && r.buildingId !== selectedBuildingId) return false;
+      if (selectedRoomId !== 'all' && r.roomId !== selectedRoomId) return false;
+      if (periodFilter !== 'all' && r.monthKey !== periodFilter) return false;
+      if (q) {
+        const hay = normalizeSearchText(
+          `${r.roomCode} ${r.buildingName} ${r.tenantName} ${r.label} ${r.monthKey} ${r.note}`
+        );
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [allPermittedRoomRows, selectedBuildingId, selectedRoomId, periodFilter, searchQuery]);
 
   // Drop stale selections when rows change after deletion or filter switch
   useEffect(() => {
@@ -189,6 +360,19 @@ export function UtilityHistoryModal({
     });
   }, [filteredRoomRows]);
 
+  const columnDefsForRole = useMemo(
+    () => BLDG_ROOM_COLUMNS.filter((c) => !c.adminOnly || isAdmin),
+    [isAdmin]
+  );
+  const allowedColKeysForRole = useMemo(
+    () => columnDefsForRole.map((c) => c.key),
+    [columnDefsForRole]
+  );
+  const compactColKeysForRole = useMemo(
+    () => COMPACT_BLDG_COL_KEYS.filter((k) => allowedColKeysForRole.includes(k)),
+    [allowedColKeysForRole]
+  );
+
   const applyCols = (next: BldgRoomColKey[]) => {
     const normalized = ALL_BLDG_COL_KEYS.filter((k) => next.includes(k));
     const safeNext = normalized.length > 0 ? normalized : [...COMPACT_BLDG_COL_KEYS];
@@ -202,7 +386,8 @@ export function UtilityHistoryModal({
 
   const toggleCol = (key: BldgRoomColKey) => {
     if (visibleCols.includes(key)) {
-      if (visibleCols.length <= 1) return;
+      const visibleForRole = visibleCols.filter((k) => allowedColKeysForRole.includes(k));
+      if (visibleForRole.length <= 1) return;
       applyCols(visibleCols.filter((k) => k !== key));
     } else {
       applyCols([...visibleCols, key]);
@@ -210,19 +395,23 @@ export function UtilityHistoryModal({
   };
 
   const visibleColsSet = useMemo(() => new Set<BldgRoomColKey>(visibleCols), [visibleCols]);
-  const isAllColsVisible = visibleCols.length === ALL_BLDG_COL_KEYS.length;
+  const visibleCountForRole = useMemo(
+    () => allowedColKeysForRole.filter((k) => visibleColsSet.has(k)).length,
+    [allowedColKeysForRole, visibleColsSet]
+  );
+  const isAllColsVisible = visibleCountForRole === allowedColKeysForRole.length;
   const isCompactActive =
-    visibleCols.length === COMPACT_BLDG_COL_KEYS.length &&
-    COMPACT_BLDG_COL_KEYS.every((k) => visibleColsSet.has(k));
+    visibleCountForRole === compactColKeysForRole.length &&
+    compactColKeysForRole.every((k) => visibleColsSet.has(k));
 
   const tableMinWidthClass = useMemo(() => {
-    const baseWidth = 34 + 78;
-    const dynamicWidth = BLDG_ROOM_COLUMNS.reduce(
+    const baseWidth = 34 + (selectedBuildingId === 'all' ? 108 : 78);
+    const dynamicWidth = columnDefsForRole.reduce(
       (sum, col) => (visibleColsSet.has(col.key) ? sum + col.minWidthPx : sum),
       0
     );
     return resolveTableMinWidthClass(baseWidth + dynamicWidth);
-  }, [visibleColsSet]);
+  }, [columnDefsForRole, visibleColsSet, selectedBuildingId]);
 
   const selectedRows = useMemo(
     () => filteredRoomRows.filter((r) => selectedIds.has(r.id)),
@@ -252,9 +441,16 @@ export function UtilityHistoryModal({
 
   const handleExportExcel = () => {
     if (selectedRows.length === 0) return;
-    const cols: ExcelColumnDef<BuildingRoomPeriodHistoryRow>[] = [
-      { key: 'roomCode', header: 'Phòng', getValue: (r) => r.roomCode, width: 12 },
-    ];
+    const cols: ExcelColumnDef<BuildingRoomPeriodHistoryRow>[] = [];
+    if (selectedBuildingId === 'all') {
+      cols.push({
+        key: 'buildingName',
+        header: 'Tòa nhà',
+        getValue: (r) => r.buildingName,
+        width: 18,
+      });
+    }
+    cols.push({ key: 'roomCode', header: 'Phòng', getValue: (r) => r.roomCode, width: 12 });
     if (visibleColsSet.has('period')) {
       cols.push({ key: 'period', header: 'Kỳ', getValue: (r) => r.label, width: 12 });
     }
@@ -309,12 +505,15 @@ export function UtilityHistoryModal({
       });
     }
 
-    const safeBldg = buildingName
-      .replace(/^Zin Home\s*[—–-]\s*/i, '')
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || 'toa-nha';
+    const labelForFile =
+      selectedBuildingObj?.name || (selectedBuildingId === 'all' ? 'tat-ca-toa' : buildingName);
+    const safeBldg =
+      labelForFile
+        .replace(/^Zin Home\s*[—–-]\s*/i, '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'toa-nha';
 
     const res = exportToExcelXlsx({
       rows: selectedRows,
@@ -344,7 +543,7 @@ export function UtilityHistoryModal({
         aria-labelledby="utility-history-modal-title"
         onClick={(e) => e.stopPropagation()}
         className={`bg-white w-full max-w-full rounded-t-2xl sm:rounded-2xl border border-[#D9EFF1] shadow-2xl max-h-[90vh] flex flex-col overflow-hidden transition-all ${
-          mode === 'rooms' ? 'sm:max-w-4xl' : 'sm:max-w-2xl'
+          mode === 'rooms' ? 'sm:max-w-5xl' : 'sm:max-w-2xl'
         }`}
       >
         {/* Header */}
@@ -362,7 +561,7 @@ export function UtilityHistoryModal({
                   Lịch sử theo kỳ
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5 truncate">
-                  {cleanBuildingName} · {rows.length} kỳ · {roomRows.length} bản ghi phòng (từ T01/2027)
+                  {cleanBuildingName} · {rows.length} kỳ · {allPermittedRoomRows.length} bản ghi phòng (từ T01/2027)
                 </p>
               </div>
             </div>
@@ -403,7 +602,7 @@ export function UtilityHistoryModal({
               }`}
             >
               <Table2 className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">Các phòng theo kỳ ({roomRows.length})</span>
+              <span className="truncate">Các phòng theo kỳ ({allPermittedRoomRows.length})</span>
             </button>
           </div>
         </div>
@@ -523,6 +722,7 @@ export function UtilityHistoryModal({
                             <button
                               type="button"
                               onClick={() => {
+                                if (buildingId) setSelectedBuildingId(buildingId);
                                 setPeriodFilter(row.monthKey);
                                 setMode('rooms');
                               }}
@@ -554,144 +754,240 @@ export function UtilityHistoryModal({
             </>
           ) : (
             <>
-              {/* Filter & Tools Row */}
-              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
-                <div className="flex items-center gap-2 min-w-0">
-                  <label
-                    htmlFor="bldg-history-period-filter"
-                    className="text-xs font-semibold text-slate-600 whitespace-nowrap"
-                  >
-                    Lọc kỳ:
-                  </label>
+              {/* Quick Filters + Period Arrow Controls */}
+              <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/70 p-2.5 space-y-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  {/* 1. Combobox Tòa nhà */}
                   <select
-                    id="bldg-history-period-filter"
-                    value={periodFilter}
-                    onChange={(e) => setPeriodFilter(e.target.value)}
-                    className="min-h-[34px] sm:min-h-[36px] px-2.5 py-1 rounded-xl border border-[#D9EFF1] bg-white text-xs font-bold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    aria-label="Lọc theo tòa nhà"
+                    value={selectedBuildingId}
+                    onChange={(e) => {
+                      setSelectedBuildingId(e.target.value);
+                      setSelectedRoomId('all');
+                    }}
+                    className="h-[36px] min-w-[132px] max-w-full flex-1 sm:flex-none px-2.5 rounded-xl border border-[#D9EFF1] bg-white text-xs font-bold text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
                   >
-                    <option value="all">Tất cả kỳ ({roomRows.length})</option>
-                    {availablePeriods.map((mk) => {
-                      const cnt = roomRows.filter((r) => r.monthKey === mk).length;
-                      return (
-                        <option key={mk} value={mk}>
-                          {formatPeriodTMMYYYY(mk)} ({cnt})
-                        </option>
-                      );
-                    })}
+                    <option value="all">Tất cả ({sortedBuildings.length})</option>
+                    {sortedBuildings.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name.replace(/^Zin Home\s*[—–-]\s*/i, '')}
+                      </option>
+                    ))}
                   </select>
-                </div>
 
-                <div className="flex items-center flex-wrap gap-1.5 shrink-0">
-                  <SelectAllToggleButton
-                    allSelected={allSelected}
-                    totalCount={filteredRoomRows.length}
-                    selectedCount={selectedRows.length}
-                    onToggle={handleToggleAll}
-                    label="Chọn tất cả"
-                  />
+                  {/* 2. Combobox Phòng */}
+                  <select
+                    aria-label="Lọc theo phòng"
+                    value={selectedRoomId}
+                    onChange={(e) => setSelectedRoomId(e.target.value)}
+                    className="h-[36px] min-w-[116px] max-w-full flex-1 sm:flex-none px-2.5 rounded-xl border border-[#D9EFF1] bg-white text-xs font-semibold text-[#0F292E] focus:outline-none focus:border-[#0FA9B3]"
+                  >
+                    <option value="all">Tất cả phòng</option>
+                    {availableRoomOptions.map((rm) => (
+                      <option key={rm.id} value={rm.id}>
+                        P.{rm.code}
+                      </option>
+                    ))}
+                  </select>
 
-                  <div ref={colPickerRef} className="relative">
+                  {/* 3. Textbox tìm kiếm nhanh */}
+                  <div className="relative flex-1 min-w-[165px] max-w-full">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Tìm phòng, khách, kỳ, ghi chú..."
+                      aria-label="Tìm kiếm nhanh lịch sử kỳ"
+                      className="w-full h-[36px] pl-8 pr-7 rounded-xl border border-[#D9EFF1] bg-white text-xs text-[#0F292E] placeholder:text-slate-400 focus:outline-none focus:border-[#0FA9B3]"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="Xóa từ khóa tìm kiếm"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 w-5 h-5 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 4. Cụm mũi tên < / > kẹp dropdown Kỳ */}
+                  <div className="inline-flex items-center gap-1 shrink-0 max-w-full">
                     <button
                       type="button"
-                      aria-expanded={showColPicker}
-                      onClick={() => setShowColPicker((p) => !p)}
-                      className={`h-[34px] sm:h-[36px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
-                        showColPicker || !isAllColsVisible
-                          ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
-                          : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700'
-                      }`}
+                      disabled={!canGoPrevPeriod}
+                      onClick={() => {
+                        if (prevPeriodKey) setPeriodFilter(prevPeriodKey);
+                      }}
+                      title={
+                        prevPeriodKey
+                          ? `Lùi về ${formatPeriodTMMYYYY(prevPeriodKey)}`
+                          : `Không có kỳ trước ${formatPeriodTMMYYYY(DEFAULT_MIN_REPORT_MONTH)}`
+                      }
+                      aria-label="Chuyển về kỳ trước"
+                      className="h-[36px] w-[30px] rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#E6F7F8] disabled:opacity-35 disabled:cursor-not-allowed text-[#0F292E] inline-flex items-center justify-center shrink-0 transition-colors"
                     >
-                      <Columns3 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
-                      <span>Ẩn/hiện cột</span>
-                      {!isAllColsVisible && (
-                        <span className="px-1.5 py-0.5 rounded-md bg-[#F59E0B]/15 text-[#92400E] text-[10px] font-bold tabular-nums leading-none">
-                          {visibleCols.length}/{ALL_BLDG_COL_KEYS.length}
-                        </span>
-                      )}
+                      <ChevronLeft className="w-4 h-4" />
                     </button>
 
-                    {showColPicker && (
-                      <div
-                        role="dialog"
-                        aria-label="Chọn cột hiển thị lịch sử các phòng theo kỳ"
-                        className="absolute right-0 top-full mt-1.5 z-40 w-[min(280px,calc(100vw-2rem))] rounded-xl border border-[#B2E5E8] bg-white shadow-xl p-3 space-y-2.5"
+                    <select
+                      aria-label="Chọn kỳ chốt số"
+                      value={periodFilter}
+                      onChange={(e) => setPeriodFilter(e.target.value)}
+                      className="h-[36px] px-2.5 rounded-xl border border-[#D9EFF1] bg-white text-xs font-bold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                    >
+                      <option value="all">Tất cả kỳ</option>
+                      {availablePeriodsDesc.map((mk) => (
+                        <option key={mk} value={mk}>
+                          {formatPeriodTMMYYYY(mk)}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      disabled={!canGoNextPeriod}
+                      onClick={() => {
+                        if (nextPeriodKeyCandidate && canGoNextPeriod) {
+                          setPeriodFilter(nextPeriodKeyCandidate);
+                        }
+                      }}
+                      title={
+                        canGoNextPeriod && nextPeriodKeyCandidate
+                          ? `Tiến tới ${formatPeriodTMMYYYY(nextPeriodKeyCandidate)}`
+                          : nextPeriodLockInfo?.lockedLabel || 'Không có kỳ tiếp theo'
+                      }
+                      aria-label="Chuyển sang kỳ tiếp theo"
+                      className="h-[36px] w-[30px] rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#E6F7F8] disabled:opacity-35 disabled:cursor-not-allowed text-[#0F292E] inline-flex items-center justify-center shrink-0 transition-colors"
+                    >
+                      <ChevronRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Second Compact Row: Count + Select All + Column Picker */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#D9EFF1]/70 min-w-0">
+                  <span className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                    Hiển thị <strong className="text-[#0F292E]">{filteredRoomRows.length}</strong> bản ghi
+                    {selectedBuildingObj
+                      ? ` · ${selectedBuildingObj.name.replace(/^Zin Home\s*[—–-]\s*/i, '')}`
+                      : ' · Tất cả tòa nhà'}
+                  </span>
+
+                  <div className="flex items-center flex-wrap gap-1.5 shrink-0">
+                    <SelectAllToggleButton
+                      allSelected={allSelected}
+                      totalCount={filteredRoomRows.length}
+                      selectedCount={selectedRows.length}
+                      onToggle={handleToggleAll}
+                      label="Chọn tất cả"
+                    />
+
+                    <div ref={colPickerRef} className="relative">
+                      <button
+                        type="button"
+                        aria-expanded={showColPicker}
+                        onClick={() => setShowColPicker((p) => !p)}
+                        className={`h-[34px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                          showColPicker || !isAllColsVisible
+                            ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                            : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700'
+                        }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-[#0F292E]">
-                            Cột hiển thị ({visibleCols.length}/{ALL_BLDG_COL_KEYS.length})
+                        <Columns3 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
+                        <span>Ẩn/hiện cột</span>
+                        {!isAllColsVisible && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#F59E0B]/15 text-[#92400E] text-[10px] font-bold tabular-nums leading-none">
+                            {visibleCountForRole}/{allowedColKeysForRole.length}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => setShowColPicker(false)}
-                            aria-label="Đóng bảng chọn cột"
-                            className="w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                        )}
+                      </button>
 
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => applyCols(COMPACT_BLDG_COL_KEYS)}
-                            className={`min-h-[30px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
-                              isCompactActive
-                                ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
-                                : 'bg-amber-50/50 border-amber-200 hover:bg-amber-50 text-amber-800'
-                            }`}
-                          >
-                            Gọn
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => applyCols(ALL_BLDG_COL_KEYS)}
-                            className={`min-h-[30px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
-                              isAllColsVisible
-                                ? 'bg-[#0FA9B3] border-[#0B8A93] text-white'
-                                : 'bg-[#E6F7F8]/60 border-[#B2E5E8] hover:bg-[#E6F7F8] text-[#0B8A93]'
-                            }`}
-                          >
-                            Hiện tất cả
-                          </button>
-                        </div>
+                      {showColPicker && (
+                        <div
+                          role="dialog"
+                          aria-label="Chọn cột hiển thị lịch sử các phòng theo kỳ"
+                          className="absolute right-0 top-full mt-1.5 z-40 w-[min(280px,calc(100vw-2rem))] rounded-xl border border-[#B2E5E8] bg-white shadow-xl p-3 space-y-2.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#0F292E]">
+                              Cột hiển thị ({visibleCountForRole}/{allowedColKeysForRole.length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowColPicker(false)}
+                              aria-label="Đóng bảng chọn cột"
+                              className="w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
 
-                        <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F4FAFB] border border-[#D9EFF1] text-[11px] text-slate-600">
-                          <Lock className="w-3 h-3 text-[#0FA9B3] shrink-0" />
-                          <span className="font-semibold text-[#0F292E]">Phòng</span>
-                          <span>luôn ghim trái</span>
-                        </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => applyCols(compactColKeysForRole)}
+                              className={`min-h-[30px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                                isCompactActive
+                                  ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
+                                  : 'bg-amber-50/50 border-amber-200 hover:bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              Gọn
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyCols(allowedColKeysForRole)}
+                              className={`min-h-[30px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                                isAllColsVisible
+                                  ? 'bg-[#0FA9B3] border-[#0B8A93] text-white'
+                                  : 'bg-[#E6F7F8]/60 border-[#B2E5E8] hover:bg-[#E6F7F8] text-[#0B8A93]'
+                              }`}
+                            >
+                              Hiện tất cả
+                            </button>
+                          </div>
 
-                        <div className="grid grid-cols-1 gap-1">
-                          {BLDG_ROOM_COLUMNS.map((col) => {
-                            const active = visibleColsSet.has(col.key);
-                            return (
-                              <button
-                                key={col.key}
-                                type="button"
-                                aria-pressed={active}
-                                onClick={() => toggleCol(col.key)}
-                                className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-2 text-left transition-colors ${
-                                  active
-                                    ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
-                                    : 'bg-white border-slate-200 text-slate-400 hover:text-slate-600'
-                                }`}
-                              >
-                                <span
-                                  className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
+                          <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F4FAFB] border border-[#D9EFF1] text-[11px] text-slate-600">
+                            <Lock className="w-3 h-3 text-[#0FA9B3] shrink-0" />
+                            <span className="font-semibold text-[#0F292E]">Phòng</span>
+                            <span>luôn ghim trái</span>
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-1">
+                            {columnDefsForRole.map((col) => {
+                              const active = visibleColsSet.has(col.key);
+                              return (
+                                <button
+                                  key={col.key}
+                                  type="button"
+                                  aria-pressed={active}
+                                  onClick={() => toggleCol(col.key)}
+                                  className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-2 text-left transition-colors ${
                                     active
-                                      ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
-                                      : 'bg-white border-slate-300'
+                                      ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                                      : 'bg-white border-slate-200 text-slate-400 hover:text-slate-600'
                                   }`}
                                 >
-                                  {active && <Check className="w-2.5 h-2.5" />}
-                                </span>
-                                <span className="truncate">{col.label}</span>
-                              </button>
-                            );
-                          })}
+                                  <span
+                                    className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
+                                      active
+                                        ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                                        : 'bg-white border-slate-300'
+                                    }`}
+                                  >
+                                    {active && <Check className="w-2.5 h-2.5" />}
+                                  </span>
+                                  <span className="truncate">{col.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -713,10 +1009,10 @@ export function UtilityHistoryModal({
                 <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/50 p-6 text-center space-y-1.5">
                   <CalendarClock className="w-7 h-7 text-[#0FA9B3] mx-auto" />
                   <p className="text-sm font-semibold text-[#0F292E]">
-                    Chưa có phòng nào được chốt ở kỳ này
+                    Không tìm thấy bản ghi lịch sử phù hợp
                   </p>
                   <p className="text-xs text-slate-500">
-                    Đổi bộ lọc sang &ldquo;Tất cả kỳ&rdquo; hoặc lưu số điện nước để đối chiếu.
+                    Thử đổi bộ lọc tòa nhà, phòng, từ khóa hoặc chuyển sang &ldquo;Tất cả kỳ&rdquo;.
                   </p>
                 </div>
               ) : (
@@ -724,8 +1020,8 @@ export function UtilityHistoryModal({
                   <table className={`w-full table-fixed border-collapse text-left text-xs ${tableMinWidthClass}`}>
                     <colgroup>
                       <col className="w-[34px]" />
-                      <col className="w-[78px]" />
-                      {BLDG_ROOM_COLUMNS.map((col) =>
+                      <col className={selectedBuildingId === 'all' ? 'w-[108px]' : 'w-[78px]'} />
+                      {columnDefsForRole.map((col) =>
                         visibleColsSet.has(col.key) ? (
                           <col key={col.key} className={col.colClass} />
                         ) : null
@@ -769,8 +1065,13 @@ export function UtilityHistoryModal({
                           </th>
                         )}
                         {visibleColsSet.has('status') && (
-                          <th className="px-2 py-2 font-bold text-center whitespace-nowrap">
+                          <th className="px-2 py-2 font-bold border-r border-white/15 text-center whitespace-nowrap">
                             Trạng thái
+                          </th>
+                        )}
+                        {isAdmin && visibleColsSet.has('actions') && (
+                          <th className="px-1.5 py-2 font-bold text-center whitespace-nowrap">
+                            Thao tác
                           </th>
                         )}
                       </tr>
@@ -815,22 +1116,31 @@ export function UtilityHistoryModal({
                               />
                             </td>
                             <td
-                              className={`sticky left-[34px] z-10 px-2 py-2 font-bold border-r border-[#E6F2F3] whitespace-nowrap truncate ${stickyBg}`}
+                              className={`sticky left-[34px] z-10 px-2 py-2 font-bold border-r border-[#E6F2F3] ${stickyBg}`}
                             >
-                              {onOpenRoomDetail ? (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onClose();
-                                    onOpenRoomDetail(row.roomId);
-                                  }}
-                                  className="text-[#0B8A93] hover:text-[#0FA9B3] hover:underline font-bold text-left"
-                                >
-                                  {row.roomCode}
-                                </button>
-                              ) : (
-                                <span className="text-[#0F292E]">{row.roomCode}</span>
-                              )}
+                              <div className="min-w-0">
+                                {onOpenRoomDetail ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onClose();
+                                      onOpenRoomDetail(row.roomId);
+                                    }}
+                                    className="text-[#0B8A93] hover:text-[#0FA9B3] hover:underline font-bold text-left whitespace-nowrap truncate block max-w-full"
+                                  >
+                                    {row.roomCode}
+                                  </button>
+                                ) : (
+                                  <span className="text-[#0F292E] whitespace-nowrap truncate block">
+                                    {row.roomCode}
+                                  </span>
+                                )}
+                                {selectedBuildingId === 'all' && (
+                                  <span className="block text-[10px] font-medium text-slate-500 truncate leading-tight">
+                                    {row.buildingName}
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             {visibleColsSet.has('period') && (
                               <td className="px-2 py-2 border-r border-[#E6F2F3] font-semibold text-slate-700 whitespace-nowrap">
@@ -868,12 +1178,26 @@ export function UtilityHistoryModal({
                               </td>
                             )}
                             {visibleColsSet.has('status') && (
-                              <td className="px-2 py-2 text-center whitespace-nowrap">
+                              <td className="px-2 py-2 border-r border-[#E6F2F3] text-center whitespace-nowrap">
                                 <span
                                   className={`inline-flex px-1.5 py-0.5 rounded-md border text-[10.5px] font-bold ${statusClass}`}
                                 >
                                   {statusLabel}
                                 </span>
+                              </td>
+                            )}
+                            {isAdmin && visibleColsSet.has('actions') && (
+                              <td className="px-1.5 py-1.5 text-center whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingRow(row)}
+                                  title={`Sửa P.${row.roomCode} · ${row.label}`}
+                                  aria-label={`Sửa lịch sử phòng ${row.roomCode} kỳ ${row.label}`}
+                                  className="h-7 px-2 rounded-lg border border-[#B2E5E8] bg-[#E6F7F8]/80 hover:bg-[#0FA9B3] text-[#0B8A93] hover:text-white text-[11px] font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                                >
+                                  <Edit3 className="w-3 h-3 shrink-0" />
+                                  <span>Sửa</span>
+                                </button>
                               </td>
                             )}
                           </tr>
@@ -888,6 +1212,15 @@ export function UtilityHistoryModal({
         </div>
       </div>
 
+      {/* Edit Period Entry Modal (Admin+) */}
+      {isAdmin && (
+        <EditUtilityPeriodModal
+          row={editingRow}
+          onClose={() => setEditingRow(null)}
+          onSave={updateUtilityPeriodEntry}
+        />
+      )}
+
       {/* Safe Bulk Delete Modal (Admin+) */}
       <BulkDeleteConfirmModal
         open={bulkDeleteOpen && isAdmin}
@@ -895,7 +1228,7 @@ export function UtilityHistoryModal({
         entityLabel="kỳ phòng"
         items={selectedRows.map((r) => ({
           id: r.id,
-          label: `P.${r.roomCode} · ${r.label}`,
+          label: `${selectedBuildingId === 'all' ? `${r.buildingName} · ` : ''}P.${r.roomCode} · ${r.label}`,
           sublabel: formatVND(r.totalAmount),
         }))}
         note="Hóa đơn và lịch sử chốt điện nước của các kỳ phòng đã chọn sẽ bị xóa vĩnh viễn khỏi Cloud Firestore."

@@ -1,8 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { formatDateDDMMYY } from '../lib/dateFormat';
 import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Columns3,
+  Edit3,
   FileCheck2,
   History,
+  Lock,
   Receipt,
   Search,
   Trash2,
@@ -12,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
+  DEFAULT_MIN_REPORT_MONTH,
   Expense,
   RoomHistoryRecord,
   RoomHistoryType,
@@ -22,7 +29,6 @@ import {
   isAdminOrSuperAdmin,
 } from '../types';
 import { RoomModalTab } from '../components/RoomActionModal';
-import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { useConfirmDelete } from '../components/ConfirmDeleteModal';
 import { ViewModeIconToggle } from '../components/ViewModeIconToggle';
 import { SearchableCombobox, ComboboxOption } from '../components/SearchableCombobox';
@@ -35,6 +41,13 @@ import {
   loadPersistedNavState,
   updatePersistedNavState,
 } from '../lib/navStatePersistence';
+import { ExcelColumnDef, exportToExcelXlsx } from '../lib/excelExport';
+import {
+  BulkSelectionBar,
+  ItemCheckbox,
+  SelectAllToggleButton,
+} from '../components/BulkSelectionBar';
+import { BulkDeleteConfirmModal } from '../components/BulkDeleteConfirmModal';
 
 interface RoomHistoryPageProps {
   onOpenRoom: (roomId: string, tab?: RoomModalTab) => void;
@@ -72,11 +85,67 @@ interface UnifiedHistoryEntry {
   note?: string;
 }
 
+type HistoryColKey = 'period' | 'type' | 'detail' | 'amount' | 'actions';
+
+interface HistoryColDef {
+  key: HistoryColKey;
+  label: string;
+  colClass: string;
+  minWidthPx: number;
+  adminOnly?: boolean;
+}
+
+const HISTORY_COLUMNS: HistoryColDef[] = [
+  { key: 'period', label: 'Ngày / Kỳ', colClass: 'w-[96px]', minWidthPx: 96 },
+  { key: 'type', label: 'Phân loại', colClass: 'w-[120px]', minWidthPx: 120 },
+  { key: 'detail', label: 'Chi tiết', colClass: 'w-[280px]', minWidthPx: 240 },
+  { key: 'amount', label: 'Số tiền / Trạng thái', colClass: 'w-[144px]', minWidthPx: 144 },
+  { key: 'actions', label: 'Thao tác', colClass: 'w-[116px]', minWidthPx: 116, adminOnly: true },
+];
+
+const ALL_HISTORY_COL_KEYS: HistoryColKey[] = HISTORY_COLUMNS.map((c) => c.key);
+const COMPACT_HISTORY_COL_KEYS: HistoryColKey[] = ['period', 'amount', 'actions'];
+
+function getColStorageKey(accountIdOrName?: string): string {
+  const safe = (accountIdOrName || 'default')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, '_');
+  return `zinhome_hist_page_cols_${safe}`;
+}
+
+function loadVisibleCols(key: string): HistoryColKey[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return ALL_HISTORY_COL_KEYS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return ALL_HISTORY_COL_KEYS;
+    const allowed = new Set<HistoryColKey>(ALL_HISTORY_COL_KEYS);
+    const valid = parsed.filter(
+      (k): k is HistoryColKey => typeof k === 'string' && allowed.has(k as HistoryColKey)
+    );
+    return valid.length > 0
+      ? ALL_HISTORY_COL_KEYS.filter((k) => valid.includes(k))
+      : COMPACT_HISTORY_COL_KEYS;
+  } catch {
+    return ALL_HISTORY_COL_KEYS;
+  }
+}
+
+function resolveTableMinWidthClass(totalPx: number): string {
+  if (totalPx <= 420) return 'min-w-[400px]';
+  if (totalPx <= 560) return 'min-w-[540px]';
+  if (totalPx <= 700) return 'min-w-[680px]';
+  if (totalPx <= 840) return 'min-w-[800px]';
+  return 'min-w-[920px]';
+}
+
 const TYPE_META: Record<
   RoomHistoryType,
   {
     label: string;
     textClass: string;
+    badgeClass: string;
     iconBg: string;
     icon: React.ComponentType<{ className?: string }>;
   }
@@ -84,24 +153,28 @@ const TYPE_META: Record<
   invoice: {
     label: 'Hóa đơn',
     textClass: 'text-[#0B8A93]',
+    badgeClass: 'bg-[#E6F7F8] border-[#B2E5E8] text-[#0B8A93]',
     iconBg: 'bg-[#E6F7F8] text-[#0FA9B3]',
     icon: Receipt,
   },
   tenant: {
     label: 'Khách thuê',
     textClass: 'text-sky-700',
+    badgeClass: 'bg-sky-50 border-sky-200 text-sky-700',
     iconBg: 'bg-sky-50 text-sky-600',
     icon: Users,
   },
   contract_residence: {
     label: 'HĐ & Tạm trú',
     textClass: 'text-[#0B8A93]',
+    badgeClass: 'bg-[#E6F7F8] border-[#B2E5E8] text-[#0B8A93]',
     iconBg: 'bg-[#E6F7F8] text-[#0B8A93]',
     icon: FileCheck2,
   },
   maintenance: {
     label: 'Bảo trì',
     textClass: 'text-amber-700',
+    badgeClass: 'bg-amber-50 border-amber-200 text-amber-800',
     iconBg: 'bg-amber-50 text-[#F59E0B]',
     icon: Wrench,
   },
@@ -123,6 +196,10 @@ function normalizeRoomCodeToken(code?: string): string {
   return (code || '').trim().toLowerCase();
 }
 
+function isValidOperatingMonth(raw?: string | null): raw is string {
+  return Boolean(raw && /^\d{4}-\d{2}$/.test(raw) && raw >= DEFAULT_MIN_REPORT_MONTH);
+}
+
 export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProps) {
   const {
     activeAccount,
@@ -134,6 +211,7 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
     residences,
     updateRoomHistory,
     deleteRoomHistory,
+    deleteHistoryEntriesBatch,
     updateMaintenanceReportStatus,
     deleteMaintenanceReport,
     updateExpense,
@@ -145,49 +223,61 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
   const canDeleteHistory = isAdminOrSuperAdmin(activeAccount);
   const canEditHistory = isAdminOrSuperAdmin(activeAccount);
 
-  const [selectedDistrict, setSelectedDistrict] = useState(
-    () => loadPersistedNavState().histDistrict || 'all'
+  const colStorageKey = useMemo(
+    () => getColStorageKey(activeAccount?.id || activeAccount?.username),
+    [activeAccount?.id, activeAccount?.username]
   );
+
   const [selectedBuildingId, setSelectedBuildingId] = useState(
     () => loadPersistedNavState().histBuilding || 'all'
   );
   const [selectedRoomId, setSelectedRoomId] = useState(
     () => loadPersistedNavState().histRoom || 'all'
   );
-  const [fromDate, setFromDate] = useState(
-    () => loadPersistedNavState().histFromDate || ''
-  );
-  const [toDate, setToDate] = useState(
-    () => loadPersistedNavState().histToDate || ''
-  );
+  // Period selection strictly >= 2027-01 or 'all' (never defaults back to 12/2026)
+  const [selectedPeriod, setSelectedPeriod] = useState<string>(() => {
+    const saved = loadPersistedNavState().histMonth;
+    if (saved === 'all') return 'all';
+    if (isValidOperatingMonth(saved)) return saved;
+    return '__auto__';
+  });
   const [typeFilter, setTypeFilter] = useState<'all' | RoomHistoryType>(
     () => (loadPersistedNavState().histType as 'all' | RoomHistoryType) || 'all'
   );
   const [viewMode, setViewMode] = useState<HistoryViewType>(
     () => loadPersistedNavState().histView || 'table'
   );
+  const [visibleCols, setVisibleCols] = useState<HistoryColKey[]>(() =>
+    loadVisibleCols(colStorageKey)
+  );
+  const [showColPicker, setShowColPicker] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [editingEntryKey, setEditingEntryKey] = useState<string | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const colPickerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    updatePersistedNavState({
-      histDistrict: selectedDistrict,
-      histBuilding: selectedBuildingId,
-      histRoom: selectedRoomId,
-      histFromDate: fromDate,
-      histToDate: toDate,
-      histType: typeFilter,
-      histView: viewMode,
-    });
-  }, [
-    selectedDistrict,
-    selectedBuildingId,
-    selectedRoomId,
-    fromDate,
-    toDate,
-    typeFilter,
-    viewMode,
-  ]);
+    setVisibleCols(loadVisibleCols(colStorageKey));
+    setShowColPicker(false);
+  }, [colStorageKey]);
+
+  useEffect(() => {
+    if (!showColPicker) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (colPickerRef.current?.contains(e.target as Node)) return;
+      setShowColPicker(false);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowColPicker(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showColPicker]);
 
   const buildingMap = useMemo(() => {
     const map = new Map<string, (typeof buildings)[number]>();
@@ -201,28 +291,11 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
     return map;
   }, [rooms]);
 
-  const buildingsInDistrict = useMemo(() => {
-    if (selectedDistrict === 'all') return buildings;
-    if (selectedDistrict === '__unassigned__') {
-      return buildings.filter((b) => !getEffectiveBuildingDistrict(b));
-    }
-    return buildings.filter((b) => getEffectiveBuildingDistrict(b) === selectedDistrict);
-  }, [buildings, selectedDistrict]);
-
   const roomsInScope = useMemo(() => {
-    const allowedBuildingIds = new Set(buildingsInDistrict.map((b) => b.id));
     return rooms
-      .filter((r) => {
-        if (selectedDistrict !== 'all' && !allowedBuildingIds.has(r.buildingId)) {
-          return false;
-        }
-        if (selectedBuildingId !== 'all' && r.buildingId !== selectedBuildingId) {
-          return false;
-        }
-        return true;
-      })
+      .filter((r) => selectedBuildingId === 'all' || r.buildingId === selectedBuildingId)
       .sort((a, b) => a.code.localeCompare(b.code, 'vi', { numeric: true }));
-  }, [rooms, buildingsInDistrict, selectedDistrict, selectedBuildingId]);
+  }, [rooms, selectedBuildingId]);
 
   // Build unified history list:
   // - roomHistories with invoice deduplication (1 latest row per building + room + monthKey)
@@ -463,13 +536,71 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
     });
   }, [roomHistories, maintenanceReports, expenses, rooms, roomByIdMap]);
 
+  // Available periods strictly >= 2027-01 (ascending & descending)
+  const availablePeriodsAsc = useMemo(() => {
+    const set = new Set<string>();
+    unifiedEntries.forEach((e) => {
+      if (isValidOperatingMonth(e.monthKey)) set.add(e.monthKey);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [unifiedEntries]);
+
+  const availablePeriodsDesc = useMemo(
+    () => [...availablePeriodsAsc].reverse(),
+    [availablePeriodsAsc]
+  );
+
+  // Resolve initial '__auto__' strictly to newest period with data >= 2027-01 (or 'all' if none yet)
+  const effectivePeriod = useMemo(() => {
+    if (selectedPeriod === 'all') return 'all';
+    if (selectedPeriod === '__auto__') {
+      return availablePeriodsDesc[0] || 'all';
+    }
+    if (isValidOperatingMonth(selectedPeriod)) return selectedPeriod;
+    return availablePeriodsDesc[0] || 'all';
+  }, [selectedPeriod, availablePeriodsDesc]);
+
+  useEffect(() => {
+    updatePersistedNavState({
+      histDistrict: 'all',
+      histBuilding: selectedBuildingId,
+      histRoom: selectedRoomId,
+      histMonth: effectivePeriod,
+      histFromDate: '',
+      histToDate: '',
+      histType: typeFilter,
+      histView: viewMode,
+    });
+  }, [
+    selectedBuildingId,
+    selectedRoomId,
+    effectivePeriod,
+    typeFilter,
+    viewMode,
+  ]);
+
+  const currentPeriodIdxAsc =
+    effectivePeriod === 'all' ? -1 : availablePeriodsAsc.indexOf(effectivePeriod);
+  const prevPeriodKey =
+    effectivePeriod === 'all'
+      ? availablePeriodsDesc[0] || null
+      : currentPeriodIdxAsc > 0
+        ? availablePeriodsAsc[currentPeriodIdxAsc - 1]
+        : null;
+  const nextPeriodKey =
+    effectivePeriod === 'all'
+      ? null
+      : currentPeriodIdxAsc >= 0 && currentPeriodIdxAsc < availablePeriodsAsc.length - 1
+        ? availablePeriodsAsc[currentPeriodIdxAsc + 1]
+        : null;
+
   const buildingOptions = useMemo<ComboboxOption[]>(() => {
-    return buildingsInDistrict.map((b) => ({
+    return buildings.map((b) => ({
       value: b.id,
       label: b.name.replace('Zin Home — ', ''),
       sublabel: b.address || getEffectiveBuildingDistrict(b) || undefined,
     }));
-  }, [buildingsInDistrict]);
+  }, [buildings]);
 
   const roomOptions = useMemo<ComboboxOption[]>(() => {
     return roomsInScope.map((r) => {
@@ -483,30 +614,24 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
     });
   }, [roomsInScope, buildingMap, selectedBuildingId]);
 
-  // Scope + date range + search filtered entries (before tab type filter) so tab counts stay accurate
+  // Scope + period + search filtered entries (before tab type filter) so tab counts stay accurate
   const baseFilteredEntries = useMemo(() => {
-    const allowedBuildingIds = new Set(buildingsInDistrict.map((b) => b.id));
     const q = searchQuery.trim().toLowerCase();
 
     return unifiedEntries.filter((h) => {
-      if (selectedDistrict !== 'all' && !allowedBuildingIds.has(h.buildingId)) {
-        return false;
-      }
       if (selectedBuildingId !== 'all' && h.buildingId !== selectedBuildingId) {
         return false;
       }
       if (selectedRoomId !== 'all' && h.roomId !== selectedRoomId) {
         return false;
       }
-      if (fromDate || toDate) {
-        const entryDate =
-          h.occurredAt && /^\d{4}-\d{2}-\d{2}$/.test(h.occurredAt)
-            ? h.occurredAt
-            : h.monthKey && /^\d{4}-\d{2}$/.test(h.monthKey)
-              ? `${h.monthKey}-01`
-              : '';
-        if (fromDate && (!entryDate || entryDate < fromDate)) return false;
-        if (toDate && (!entryDate || entryDate > toDate)) return false;
+      if (effectivePeriod !== 'all') {
+        if (h.monthKey !== effectivePeriod) return false;
+      } else {
+        // Even in "Tất cả kỳ", keep operating history aligned >= 2027-01 if such data exists
+        if (availablePeriodsDesc.length > 0 && h.monthKey && h.monthKey < DEFAULT_MIN_REPORT_MONTH) {
+          return false;
+        }
       }
       if (q) {
         const bName = buildingMap.get(h.buildingId)?.name || '';
@@ -520,6 +645,7 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
           h.handler || '',
           h.note || '',
           h.monthKey || '',
+          formatMonthVi(h.monthKey || ''),
         ]
           .join(' ')
           .toLowerCase();
@@ -529,12 +655,10 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
     });
   }, [
     unifiedEntries,
-    buildingsInDistrict,
-    selectedDistrict,
     selectedBuildingId,
     selectedRoomId,
-    fromDate,
-    toDate,
+    effectivePeriod,
+    availablePeriodsDesc.length,
     searchQuery,
     buildingMap,
   ]);
@@ -554,10 +678,25 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
     return baseFilteredEntries.filter((r) => r.type === typeFilter);
   }, [baseFilteredEntries, typeFilter]);
 
+  // Drop stale selections when filtered list changes
+  useEffect(() => {
+    const valid = new Set(filteredRecords.map((r) => r.key));
+    setSelectedKeys((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((k) => {
+        if (valid.has(k)) next.add(k);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [filteredRecords]);
+
   const summary = useMemo(() => {
-    const invoices = filteredRecords.filter((r) => r.type === 'invoice');
-    const totalBilled = invoices.reduce((s, r) => s + (r.totalAmount || 0), 0);
-    const totalPaid = invoices
+    const invs = filteredRecords.filter((r) => r.type === 'invoice');
+    const totalBilled = invs.reduce((s, r) => s + (r.totalAmount || 0), 0);
+    const totalPaid = invs
       .filter((r) => r.paymentStatus === 'paid')
       .reduce((s, r) => s + (r.totalAmount || 0), 0);
     const maintCost = filteredRecords
@@ -565,12 +704,90 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
       .reduce((s, r) => s + (r.maintenanceTotal || 0), 0);
     return {
       count: filteredRecords.length,
-      invoiceCount: invoices.length,
+      invoiceCount: invs.length,
       totalBilled,
       totalPaid,
       maintCost,
     };
   }, [filteredRecords]);
+
+  const columnDefsForRole = useMemo(
+    () => HISTORY_COLUMNS.filter((c) => !c.adminOnly || canEditHistory || canDeleteHistory),
+    [canEditHistory, canDeleteHistory]
+  );
+  const allowedColKeysForRole = useMemo(
+    () => columnDefsForRole.map((c) => c.key),
+    [columnDefsForRole]
+  );
+  const compactColKeysForRole = useMemo(
+    () => COMPACT_HISTORY_COL_KEYS.filter((k) => allowedColKeysForRole.includes(k)),
+    [allowedColKeysForRole]
+  );
+
+  const applyCols = (next: HistoryColKey[]) => {
+    const normalized = ALL_HISTORY_COL_KEYS.filter((k) => next.includes(k));
+    const safeNext = normalized.length > 0 ? normalized : [...COMPACT_HISTORY_COL_KEYS];
+    setVisibleCols(safeNext);
+    try {
+      window.localStorage.setItem(colStorageKey, JSON.stringify(safeNext));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const toggleCol = (key: HistoryColKey) => {
+    if (visibleCols.includes(key)) {
+      const visibleForRole = visibleCols.filter((k) => allowedColKeysForRole.includes(k));
+      if (visibleForRole.length <= 1) return;
+      applyCols(visibleCols.filter((k) => k !== key));
+    } else {
+      applyCols([...visibleCols, key]);
+    }
+  };
+
+  const visibleColsSet = useMemo(() => new Set<HistoryColKey>(visibleCols), [visibleCols]);
+  const visibleCountForRole = useMemo(
+    () => allowedColKeysForRole.filter((k) => visibleColsSet.has(k)).length,
+    [allowedColKeysForRole, visibleColsSet]
+  );
+  const isAllColsVisible = visibleCountForRole === allowedColKeysForRole.length;
+  const isCompactActive =
+    visibleCountForRole === compactColKeysForRole.length &&
+    compactColKeysForRole.every((k) => visibleColsSet.has(k));
+
+  const tableMinWidthClass = useMemo(() => {
+    const baseWidth = 36 + 150;
+    const dynamicWidth = columnDefsForRole.reduce(
+      (sum, col) => (visibleColsSet.has(col.key) ? sum + col.minWidthPx : sum),
+      0
+    );
+    return resolveTableMinWidthClass(baseWidth + dynamicWidth);
+  }, [columnDefsForRole, visibleColsSet]);
+
+  const selectedRecords = useMemo(
+    () => filteredRecords.filter((r) => selectedKeys.has(r.key)),
+    [filteredRecords, selectedKeys]
+  );
+  const allSelected =
+    filteredRecords.length > 0 && filteredRecords.every((r) => selectedKeys.has(r.key));
+
+  const handleToggleAll = () => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (allSelected) filteredRecords.forEach((r) => next.delete(r.key));
+      else filteredRecords.forEach((r) => next.add(r.key));
+      return next;
+    });
+  };
+
+  const handleToggleRow = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
 
   const describeEntry = (entry: UnifiedHistoryEntry): string => {
     if (entry.type === 'invoice' && entry.roomHistory) {
@@ -592,6 +809,95 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
       return entry.repairNote || entry.content || 'Nghiệm thu bảo trì';
     }
     return entry.content || 'Cập nhật vận hành phòng';
+  };
+
+  const handleExportExcel = () => {
+    if (selectedRecords.length === 0) return;
+    const cols: ExcelColumnDef<UnifiedHistoryEntry>[] = [
+      {
+        key: 'room',
+        header: 'Phòng',
+        getValue: (r) => (r.roomCode === 'Toàn tòa' ? 'Toàn tòa' : `P.${r.roomCode}`),
+        width: 12,
+      },
+      {
+        key: 'building',
+        header: 'Tòa nhà',
+        getValue: (r) =>
+          buildingMap.get(r.buildingId)?.name.replace('Zin Home — ', '') || 'Zin Home',
+        width: 18,
+      },
+    ];
+    if (viewMode === 'cards' || visibleColsSet.has('period')) {
+      cols.push({
+        key: 'period',
+        header: 'Kỳ',
+        getValue: (r) => (r.monthKey ? formatMonthVi(r.monthKey) : '—'),
+        width: 11,
+      });
+      cols.push({
+        key: 'date',
+        header: 'Ngày',
+        getValue: (r) => (r.occurredAt ? formatDateDDMMYY(r.occurredAt) : '—'),
+        width: 12,
+      });
+    }
+    if (viewMode === 'cards' || visibleColsSet.has('type')) {
+      cols.push({
+        key: 'type',
+        header: 'Phân loại',
+        getValue: (r) => TYPE_META[r.type]?.label || r.type,
+        width: 14,
+      });
+    }
+    if (viewMode === 'cards' || visibleColsSet.has('detail')) {
+      cols.push({
+        key: 'detail',
+        header: 'Chi tiết',
+        getValue: (r) => describeEntry(r),
+        width: 40,
+      });
+    }
+    if (viewMode === 'cards' || visibleColsSet.has('amount')) {
+      cols.push({
+        key: 'amount',
+        header: 'Số tiền (₫)',
+        getValue: (r) =>
+          r.type === 'invoice'
+            ? r.totalAmount || 0
+            : r.type === 'maintenance'
+              ? r.maintenanceTotal || 0
+              : r.type === 'tenant'
+                ? r.totalAmount || 0
+                : 0,
+        width: 15,
+      });
+      cols.push({
+        key: 'status',
+        header: 'Trạng thái',
+        getValue: (r) => {
+          if (r.type === 'invoice') {
+            return r.paymentStatus === 'paid'
+              ? 'Đã thu'
+              : r.paymentStatus === 'debt'
+                ? 'Còn nợ'
+                : 'Chưa thu';
+          }
+          if (r.type === 'maintenance') return 'Đã nghiệm thu';
+          return 'Đã xử lý';
+        },
+        width: 14,
+      });
+    }
+    const res = exportToExcelXlsx({
+      rows: selectedRecords,
+      columns: cols,
+      sheetName: 'Lich su phong',
+      filePrefix: 'zinhome-lich-su-phong',
+    });
+    if (res.ok) {
+      showToast(`Đã xuất ${res.rowCount} mục ra file ${res.fileName}`);
+    }
   };
 
   const handleRequestDeleteEntry = (entry: UnifiedHistoryEntry) => {
@@ -703,7 +1009,6 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
       });
     }
 
-    // room_history (invoice / maintenance / contract_residence / tenant)
     if (entry.type === 'maintenance') {
       const mat = Math.max(0, Math.round(payload.materialCost ?? 0));
       const lab = Math.max(0, Math.round(payload.laborCost ?? 0));
@@ -757,7 +1062,6 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
       );
     }
 
-    // tenant
     return updateRoomHistory(entry.sourceId, {
       occurredAt: payload.occurredAt,
       tenantName: payload.tenantName,
@@ -769,38 +1073,38 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
   };
 
   return (
-    <div className="space-y-5 min-w-0 max-w-full overflow-x-clip">
+    <div className="space-y-4 min-w-0 max-w-full overflow-x-clip">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-2">
         <div className="min-w-0">
           <h1 className="text-2xl sm:text-[26px] font-bold tracking-tight text-[#0F292E]">
             Lịch sử phòng theo tháng
           </h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Bảng tra cứu tổng hợp lịch sử chốt điện nước, hóa đơn (đã khử trùng theo kỳ), trả phòng, hợp đồng & bảo trì.
+          <p className="text-sm text-slate-500 mt-0.5">
+            Tra cứu tổng hợp hóa đơn (đã khử trùng theo kỳ), khách thuê, hợp đồng & bảo trì từ T01/2027.
           </p>
         </div>
       </div>
 
-      {/* Summary KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="zin-card px-4 py-3 min-w-0">
+      {/* 4 Dynamic KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+        <div className="zin-card px-3.5 py-3 min-w-0">
           <p className="text-xs text-slate-500 truncate">Tổng lượt ghi nhận</p>
           <p className="text-xl font-bold text-[#0F292E] tabular-nums mt-0.5">{summary.count}</p>
         </div>
-        <div className="zin-card px-4 py-3 min-w-0">
+        <div className="zin-card px-3.5 py-3 min-w-0">
           <p className="text-xs text-slate-500 truncate">Hóa đơn kỳ ({summary.invoiceCount})</p>
           <p className="text-xl font-bold text-[#0F292E] tabular-nums mt-0.5 truncate">
             {formatVND(summary.totalBilled)}
           </p>
         </div>
-        <div className="zin-card px-4 py-3 min-w-0">
+        <div className="zin-card px-3.5 py-3 min-w-0">
           <p className="text-xs text-slate-500 truncate">Đã thu trong danh sách</p>
           <p className="text-xl font-bold text-[#0FA9B3] tabular-nums mt-0.5 truncate">
             {formatVND(summary.totalPaid)}
           </p>
         </div>
-        <div className="zin-card px-4 py-3 min-w-0">
+        <div className="zin-card px-3.5 py-3 min-w-0">
           <p className="text-xs text-slate-500 truncate">Chi phí bảo trì</p>
           <p className="text-xl font-bold text-[#F59E0B] tabular-nums mt-0.5 truncate">
             {formatVND(summary.maintCost)}
@@ -808,9 +1112,9 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
         </div>
       </div>
 
-      {/* Filter Toolbar */}
+      {/* Filter Toolbar (compact 2-row lookup) */}
       <div className="zin-card p-3 sm:p-4 space-y-2.5 min-w-0">
-        {/* Row 1: 2 Searchable Comboboxes side-by-side (Tất cả tòa nhà | Tất cả phòng) */}
+        {/* Hàng 1: Combobox Tòa nhà + Combobox Phòng */}
         <div className="grid grid-cols-2 gap-2 min-w-0">
           <SearchableCombobox
             value={selectedBuildingId}
@@ -819,7 +1123,7 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
               setSelectedRoomId('all');
             }}
             options={buildingOptions}
-            allOptionLabel={`Tất cả tòa nhà (${buildingsInDistrict.length})`}
+            allOptionLabel={`Tất cả tòa nhà (${buildings.length})`}
             placeholder="Tất cả tòa nhà"
             ariaLabel="Chọn hoặc tìm tòa nhà"
             emptyText="Không tìm thấy tòa nhà"
@@ -836,201 +1140,251 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
           />
         </div>
 
-        {/* Row 2: Date Range Inputs side-by-side (Từ ngày | Đến ngày) */}
-        <div className="grid grid-cols-2 gap-2 min-w-0">
-          <div className="min-w-0">
-            <div className="flex items-center justify-between mb-1">
-              <label
-                htmlFor="hist-from-date"
-                className="block text-[11px] font-semibold text-slate-500"
-              >
-                Từ ngày
-              </label>
-              {fromDate && (
-                <button
-                  type="button"
-                  onClick={() => setFromDate('')}
-                  className="text-[10px] font-semibold text-[#0B8A93] hover:underline"
-                >
-                  Xóa
-                </button>
-              )}
-            </div>
+        {/* Hàng 2: Tìm kiếm nhanh (có ×) + cụm < / Kỳ / > */}
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              id="hist-from-date"
-              type="date"
-              value={fromDate}
-              max={toDate || undefined}
-              onChange={(e) => setFromDate(e.target.value)}
-              aria-label="Từ ngày"
-              className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-medium text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Tìm số phòng, tên khách, kỳ, nội dung, ghi chú..."
+              aria-label="Tìm kiếm nhanh lịch sử"
+              className="w-full min-w-0 h-[40px] pl-9 pr-9 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/60 focus:bg-white text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Xóa tìm kiếm"
+                className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 absolute right-1 top-1/2 -translate-y-1/2"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
-          <div className="min-w-0">
-            <div className="flex items-center justify-between mb-1">
-              <label
-                htmlFor="hist-to-date"
-                className="block text-[11px] font-semibold text-slate-500"
-              >
-                Đến ngày
-              </label>
-              {toDate && (
-                <button
-                  type="button"
-                  onClick={() => setToDate('')}
-                  className="text-[10px] font-semibold text-[#0B8A93] hover:underline"
-                >
-                  Xóa
-                </button>
-              )}
-            </div>
-            <input
-              id="hist-to-date"
-              type="date"
-              value={toDate}
-              min={fromDate || undefined}
-              onChange={(e) => setToDate(e.target.value)}
-              aria-label="Đến ngày"
-              className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-medium text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
-            />
-          </div>
-        </div>
-
-        {/* Quick Date-Range Shortcuts (unlimited history) */}
-        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-          {(() => {
-            const pad = (n: number) => String(n).padStart(2, '0');
-            const toIso = (d: Date) =>
-              `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-            const now = new Date();
-            const todayIso = toIso(now);
-            const thisMonthStart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
-            const prevMonthFirst = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-            const prevMonthLast = new Date(now.getFullYear(), now.getMonth(), 0);
-            const threeMonthsStartDate = new Date(now.getFullYear(), now.getMonth() - 2, 1);
-            const oneYearAgoDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 365);
-
-            const presets = [
-              { key: 'this_month', label: 'Tháng này', start: thisMonthStart, end: todayIso },
-              {
-                key: 'prev_month',
-                label: 'Tháng trước',
-                start: toIso(prevMonthFirst),
-                end: toIso(prevMonthLast),
-              },
-              {
-                key: '3_months',
-                label: '3 tháng',
-                start: toIso(threeMonthsStartDate),
-                end: todayIso,
-              },
-              {
-                key: '1_year',
-                label: '1 năm',
-                start: toIso(oneYearAgoDate),
-                end: todayIso,
-              },
-              { key: 'all_time', label: 'Tất cả', start: '', end: '' },
-            ];
-
-            return presets.map((p) => {
-              const isActive = fromDate === p.start && toDate === p.end;
-              return (
-                <button
-                  key={p.key}
-                  type="button"
-                  onClick={() => {
-                    setFromDate(p.start);
-                    setToDate(p.end);
-                  }}
-                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                    isActive
-                      ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
-                      : 'bg-white border-[#D9EFF1] text-slate-600 hover:bg-[#E6F7F8]/70 hover:text-[#0B8A93]'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              );
-            });
-          })()}
-        </div>
-
-        {/* Keyword search bar */}
-        <div className="relative min-w-0">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Tìm số phòng, tên khách, nội dung, ghi chú hỏng..."
-            className="w-full min-w-0 min-h-[40px] pl-9 pr-9 py-1.5 rounded-xl border border-[#D9EFF1] bg-[#F4FAFB]/60 focus:bg-white text-xs sm:text-sm focus:outline-none focus:border-[#0FA9B3]"
-          />
-          {searchQuery && (
+          {/* Cụm < / Kỳ / > (mốc >= 2027-01, có Tất cả kỳ) */}
+          <div className="inline-flex items-center gap-1 shrink-0 min-w-0">
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Xóa tìm kiếm"
-              className="w-8 h-8 flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-600 absolute right-1 top-1/2 -translate-y-1/2"
+              disabled={!prevPeriodKey}
+              onClick={() => {
+                if (prevPeriodKey) setSelectedPeriod(prevPeriodKey);
+              }}
+              title={
+                prevPeriodKey
+                  ? `Lùi về ${formatMonthVi(prevPeriodKey)}`
+                  : `Không có kỳ trước ${formatMonthVi(DEFAULT_MIN_REPORT_MONTH)}`
+              }
+              aria-label="Chuyển về kỳ trước"
+              className="h-[40px] w-[34px] rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#E6F7F8] disabled:opacity-35 disabled:cursor-not-allowed text-[#0F292E] inline-flex items-center justify-center shrink-0 transition-colors"
             >
-              <X className="w-4 h-4" />
+              <ChevronLeft className="w-4 h-4" />
             </button>
-          )}
+
+            <select
+              aria-label="Chọn kỳ lịch sử"
+              value={effectivePeriod}
+              onChange={(e) => setSelectedPeriod(e.target.value)}
+              className="h-[40px] flex-1 sm:flex-none min-w-[126px] px-2.5 rounded-xl border border-[#D9EFF1] bg-white text-xs sm:text-sm font-bold text-[#0F292E] tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+            >
+              <option value="all">Tất cả kỳ</option>
+              {availablePeriodsDesc.map((mk) => (
+                <option key={mk} value={mk}>
+                  {formatMonthVi(mk)}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              disabled={!nextPeriodKey}
+              onClick={() => {
+                if (nextPeriodKey) setSelectedPeriod(nextPeriodKey);
+              }}
+              title={
+                nextPeriodKey
+                  ? `Tiến tới ${formatMonthVi(nextPeriodKey)}`
+                  : 'Đang ở kỳ mới nhất'
+              }
+              aria-label="Chuyển sang kỳ tiếp theo"
+              className="h-[40px] w-[34px] rounded-xl border border-[#D9EFF1] bg-white hover:bg-[#E6F7F8] disabled:opacity-35 disabled:cursor-not-allowed text-[#0F292E] inline-flex items-center justify-center shrink-0 transition-colors"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
-        {buildings.length > 0 && (
-          <DistrictFilterBar
-            buildings={buildings}
-            selectedDistrict={selectedDistrict}
-            onSelectDistrict={(d) => {
-              setSelectedDistrict(d);
-              setSelectedBuildingId('all');
-              setSelectedRoomId('all');
-            }}
-            compact
-          />
-        )}
+        {/* Chip lọc loại nằm gọn riêng ở trên */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-1 border-t border-[#E6F2F3] min-w-0">
+          {(
+            [
+              { id: 'all', label: 'Tất cả', count: tabCounts.all },
+              { id: 'invoice', label: 'Hóa đơn', count: tabCounts.invoice },
+              { id: 'tenant', label: 'Khách thuê', count: tabCounts.tenant },
+              { id: 'contract_residence', label: 'HĐ & Tạm trú', count: tabCounts.contract_residence },
+              { id: 'maintenance', label: 'Bảo trì', count: tabCounts.maintenance },
+            ] as const
+          ).map((tab) => {
+            const active = typeFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setTypeFilter(tab.id)}
+                className={`min-h-[34px] px-3 py-1 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
+                  active
+                    ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                    : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
+                }`}
+              >
+                {tab.label} ({tab.count})
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
-        <div className="flex items-center justify-between gap-2 min-w-0 pt-0.5">
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 min-w-0 flex-1">
-            {(
-              [
-                { id: 'all', label: 'Tất cả', count: tabCounts.all },
-                { id: 'invoice', label: 'Hóa đơn', count: tabCounts.invoice },
-                { id: 'tenant', label: 'Khách thuê', count: tabCounts.tenant },
-                { id: 'contract_residence', label: 'HĐ & Tạm trú', count: tabCounts.contract_residence },
-                { id: 'maintenance', label: 'Bảo trì', count: tabCounts.maintenance },
-              ] as const
-            ).map((tab) => {
-              const active = typeFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setTypeFilter(tab.id)}
-                  className={`min-h-[36px] px-3.5 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors tabular-nums ${
-                    active
-                      ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
-                      : 'bg-white border-[#D9EFF1] text-slate-700 hover:bg-[#F4FAFB]'
-                  }`}
+      {/* Bulk Selection Bar */}
+      <BulkSelectionBar
+        selectedCount={selectedRecords.length}
+        subtitle="Xuất Excel đúng cột đang hiện hoặc xóa an toàn"
+        showSave={false}
+        showDelete={canDeleteHistory}
+        onClear={() => setSelectedKeys(new Set())}
+        onExportExcel={handleExportExcel}
+        onDeleteSelected={() => setBulkDeleteOpen(true)}
+      />
+
+      {/* Hàng thanh công cụ riêng ngay sát trên bảng/lưới */}
+      <div className="flex items-center justify-between gap-2 min-w-0">
+        <SelectAllToggleButton
+          allSelected={allSelected}
+          totalCount={filteredRecords.length}
+          selectedCount={selectedRecords.length}
+          onToggle={handleToggleAll}
+          label="Chọn tất cả"
+        />
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {viewMode === 'table' && (
+            <div ref={colPickerRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={showColPicker}
+                onClick={() => setShowColPicker((p) => !p)}
+                className={`h-[34px] sm:h-[36px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                  showColPicker || !isAllColsVisible
+                    ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                    : 'bg-white border-[#D9EFF1] hover:bg-[#F4FAFB] text-slate-700'
+                }`}
+              >
+                <Columns3 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
+                <span>Ẩn/hiện cột</span>
+                {!isAllColsVisible && (
+                  <span className="px-1.5 py-0.5 rounded-md bg-[#F59E0B]/15 text-[#92400E] text-[10px] font-bold tabular-nums leading-none">
+                    {visibleCountForRole}/{allowedColKeysForRole.length}
+                  </span>
+                )}
+              </button>
+
+              {showColPicker && (
+                <div
+                  role="dialog"
+                  aria-label="Chọn cột hiển thị lịch sử phòng"
+                  className="absolute right-0 top-full mt-1.5 z-40 w-[min(270px,calc(100vw-2rem))] rounded-xl border border-[#B2E5E8] bg-white shadow-xl p-3 space-y-2.5"
                 >
-                  {tab.label} ({tab.count})
-                </button>
-              );
-            })}
-          </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#0F292E]">
+                      Cột hiển thị ({visibleCountForRole}/{allowedColKeysForRole.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowColPicker(false)}
+                      aria-label="Đóng bảng chọn cột"
+                      className="w-6 h-6 rounded-md inline-flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyCols(compactColKeysForRole)}
+                      className={`min-h-[30px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                        isCompactActive
+                          ? 'bg-[#FEF3C7] border-[#F59E0B] text-[#92400E]'
+                          : 'bg-amber-50/50 border-amber-200 hover:bg-amber-50 text-amber-800'
+                      }`}
+                    >
+                      Gọn
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyCols(allowedColKeysForRole)}
+                      className={`min-h-[30px] px-2 py-1 rounded-lg border text-[11px] font-bold transition-colors ${
+                        isAllColsVisible
+                          ? 'bg-[#0FA9B3] border-[#0B8A93] text-white'
+                          : 'bg-[#E6F7F8]/60 border-[#B2E5E8] hover:bg-[#E6F7F8] text-[#0B8A93]'
+                      }`}
+                    >
+                      Hiện tất cả
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F4FAFB] border border-[#D9EFF1] text-[11px] text-slate-600">
+                    <Lock className="w-3 h-3 text-[#0FA9B3] shrink-0" />
+                    <span className="font-semibold text-[#0F292E]">Phòng · Tòa nhà</span>
+                    <span>luôn ghim trái</span>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-1">
+                    {columnDefsForRole.map((col) => {
+                      const active = visibleColsSet.has(col.key);
+                      return (
+                        <button
+                          key={col.key}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => toggleCol(col.key)}
+                          className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-2 text-left transition-colors ${
+                            active
+                              ? 'bg-[#E6F7F8] border-[#0FA9B3] text-[#0F292E]'
+                              : 'bg-white border-slate-200 text-slate-400 hover:text-slate-600'
+                          }`}
+                        >
+                          <span
+                            className={`w-3.5 h-3.5 rounded flex items-center justify-center shrink-0 border ${
+                              active
+                                ? 'bg-[#0FA9B3] border-[#0FA9B3] text-white'
+                                : 'bg-white border-slate-300'
+                            }`}
+                          >
+                            {active && <Check className="w-2.5 h-2.5" />}
+                          </span>
+                          <span className="truncate">{col.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <ViewModeIconToggle
             value={viewMode}
             onChange={setViewMode}
-            cardsLabel="Dạng thẻ"
-            tableLabel="Dạng bảng"
+            cardsLabel="Chế độ Ô"
+            tableLabel="Chế độ Lưới"
             ariaLabel="Chế độ hiển thị lịch sử phòng"
           />
         </div>
       </div>
 
-      {/* History List: Table or Cards */}
+      {/* History List: Table (Lưới) or Cards (Ô 2 cột cố định) */}
       {filteredRecords.length === 0 ? (
         <div className="zin-card p-10 text-center space-y-3">
           <History className="w-10 h-10 text-[#0FA9B3] mx-auto" />
@@ -1040,102 +1394,144 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
           <p className="text-sm text-slate-500 max-w-md mx-auto">
             {typeFilter === 'maintenance'
               ? 'Khi nghiệm thu hoàn thành báo cáo sự cố hoặc ghi nhận chi phí bảo trì, dữ liệu sẽ tự động hiển thị tại đây.'
-              : 'Khi chốt chỉ số điện nước, thu tiền phòng, hoàn thành tạm trú hoặc ghi nhận bảo trì, hệ thống sẽ tự động lưu vào đây.'}
+              : 'Thử chọn “Tất cả kỳ” hoặc đổi bộ lọc tòa nhà, phòng, từ khóa.'}
           </p>
         </div>
       ) : viewMode === 'table' ? (
-        /* Table View (internal horizontal scroll on mobile) */
-        <div className="zin-card overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[680px] text-left border-collapse">
-                <thead>
-                  <tr className="bg-[#F4FAFB] border-b border-[#D9EFF1] text-[11px] font-bold text-slate-500 uppercase tracking-wide">
-                    <th className="py-3 px-4 whitespace-nowrap">Phòng · Tòa nhà</th>
-                    <th className="py-3 px-4 whitespace-nowrap">
-                      {typeFilter === 'maintenance' ? 'Ngày nghiệm thu / Kỳ' : 'Ngày / Kỳ'}
+        /* Lưới View (table-fixed, sticky left, internal horizontal scroll) */
+        <div className="zin-card overflow-hidden min-w-0 max-w-full">
+          <div className="overflow-x-auto min-w-0 max-w-full">
+            <table className={`w-full table-fixed text-left border-collapse text-xs ${tableMinWidthClass}`}>
+              <colgroup>
+                <col className="w-[36px]" />
+                <col className="w-[150px]" />
+                {columnDefsForRole.map((col) =>
+                  visibleColsSet.has(col.key) ? (
+                    <col key={col.key} className={col.colClass} />
+                  ) : null
+                )}
+              </colgroup>
+              <thead className="sticky top-0 z-10 bg-[#0F292E] text-white">
+                <tr>
+                  <th className="sticky left-0 z-20 bg-[#0F292E] py-2.5 px-1.5 text-center border-r border-white/15">
+                    <ItemCheckbox
+                      checked={allSelected}
+                      onToggle={handleToggleAll}
+                      ariaLabel="Chọn tất cả bản ghi lịch sử"
+                    />
+                  </th>
+                  <th className="sticky left-[36px] z-20 bg-[#0F292E] py-2.5 px-2.5 font-bold border-r border-white/15 whitespace-nowrap">
+                    Phòng · Tòa nhà
+                  </th>
+                  {visibleColsSet.has('period') && (
+                    <th className="py-2.5 px-2.5 font-bold border-r border-white/15 whitespace-nowrap">
+                      {typeFilter === 'maintenance' ? 'Nghiệm thu / Kỳ' : 'Ngày / Kỳ'}
                     </th>
-                    <th className="py-3 px-4 whitespace-nowrap">Phân loại</th>
-                    <th className="py-3 px-4">
-                      {typeFilter === 'maintenance' ? 'Ghi chú hỏng gì & Chi tiết chi phí' : 'Chi tiết'}
+                  )}
+                  {visibleColsSet.has('type') && (
+                    <th className="py-2.5 px-2.5 font-bold border-r border-white/15 whitespace-nowrap">
+                      Phân loại
                     </th>
-                    <th className="py-3 px-4 text-right whitespace-nowrap">
-                      {typeFilter === 'maintenance' ? 'Tổng chi phí' : 'Số tiền / Trạng thái'}
+                  )}
+                  {visibleColsSet.has('detail') && (
+                    <th className="py-2.5 px-2.5 font-bold border-r border-white/15 whitespace-nowrap">
+                      {typeFilter === 'maintenance' ? 'Hỏng gì & Chi tiết' : 'Chi tiết'}
                     </th>
-                    {canDeleteHistory && (
-                      <th className="py-3 px-3 text-right whitespace-nowrap w-14">Xóa</th>
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {filteredRecords.map((entry) => {
-                    const meta = TYPE_META[entry.type] || TYPE_META.maintenance;
-                    const Icon = meta.icon;
-                    const bldName =
-                      buildingMap.get(entry.buildingId)?.name.replace('Zin Home — ', '') ||
-                      'Zin Home';
-                    const amount =
-                      entry.type === 'invoice'
-                        ? entry.totalAmount || 0
-                        : entry.type === 'maintenance'
-                          ? entry.maintenanceTotal || 0
-                          : entry.type === 'tenant'
-                            ? entry.totalAmount || 0
-                            : null;
+                  )}
+                  {visibleColsSet.has('amount') && (
+                    <th className="py-2.5 px-2.5 font-bold border-r border-white/15 text-right whitespace-nowrap">
+                      Số tiền / Trạng thái
+                    </th>
+                  )}
+                  {(canEditHistory || canDeleteHistory) && visibleColsSet.has('actions') && (
+                    <th className="py-2.5 px-2 font-bold text-center whitespace-nowrap">
+                      Thao tác
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E6F2F3] tabular-nums">
+                {filteredRecords.map((entry) => {
+                  const meta = TYPE_META[entry.type] || TYPE_META.maintenance;
+                  const Icon = meta.icon;
+                  const bldName =
+                    buildingMap.get(entry.buildingId)?.name.replace('Zin Home — ', '') ||
+                    'Zin Home';
+                  const amount =
+                    entry.type === 'invoice'
+                      ? entry.totalAmount || 0
+                      : entry.type === 'maintenance'
+                        ? entry.maintenanceTotal || 0
+                        : entry.type === 'tenant'
+                          ? entry.totalAmount || 0
+                          : null;
+                  const isSelected = selectedKeys.has(entry.key);
+                  const stickyBg = isSelected ? 'bg-[#E6F7F8]' : 'bg-white';
 
-                    return (
-                      <tr
-                        key={entry.key}
-                        onClick={() => setEditingEntryKey(entry.key)}
-                        className="transition-colors hover:bg-[#F4FAFB] cursor-pointer"
+                  return (
+                    <tr
+                      key={entry.key}
+                      onClick={() => setEditingEntryKey(entry.key)}
+                      className={`transition-colors cursor-pointer ${
+                        isSelected ? 'bg-[#E6F7F8]/60' : 'hover:bg-[#F4FAFB]'
+                      }`}
+                    >
+                      <td
+                        className={`sticky left-0 z-10 py-2.5 px-1.5 text-center border-r border-[#E6F2F3] ${stickyBg}`}
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        <td className="py-3 px-4 whitespace-nowrap">
-                          <p className="font-bold text-[#0F292E]">
-                            {entry.roomCode === 'Toàn tòa' ? 'Toàn tòa' : `Phòng ${entry.roomCode}`}
-                          </p>
-                          <p className="text-xs text-slate-500">{bldName}</p>
-                        </td>
-                        <td className="py-3 px-4 whitespace-nowrap tabular-nums">
-                          <p className="text-xs font-semibold text-[#0F292E]">
+                        <ItemCheckbox
+                          checked={isSelected}
+                          onToggle={() => handleToggleRow(entry.key)}
+                          ariaLabel={`Chọn ${meta.label} ${entry.roomCode}`}
+                        />
+                      </td>
+                      <td
+                        className={`sticky left-[36px] z-10 py-2.5 px-2.5 border-r border-[#E6F2F3] ${stickyBg}`}
+                      >
+                        <p className="font-bold text-[#0F292E] truncate">
+                          {entry.roomCode === 'Toàn tòa' ? 'Toàn tòa' : `Phòng ${entry.roomCode}`}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">{bldName}</p>
+                      </td>
+                      {visibleColsSet.has('period') && (
+                        <td className="py-2.5 px-2.5 border-r border-[#E6F2F3] whitespace-nowrap">
+                          <p className="font-semibold text-[#0F292E]">
                             {entry.monthKey ? formatMonthVi(entry.monthKey) : '—'}
                           </p>
                           <p className="text-[11px] text-slate-500">
                             {entry.occurredAt ? formatDateDDMMYY(entry.occurredAt) : '—'}
                           </p>
                         </td>
-                        <td className="py-3 px-4 whitespace-nowrap">
+                      )}
+                      {visibleColsSet.has('type') && (
+                        <td className="py-2.5 px-2.5 border-r border-[#E6F2F3] whitespace-nowrap">
                           <span
-                            className={`inline-flex items-center gap-1.5 text-xs font-semibold ${meta.textClass}`}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] font-semibold ${meta.badgeClass}`}
                           >
-                            <Icon className="w-3.5 h-3.5 shrink-0" />
-                            <span>{meta.label}</span>
+                            <Icon className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{meta.label}</span>
                           </span>
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-600 max-w-md tabular-nums">
+                      )}
+                      {visibleColsSet.has('detail') && (
+                        <td className="py-2.5 px-2.5 border-r border-[#E6F2F3] text-slate-600">
                           <p className="truncate font-medium text-[#0F292E]">
                             {describeEntry(entry)}
                           </p>
                           {entry.type === 'maintenance' && (
-                            <p className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                              <span>
-                                Vật tư: <strong className="text-slate-700">{formatVND(entry.materialCost || 0)}</strong>
-                              </span>
-                              <span>+</span>
-                              <span>
-                                Công: <strong className="text-slate-700">{formatVND(entry.laborCost || 0)}</strong>
-                              </span>
-                              <span>=</span>
-                              <strong className="text-[#0B8A93]">
-                                {formatVND(entry.maintenanceTotal || 0)}
-                              </strong>
-                              {entry.expenseSynced && (
-                                <span className="px-1.5 py-0.5 rounded bg-[#E6F7F8] text-[#0B8A93] text-[10px] font-semibold">
-                                  Đã trừ lợi nhuận {formatMonthVi(entry.monthKey)}
-                                </span>
-                              )}
+                            <p className="text-[10.5px] text-slate-500 mt-0.5 truncate">
+                              VT {formatVND(entry.materialCost || 0)} + Công{' '}
+                              {formatVND(entry.laborCost || 0)}
+                              {entry.expenseSynced
+                                ? ` · Đã trừ ${formatMonthVi(entry.monthKey)}`
+                                : ''}
                             </p>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap tabular-nums">
+                      )}
+                      {visibleColsSet.has('amount') && (
+                        <td className="py-2.5 px-2.5 border-r border-[#E6F2F3] text-right whitespace-nowrap">
                           {amount !== null ? (
                             <div>
                               <span
@@ -1149,7 +1545,7 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
                               </span>
                               {entry.type === 'invoice' && (
                                 <p
-                                  className={`text-[11px] font-semibold ${
+                                  className={`text-[10.5px] font-semibold ${
                                     entry.paymentStatus === 'paid'
                                       ? 'text-[#0FA9B3]'
                                       : entry.paymentStatus === 'debt'
@@ -1165,170 +1561,223 @@ export function RoomHistoryPage({ onOpenRoom: _onOpenRoom }: RoomHistoryPageProp
                                 </p>
                               )}
                               {entry.type === 'maintenance' && (
-                                <p className="text-[11px] font-semibold text-[#0B8A93]">
+                                <p className="text-[10.5px] font-semibold text-[#0B8A93]">
                                   Đã nghiệm thu
                                 </p>
                               )}
                             </div>
                           ) : (
-                            <span className="text-xs font-semibold text-[#0B8A93]">
+                            <span className="text-[11px] font-semibold text-[#0B8A93]">
                               Đã xử lý
                             </span>
                           )}
                         </td>
-                        {canDeleteHistory && (
-                          <td className="py-3 px-3 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleRequestDeleteEntry(entry);
-                              }}
-                              title="Xóa bản ghi lịch sử"
-                              aria-label="Xóa bản ghi lịch sử"
-                              className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-      ) : (
-        /* Cards View */
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 min-w-0">
-          {filteredRecords.map((entry) => {
-              const meta = TYPE_META[entry.type] || TYPE_META.maintenance;
-              const Icon = meta.icon;
-              const bldName =
-                buildingMap.get(entry.buildingId)?.name.replace('Zin Home — ', '') ||
-                'Zin Home';
-              const amount =
-                entry.type === 'invoice'
-                  ? entry.totalAmount || 0
-                  : entry.type === 'maintenance'
-                    ? entry.maintenanceTotal || 0
-                    : null;
-
-              return (
-                <article
-                  key={entry.key}
-                  onClick={() => setEditingEntryKey(entry.key)}
-                  className="w-full min-w-0 overflow-hidden text-left zin-card p-3.5 space-y-2 transition-colors cursor-pointer hover:border-[#0FA9B3]/70"
-                >
-                  <div className="flex items-start justify-between gap-2 min-w-0">
-                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                      <span
-                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${meta.iconBg}`}
-                      >
-                        <Icon className="w-4 h-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#0F292E] truncate">
-                          {entry.roomCode === 'Toàn tòa' ? 'Toàn tòa' : `Phòng ${entry.roomCode}`} ·{' '}
-                          {bldName}
-                        </p>
-                        <p className="text-xs text-slate-500 tabular-nums truncate">
-                          {meta.label} ·{' '}
-                          {entry.occurredAt
-                            ? formatDateDDMMYY(entry.occurredAt)
-                            : formatMonthVi(entry.monthKey)}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-start gap-2 shrink-0">
-                      {amount !== null && (
-                        <div className="text-right tabular-nums">
-                          <p
-                            className={`text-sm font-bold ${
-                              entry.type === 'maintenance'
-                                ? 'text-[#F59E0B]'
-                                : 'text-[#0FA9B3]'
-                            }`}
-                          >
-                            {formatVND(amount)}
-                          </p>
-                          {entry.type === 'invoice' && (
-                            <p
-                              className={`text-[11px] font-semibold ${
-                                entry.paymentStatus === 'paid'
-                                  ? 'text-[#0FA9B3]'
-                                  : entry.paymentStatus === 'debt'
-                                    ? 'text-rose-600'
-                                    : 'text-amber-700'
-                              }`}
-                            >
-                              {entry.paymentStatus === 'paid'
-                                ? 'Đã thu'
-                                : entry.paymentStatus === 'debt'
-                                  ? 'Còn nợ'
-                                  : 'Chưa thu'}
-                            </p>
-                          )}
-                          {entry.type === 'maintenance' && (
-                            <p className="text-[10px] font-semibold text-[#0B8A93]">
-                              Kỳ {formatMonthVi(entry.monthKey)}
-                            </p>
-                          )}
-                        </div>
                       )}
-
-                      {canDeleteHistory && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleRequestDeleteEntry(entry);
-                          }}
-                          title="Xóa bản ghi lịch sử"
-                          aria-label="Xóa bản ghi lịch sử"
-                          className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 transition-colors shrink-0"
+                      {(canEditHistory || canDeleteHistory) && visibleColsSet.has('actions') && (
+                        <td
+                          className="py-2 px-1.5 text-center whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                          <div className="inline-flex items-center gap-1">
+                            {canEditHistory && (
+                              <button
+                                type="button"
+                                onClick={() => setEditingEntryKey(entry.key)}
+                                title="Sửa bản ghi lịch sử"
+                                aria-label="Sửa bản ghi lịch sử"
+                                className="h-7 px-2 inline-flex items-center gap-1 rounded-lg border border-[#B2E5E8] bg-[#E6F7F8]/80 hover:bg-[#0FA9B3] text-[#0B8A93] hover:text-white text-[11px] font-bold transition-colors"
+                              >
+                                <Edit3 className="w-3 h-3 shrink-0" />
+                                <span>Sửa</span>
+                              </button>
+                            )}
+                            {canDeleteHistory && (
+                              <button
+                                type="button"
+                                onClick={() => handleRequestDeleteEntry(entry)}
+                                title="Xóa bản ghi lịch sử"
+                                aria-label="Xóa bản ghi lịch sử"
+                                className="h-7 w-7 inline-flex items-center justify-center rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
                       )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        /* Ô View: 2 thẻ/hàng cố định */
+        <div className="grid grid-cols-2 gap-2 min-w-0 max-w-full">
+          {filteredRecords.map((entry) => {
+            const meta = TYPE_META[entry.type] || TYPE_META.maintenance;
+            const bldName =
+              buildingMap.get(entry.buildingId)?.name.replace('Zin Home — ', '') ||
+              'Zin Home';
+            const amount =
+              entry.type === 'invoice'
+                ? entry.totalAmount || 0
+                : entry.type === 'maintenance'
+                  ? entry.maintenanceTotal || 0
+                  : null;
+            const isSelected = selectedKeys.has(entry.key);
+            const topStatusLabel =
+              entry.type === 'invoice'
+                ? entry.paymentStatus === 'paid'
+                  ? 'Đã thu'
+                  : entry.paymentStatus === 'debt'
+                    ? 'Còn nợ'
+                    : 'Chưa thu'
+                : meta.label;
+            const topStatusClass =
+              entry.type === 'invoice'
+                ? entry.paymentStatus === 'paid'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : entry.paymentStatus === 'debt'
+                    ? 'bg-rose-50 border-rose-200 text-rose-700'
+                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                : meta.badgeClass;
+
+            return (
+              <article
+                key={entry.key}
+                onClick={() => setEditingEntryKey(entry.key)}
+                className={`min-w-0 max-w-full overflow-hidden rounded-2xl border p-2.5 sm:p-3 flex flex-col gap-1.5 transition-colors cursor-pointer ${
+                  isSelected
+                    ? 'bg-[#E6F7F8]/60 border-[#0FA9B3] shadow-xs'
+                    : 'bg-white border-[#D9EFF1] hover:border-[#0FA9B3]/70'
+                }`}
+              >
+                {/* Top row: checkbox + title | status badge top-right */}
+                <div className="flex items-start justify-between gap-1.5 min-w-0">
+                  <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                    <span
+                      className="pt-0.5 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <ItemCheckbox
+                        checked={isSelected}
+                        onToggle={() => handleToggleRow(entry.key)}
+                        ariaLabel={`Chọn ${meta.label} ${entry.roomCode}`}
+                      />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs sm:text-sm font-bold text-[#0F292E] leading-tight truncate">
+                        {entry.roomCode === 'Toàn tòa' ? 'Toàn tòa' : `P.${entry.roomCode}`}
+                      </p>
+                      <p className="text-[10.5px] sm:text-[11px] text-slate-500 truncate leading-tight">
+                        {bldName}
+                      </p>
                     </div>
                   </div>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md border text-[9.5px] sm:text-[10px] font-bold whitespace-nowrap shrink-0 ${topStatusClass}`}
+                  >
+                    {topStatusLabel}
+                  </span>
+                </div>
 
-                  <p className="text-xs text-slate-700 leading-relaxed break-words tabular-nums">
-                    {entry.type === 'maintenance' && (
-                      <span className="font-semibold text-[#0B8A93]">Ghi chú hỏng gì: </span>
-                    )}
-                    {describeEntry(entry)}
-                  </p>
-
-                  {entry.type === 'maintenance' && (
-                    <div className="rounded-lg bg-[#F0FDFA] border border-[#B2E5E8]/80 px-2.5 py-1.5 text-[11px] text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-                      <span>
-                        Vật tư:{' '}
-                        <strong className="text-[#0F292E]">
-                          {formatVND(entry.materialCost || 0)}
-                        </strong>
-                      </span>
-                      <span>+</span>
-                      <span>
-                        Công:{' '}
-                        <strong className="text-[#0F292E]">
-                          {formatVND(entry.laborCost || 0)}
-                        </strong>
-                      </span>
-                      <span>=</span>
-                      <strong className="text-[#0B8A93]">
-                        {formatVND(entry.maintenanceTotal || 0)}
-                      </strong>
-                    </div>
+                {/* Period + Date (dd/mm/yy) + Amount */}
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] tabular-nums min-w-0">
+                  <span className="text-slate-500 truncate">
+                    {entry.monthKey ? formatMonthVi(entry.monthKey) : '—'} ·{' '}
+                    {entry.occurredAt ? formatDateDDMMYY(entry.occurredAt) : '—'}
+                  </span>
+                  {amount !== null && (
+                    <span
+                      className={`font-bold whitespace-nowrap ${
+                        entry.type === 'maintenance' ? 'text-[#F59E0B]' : 'text-[#0FA9B3]'
+                      }`}
+                    >
+                      {formatVND(amount)}
+                    </span>
                   )}
-                </article>
-              );
+                </div>
+
+                {/* Detail */}
+                <p className="text-[11px] text-slate-700 leading-snug line-clamp-2 break-words tabular-nums">
+                  {describeEntry(entry)}
+                </p>
+
+                {entry.type === 'maintenance' && (
+                  <p className="text-[10px] text-slate-500 bg-[#F0FDFA] border border-[#B2E5E8]/70 rounded-lg px-2 py-1 truncate tabular-nums">
+                    VT {formatVND(entry.materialCost || 0)} + Công{' '}
+                    {formatVND(entry.laborCost || 0)}
+                  </p>
+                )}
+
+                {/* Actions (Admin+) */}
+                {(canEditHistory || canDeleteHistory) && (
+                  <div
+                    className="mt-auto pt-1 flex items-center justify-end gap-1 border-t border-slate-100"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {canEditHistory && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingEntryKey(entry.key)}
+                        className="h-7 px-2 rounded-lg border border-[#B2E5E8] bg-[#E6F7F8]/80 hover:bg-[#0FA9B3] text-[#0B8A93] hover:text-white text-[10.5px] font-bold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                      >
+                        <Edit3 className="w-3 h-3 shrink-0" />
+                        <span>Sửa</span>
+                      </button>
+                    )}
+                    {canDeleteHistory && (
+                      <button
+                        type="button"
+                        onClick={() => handleRequestDeleteEntry(entry)}
+                        aria-label="Xóa bản ghi lịch sử"
+                        title="Xóa bản ghi lịch sử"
+                        className="h-7 w-7 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 inline-flex items-center justify-center transition-colors shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </article>
+            );
           })}
         </div>
       )}
+
+      {/* Safe Bulk Delete Modal (Admin+) */}
+      <BulkDeleteConfirmModal
+        open={bulkDeleteOpen && canDeleteHistory}
+        title="Xác nhận xóa lịch sử đã chọn"
+        entityLabel="mục"
+        items={selectedRecords.map((r) => {
+          const metaLabel = TYPE_META[r.type]?.label || 'Lịch sử';
+          const bName =
+            buildingMap.get(r.buildingId)?.name.replace('Zin Home — ', '') || 'Zin Home';
+          return {
+            id: r.key,
+            label: `${metaLabel} ${r.roomCode} ${r.monthKey ? formatMonthVi(r.monthKey) : ''}`.trim(),
+            sublabel: `${bName} · ${r.occurredAt ? formatDateDDMMYY(r.occurredAt) : '—'}`,
+          };
+        })}
+        note="Các bản ghi lịch sử (và khoản chi bảo trì liên kết nếu có) sẽ bị xóa vĩnh viễn khỏi Cloud Firestore."
+        onClose={() => setBulkDeleteOpen(false)}
+        onConfirm={async () => {
+          const res = await deleteHistoryEntriesBatch(
+            selectedRecords.map((r) => ({
+              sourceKind: r.sourceKind,
+              sourceId: r.sourceId,
+            }))
+          );
+          if (!res.ok) {
+            throw new Error(res.error || 'Không thể xóa các mục đã chọn.');
+          }
+          setSelectedKeys(new Set());
+          setBulkDeleteOpen(false);
+        }}
+      />
 
       {editingEntry && (
         <HistoryEditModal
