@@ -23,10 +23,12 @@ import {
   PieChart,
   Receipt,
   RefreshCw,
+  Rocket,
   RotateCcw,
   Settings2,
   ShieldCheck,
   TableProperties,
+  User,
   UserCircle2,
   Users,
   Wallet,
@@ -37,14 +39,17 @@ import {
 import {
   ACCOUNT_ROLE_META,
   NavTab,
+  canAccountManageShareholder2,
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
+  isShareholderRoleAccount,
   isTenantAccount,
 } from '../types';
 import { useStore } from '../context/StoreContext';
 import { ZinHomeBrandMark, ZinHomeWhiteIcon } from './ZinHomeBrandMark';
 import { UserAvatar } from './UserAvatar';
 import { useConfirmAction } from './ConfirmDeleteModal';
+import { PortalBottomNav } from './PortalBottomNav';
 import { scanSystemTodos } from '../lib/todoScanner';
 
 interface LayoutProps {
@@ -383,10 +388,38 @@ export function Layout({
   };
 
   const isTenantOnlyUser = isTenantAccount(activeAccount);
+  const isShareholderOnlyUser =
+    !isTenantOnlyUser && isShareholderRoleAccount(activeAccount);
+  const canShareholderManage2 =
+    isShareholderOnlyUser && canAccountManageShareholder2(activeAccount);
   const isSeoOnlyUser =
     !isTenantOnlyUser &&
+    !isShareholderOnlyUser &&
     isSeoRestrictedAccount(activeAccount, activePermissions);
-  const isMinimalPortalUser = isTenantOnlyUser || isSeoOnlyUser;
+  const isMinimalPortalUser =
+    isTenantOnlyUser || isShareholderOnlyUser || isSeoOnlyUser;
+
+  const shareholderNavItems = useMemo(
+    () =>
+      canShareholderManage2
+        ? [
+            { id: 'shareholder_portal' as NavTab, label: 'Báo cáo Góp vốn', shortLabel: 'Góp vốn', icon: PieChart },
+            { id: 'shareholder_projects' as NavTab, label: 'Dự án mới', shortLabel: 'Dự án', icon: Rocket },
+            {
+              id: 'shareholder_team' as NavTab,
+              label: activeAccount.role === 'shareholder' ? 'QL Cổ đông 1 & 2' : 'QL Cổ đông 2',
+              shortLabel: activeAccount.role === 'shareholder' ? 'Cổ đông' : 'Cổ đông 2',
+              icon: Users,
+            },
+            { id: 'profile' as NavTab, label: 'Tài khoản', shortLabel: 'Tài khoản', icon: UserCircle2 },
+          ]
+        : [
+            { id: 'shareholder_portal' as NavTab, label: 'Báo cáo Góp vốn', shortLabel: 'Góp vốn', icon: PieChart },
+            { id: 'shareholder_projects' as NavTab, label: 'Dự án mới', shortLabel: 'Dự án mới', icon: Rocket },
+            { id: 'profile' as NavTab, label: 'Tài khoản của tôi', shortLabel: 'Tài khoản', icon: UserCircle2 },
+          ],
+    [canShareholderManage2, activeAccount.role]
+  );
 
   const pendingMaintenanceCount = useMemo(
     () =>
@@ -985,7 +1018,15 @@ export function Layout({
           <header className="sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] px-3.5 sm:px-6 flex items-center justify-between gap-2">
             <button
               type="button"
-              onClick={() => onChangeTab(isTenantOnlyUser ? 'tenant_billing' : 'seo_portal')}
+              onClick={() =>
+                onChangeTab(
+                  isTenantOnlyUser
+                    ? 'tenant_billing'
+                    : isShareholderOnlyUser
+                      ? 'shareholder_portal'
+                      : 'seo_portal'
+                )
+              }
               className="flex items-center gap-2.5 min-w-0 text-left"
             >
               <div className="w-8 h-8 rounded-lg bg-white border border-[#B2E5E8] shadow-xs flex items-center justify-center shrink-0">
@@ -997,7 +1038,7 @@ export function Layout({
             </button>
 
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {!isTenantOnlyUser && (
+              {!isTenantOnlyUser && !isShareholderOnlyUser && (
                 <button
                   type="button"
                   onClick={() => onChangeTab(activeTab === 'profile' ? 'seo_portal' : 'profile')}
@@ -1074,6 +1115,35 @@ export function Layout({
             </nav>
           )}
 
+          {/* Desktop horizontal navigation bar strictly for Cổng Cổ đông */}
+          {isShareholderOnlyUser && (
+            <nav
+              aria-label="Điều hướng Cổng Cổ đông"
+              className="hidden md:flex sticky top-14 z-20 bg-white/95 backdrop-blur-md border-b border-[#D9EFF1] justify-center px-4 py-2"
+            >
+              <div className="flex items-center gap-2 max-w-3xl w-full justify-center">
+                {shareholderNavItems.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onChangeTab(item.id)}
+                      className={`min-h-[40px] px-4 py-2 rounded-xl text-sm inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-[#0FA9B3] text-white font-semibold shadow-xs'
+                          : 'text-slate-600 font-medium hover:bg-[#E6F7F8]/80 hover:text-[#0B8A93]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </nav>
+          )}
         </>
       ) : (
         !isOverviewTab && (
@@ -1132,7 +1202,7 @@ export function Layout({
       )}
 
       {/* Main Content Viewport */}
-      <main className={`flex-1 min-w-0 max-w-full overflow-x-clip ${isMinimalPortalUser ? 'pb-28 md:pb-12' : 'pb-28 md:pb-10'}`}>
+      <main className={`flex-1 min-w-0 max-w-full overflow-x-clip ${isShareholderOnlyUser ? 'pb-20 md:pb-12' : isMinimalPortalUser ? 'pb-28 md:pb-12' : 'pb-28 md:pb-10'}`}>
         <div
           className={
             isOverviewTab
@@ -1202,40 +1272,109 @@ export function Layout({
 
       {/* Mobile Fixed 3-Slot Bottom Navigation strictly for tenant accounts */}
       {isTenantOnlyUser && (
+        <PortalBottomNav<NavTab>
+          ariaLabel="Thanh điều hướng khách thuê"
+          mobileOnly
+          scrollToTop
+          activeId={activeTab}
+          onSelect={onChangeTab}
+          items={[
+            { id: 'tenant_billing', label: 'Tiền phòng', icon: Receipt },
+            { id: 'maintenance_reports', label: 'Bảo trì', icon: Wrench },
+            { id: 'profile', label: 'Tài khoản của tôi', icon: UserCircle2 },
+          ]}
+        />
+      )}
+
+      {/* Mobile Fixed 3-Slot Bottom Navigation strictly for Cổng Cổ đông */}
+      {isShareholderOnlyUser && (
         <nav
-          aria-label="Thanh điều hướng khách thuê"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#D9EFF1] shadow-[0_-4px_20px_rgba(15,41,46,0.06)] pb-safe"
+          aria-label="Thanh điều hướng Cổng Cổ đông"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/80 shadow-[0_-4px_16px_rgba(15,41,46,0.06)] pb-safe"
         >
-          <div className="grid grid-cols-3 h-16 px-2">
-            {(
-              [
-                { id: 'tenant_billing' as NavTab, label: 'Tiền phòng', icon: Receipt },
-                { id: 'maintenance_reports' as NavTab, label: 'Bảo trì', icon: Wrench },
-                { id: 'profile' as NavTab, label: 'Tài khoản của tôi', icon: UserCircle2 },
-              ]
-            ).map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onChangeTab(item.id)}
-                  className={`flex flex-col items-center justify-center gap-1 h-full min-h-[44px] px-1 transition-colors ${
-                    active ? 'text-[#0FA9B3]' : 'text-slate-500 hover:text-[#0B8A93]'
+          <div className="grid grid-cols-3 items-end h-14 px-1">
+            {/* Slot 1: Dự án mới */}
+            <button
+              type="button"
+              onClick={() => {
+                onChangeTab('shareholder_projects');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              aria-current={activeTab === 'shareholder_projects' ? 'page' : undefined}
+              className={`relative flex flex-col items-center justify-center gap-0.5 h-14 min-w-0 px-1 transition-colors ${
+                activeTab === 'shareholder_projects'
+                  ? 'text-[#0FA9B3]'
+                  : 'text-slate-500 hover:text-[#0B8A93]'
+              }`}
+            >
+              <Building2
+                className={`w-5 h-5 shrink-0 ${
+                  activeTab === 'shareholder_projects' ? 'stroke-[2.15]' : 'stroke-[1.75]'
+                }`}
+              />
+              <span
+                className={`text-[11px] leading-none whitespace-nowrap truncate max-w-full ${
+                  activeTab === 'shareholder_projects' ? 'font-bold' : 'font-medium'
+                }`}
+              >
+                Dự án mới
+              </span>
+            </button>
+
+            {/* Slot 2: Tổng quan (Compact borderless rounded-full #0FA9B3 center button) */}
+            <div className="relative flex flex-col items-center justify-end h-14 pb-1 min-w-0 overflow-visible">
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeTab('shareholder_portal');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                aria-label="Tổng quan"
+                aria-current={activeTab === 'shareholder_portal' ? 'page' : undefined}
+                className="group flex flex-col items-center justify-end focus:outline-none min-w-0"
+              >
+                <span
+                  className={`-mt-3 w-11 h-11 rounded-full bg-gradient-to-br from-[#14BCC6] via-[#0FA9B3] to-[#0B8A93] flex items-center justify-center transition-transform active:scale-95 ${
+                    activeTab === 'shareholder_portal'
+                      ? 'shadow-[0_6px_18px_rgba(15,169,179,0.42)] ring-2 ring-[#0FA9B3]/25'
+                      : 'shadow-[0_4px_14px_rgba(15,169,179,0.3)]'
                   }`}
                 >
-                  <Icon className={`w-5 h-5 ${active ? 'stroke-[2.25]' : 'stroke-[1.8]'}`} />
-                  <span
-                    className={`text-[11px] leading-none whitespace-nowrap truncate max-w-full ${
-                      active ? 'font-bold' : 'font-medium'
-                    }`}
-                  >
-                    {item.label}
-                  </span>
-                </button>
-              );
-            })}
+                  <ZinHomeWhiteIcon className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] leading-none mt-1 whitespace-nowrap font-bold text-[#0FA9B3]">
+                  Tổng quan
+                </span>
+              </button>
+            </div>
+
+            {/* Slot 3: Tài khoản */}
+            <button
+              type="button"
+              onClick={() => {
+                onChangeTab('profile');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              aria-current={activeTab === 'profile' ? 'page' : undefined}
+              className={`relative flex flex-col items-center justify-center gap-0.5 h-14 min-w-0 px-1 transition-colors ${
+                activeTab === 'profile'
+                  ? 'text-[#0FA9B3]'
+                  : 'text-slate-500 hover:text-[#0B8A93]'
+              }`}
+            >
+              <User
+                className={`w-5 h-5 shrink-0 ${
+                  activeTab === 'profile' ? 'stroke-[2.15]' : 'stroke-[1.75]'
+                }`}
+              />
+              <span
+                className={`text-[11px] leading-none whitespace-nowrap truncate max-w-full ${
+                  activeTab === 'profile' ? 'font-bold' : 'font-medium'
+                }`}
+              >
+                Tài khoản
+              </span>
+            </button>
           </div>
         </nav>
       )}

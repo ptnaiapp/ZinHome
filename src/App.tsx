@@ -20,6 +20,7 @@ import { DocumentArchivePage } from './pages/DocumentArchivePage';
 import { SeoPortalPage } from './pages/SeoPortalPage';
 import { CashflowReportPage } from './pages/CashflowReportPage';
 import { ShareholdersPage } from './pages/ShareholdersPage';
+import { ShareholderPortalPage } from './pages/ShareholderPortalPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { RoomModalTab } from './components/RoomActionModal';
@@ -27,8 +28,10 @@ import {
   ACCOUNT_ROLE_META,
   NavTab,
   ResidenceOpenTarget,
+  canAccountManageShareholder2,
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
+  isShareholderRoleAccount,
   isTenantAccount,
   resolveAccountPortalKind,
 } from './types';
@@ -64,23 +67,35 @@ function MainAppContent() {
   const wasAuthenticatedRef = useRef(isAuthenticated);
 
   // Strict ordered role routing:
-  // 1. super_admin / admin -> full management
-  // 2. tenant              -> mandatory Tenant Portal (3 tabs)
-  // 3. seo_leader / seo    -> SEO Portal only
-  // 4. staff/manager/acct  -> permitted management tabs
+  // 1. super_admin / admin                          -> full management
+  // 2. tenant                                       -> mandatory Tenant Portal (3 tabs)
+  // 3. shareholder / shareholder_1 / shareholder_2  -> mandatory Cổng Cổ đông (3 or 4 tabs, BEFORE SEO!)
+  // 4. seo_leader / seo / viewer                    -> SEO Portal only
+  // 5. staff/manager/acct                           -> permitted management tabs
   const portalKind = useMemo(
     () => resolveAccountPortalKind(activeAccount, activePermissions),
     [activeAccount, activePermissions]
   );
 
   const isTenantLocked = portalKind === 'tenant' || isTenantAccount(activeAccount);
+  const isShareholderLocked =
+    !isTenantLocked &&
+    (portalKind === 'shareholder' || isShareholderRoleAccount(activeAccount));
+  const canManageSh2 =
+    isShareholderLocked && canAccountManageShareholder2(activeAccount);
   const isSeoLocked =
     !isTenantLocked &&
+    !isShareholderLocked &&
     (portalKind === 'seo' || isSeoRestrictedAccount(activeAccount, activePermissions));
 
   const permittedTabs = useMemo<NavTab[]>(() => {
     if (isTenantLocked) {
       return ['tenant_billing', 'maintenance_reports', 'profile'];
+    }
+    if (isShareholderLocked) {
+      return canManageSh2
+        ? ['shareholder_portal', 'shareholder_projects', 'shareholder_team', 'profile']
+        : ['shareholder_portal', 'shareholder_projects', 'profile'];
     }
     if (isSeoLocked) {
       return ['seo_portal', 'profile'];
@@ -141,7 +156,7 @@ function MainAppContent() {
     }
     tabs.push('profile');
     return tabs;
-  }, [isTenantLocked, isSeoLocked, activePermissions, activeAccount, canAccessShareholders]);
+  }, [isTenantLocked, isShareholderLocked, canManageSh2, isSeoLocked, activePermissions, activeAccount, canAccessShareholders]);
 
   // Reset active tab cleanly when user logs out (or session ends)
   useEffect(() => {
@@ -151,7 +166,7 @@ function MainAppContent() {
     wasAuthenticatedRef.current = isAuthenticated;
   }, [isAuthenticated]);
 
-  // Hard-lock tenant accounts into 3 allowed tabs and SEO accounts into seo_portal + profile
+  // Hard-lock tenant, shareholder, and SEO accounts into their dedicated portals
   useEffect(() => {
     if (authLoading || !isAuthenticated || !accountResolved) return;
     if (isTenantLocked) {
@@ -165,6 +180,19 @@ function MainAppContent() {
       updatePersistedNavState({ tab: allowedTenantTab });
       return;
     }
+    if (isShareholderLocked) {
+      const allowedShTab: NavTab =
+        activeTab === 'shareholder_projects' ||
+        activeTab === 'profile' ||
+        (canManageSh2 && activeTab === 'shareholder_team')
+          ? activeTab
+          : 'shareholder_portal';
+      if (activeTab !== allowedShTab) {
+        setActiveTab(allowedShTab);
+      }
+      updatePersistedNavState({ tab: allowedShTab });
+      return;
+    }
     if (isSeoLocked) {
       const allowedSeoTab: NavTab = activeTab === 'profile' ? 'profile' : 'seo_portal';
       if (activeTab !== allowedSeoTab) {
@@ -172,7 +200,7 @@ function MainAppContent() {
       }
       updatePersistedNavState({ tab: allowedSeoTab });
     }
-  }, [authLoading, isAuthenticated, accountResolved, isTenantLocked, isSeoLocked, activeTab]);
+  }, [authLoading, isAuthenticated, accountResolved, isTenantLocked, isShareholderLocked, canManageSh2, isSeoLocked, activeTab]);
 
   // Enforce permittedTabs and sync URL after authentication & permissions finish loading
   useEffect(() => {
@@ -188,6 +216,20 @@ function MainAppContent() {
         setActiveTab(allowedTenantTab);
       }
       updatePersistedNavState({ tab: allowedTenantTab });
+      return;
+    }
+
+    if (isShareholderLocked) {
+      const allowedShTab: NavTab =
+        activeTab === 'shareholder_projects' ||
+        activeTab === 'profile' ||
+        (canManageSh2 && activeTab === 'shareholder_team')
+          ? activeTab
+          : 'shareholder_portal';
+      if (activeTab !== allowedShTab) {
+        setActiveTab(allowedShTab);
+      }
+      updatePersistedNavState({ tab: allowedShTab });
       return;
     }
 
@@ -219,6 +261,8 @@ function MainAppContent() {
     accountResolved,
     loadingData,
     isTenantLocked,
+    isShareholderLocked,
+    canManageSh2,
     isSeoLocked,
     permittedTabs,
     activeTab,
@@ -236,6 +280,17 @@ function MainAppContent() {
         updatePersistedNavState({ tab: targetTenantTab });
         return;
       }
+      if (isShareholderLocked) {
+        const targetShTab: NavTab =
+          nextTab === 'shareholder_projects' ||
+          nextTab === 'profile' ||
+          (canManageSh2 && nextTab === 'shareholder_team')
+            ? nextTab
+            : 'shareholder_portal';
+        setActiveTab(targetShTab);
+        updatePersistedNavState({ tab: targetShTab });
+        return;
+      }
       if (isSeoLocked) {
         const targetSeoTab: NavTab = nextTab === 'profile' ? 'profile' : 'seo_portal';
         setActiveTab(targetSeoTab);
@@ -249,7 +304,7 @@ function MainAppContent() {
       setActiveTab(nextTab);
       updatePersistedNavState({ tab: nextTab });
     },
-    [isTenantLocked, isSeoLocked, permittedTabs]
+    [isTenantLocked, isShareholderLocked, canManageSh2, isSeoLocked, permittedTabs]
   );
 
   if (authLoading || (isAuthenticated && !accountResolved)) {
@@ -359,15 +414,21 @@ function MainAppContent() {
     ? activeTab === 'maintenance_reports' || activeTab === 'profile'
       ? activeTab
       : 'tenant_billing'
-    : isSeoLocked
-      ? activeTab === 'profile'
-        ? 'profile'
-        : 'seo_portal'
-      : activeTab === 'shareholders'
-        ? 'shareholders'
-        : permittedTabs.includes(activeTab)
-          ? activeTab
-          : permittedTabs[0] || 'profile';
+    : isShareholderLocked
+      ? activeTab === 'shareholder_projects' ||
+        activeTab === 'profile' ||
+        (canManageSh2 && activeTab === 'shareholder_team')
+        ? activeTab
+        : 'shareholder_portal'
+      : isSeoLocked
+        ? activeTab === 'profile'
+          ? 'profile'
+          : 'seo_portal'
+        : activeTab === 'shareholders'
+          ? 'shareholders'
+          : permittedTabs.includes(activeTab)
+            ? activeTab
+            : permittedTabs[0] || 'profile';
 
   return (
     <Layout
@@ -399,7 +460,16 @@ function MainAppContent() {
         </div>
       ) : (
         <>
-          {!isTenantLocked && !isSeoLocked && effectiveTab === 'overview' && activePermissions.overview.view && (
+          {isShareholderLocked && effectiveTab === 'shareholder_portal' && (
+            <ShareholderPortalPage view="report" />
+          )}
+          {isShareholderLocked && effectiveTab === 'shareholder_projects' && (
+            <ShareholderPortalPage view="projects" />
+          )}
+          {isShareholderLocked && effectiveTab === 'shareholder_team' && canManageSh2 && (
+            <ShareholderPortalPage view="team" />
+          )}
+          {!isTenantLocked && !isShareholderLocked && !isSeoLocked && effectiveTab === 'overview' && activePermissions.overview.view && (
             <OverviewPage
               onNavigate={handleSelectTab}
               onOpenResidence={handleOpenResidence}
@@ -499,7 +569,7 @@ function MainAppContent() {
             !isSeoLocked &&
             effectiveTab === 'cashflow_report' &&
             permittedTabs.includes('cashflow_report') && <CashflowReportPage />}
-          {!isTenantLocked && !isSeoLocked && effectiveTab === 'shareholders' && (
+          {!isTenantLocked && !isShareholderLocked && !isSeoLocked && effectiveTab === 'shareholders' && (
             <ShareholdersPage
               onBackOverview={
                 permittedTabs.includes('overview') ? () => handleSelectTab('overview') : undefined
@@ -507,6 +577,7 @@ function MainAppContent() {
             />
           )}
           {!isTenantLocked &&
+            !isShareholderLocked &&
             !isSeoLocked &&
             effectiveTab === 'accounts' &&
             isAdminOrSuperAdmin(activeAccount) &&
@@ -516,12 +587,18 @@ function MainAppContent() {
               onBack={
                 isTenantLocked
                   ? () => handleSelectTab('tenant_billing')
-                  : isSeoLocked
-                    ? () => handleSelectTab('seo_portal')
-                    : undefined
+                  : isShareholderLocked
+                    ? () => handleSelectTab('shareholder_portal')
+                    : isSeoLocked
+                      ? () => handleSelectTab('seo_portal')
+                      : undefined
               }
               backLabel={
-                isTenantLocked ? 'Quay lại Tiền phòng' : 'Quay lại Thông tin SEO'
+                isTenantLocked
+                  ? 'Quay lại Tiền phòng'
+                  : isShareholderLocked
+                    ? 'Quay lại Cổng Cổ đông'
+                    : 'Quay lại Thông tin SEO'
               }
             />
           )}

@@ -47,9 +47,12 @@ import {
   isAdminOrSuperAdmin,
   isBuildingArchived,
   isSuperAdminAccount,
+  formatDateDdMmYy,
+  getBuildingBillingPeriodRange,
   normalizeBillingDay,
   normalizeBuildingFloors,
   normalizeBuildingRentCycles,
+  normalizeHandoverDate,
   normalizeMonthKey,
   normalizePeriodUnlockDay,
 } from '../types';
@@ -208,6 +211,7 @@ export function BuildingDetailModal({
   const [draft, setDraft] = useState<Building>(() => ({
     ...building,
     district: getEffectiveBuildingDistrict(building),
+    handoverDate: normalizeHandoverDate(building.handoverDate),
     effectiveFromMonth: getBuildingEffectiveFromMonth(building),
     periodUnlockDay: normalizePeriodUnlockDay(building.periodUnlockDay),
     freeVehiclesPerRoom: building.freeVehiclesPerRoom ?? 0,
@@ -246,16 +250,19 @@ export function BuildingDetailModal({
       floors: liveBuilding.floors ?? null,
       totalFloors: liveBuilding.totalFloors,
       defaultBillingDay: normalizeBillingDay(liveBuilding.defaultBillingDay ?? 5),
+      handoverDate: normalizeHandoverDate(liveBuilding.handoverDate) || '',
       effectiveFromMonth: getBuildingEffectiveFromMonth(liveBuilding),
     })
   );
   useEffect(() => {
     const incomingBillingDay = normalizeBillingDay(liveBuilding.defaultBillingDay ?? 5);
+    const incomingHandoverDate = normalizeHandoverDate(liveBuilding.handoverDate);
     const incomingEffectiveMonth = getBuildingEffectiveFromMonth(liveBuilding);
     const incomingSig = JSON.stringify({
       floors: liveBuilding.floors ?? null,
       totalFloors: liveBuilding.totalFloors,
       defaultBillingDay: incomingBillingDay,
+      handoverDate: incomingHandoverDate || '',
       effectiveFromMonth: incomingEffectiveMonth,
     });
     if (incomingSig === lastSyncedStructureRef.current) return;
@@ -265,6 +272,7 @@ export function BuildingDetailModal({
       floors: liveBuilding.floors,
       totalFloors: liveBuilding.totalFloors,
       defaultBillingDay: incomingBillingDay,
+      handoverDate: incomingHandoverDate,
       effectiveFromMonth: incomingEffectiveMonth,
       freeVehiclesPerRoom: liveBuilding.freeVehiclesPerRoom ?? prev.freeVehiclesPerRoom,
       vehicleFee: liveBuilding.vehicleFee ?? liveBuilding.defaultParkingFee ?? prev.vehicleFee,
@@ -278,6 +286,7 @@ export function BuildingDetailModal({
     liveBuilding.floors,
     liveBuilding.totalFloors,
     liveBuilding.defaultBillingDay,
+    liveBuilding.handoverDate,
     liveBuilding.effectiveFromMonth,
     liveBuilding.freeVehiclesPerRoom,
     liveBuilding.vehicleFee,
@@ -526,8 +535,11 @@ export function BuildingDetailModal({
               ...draft,
               totalFloors: parsedFloors,
               defaultBillingDay: parsedBillingDay,
+              handoverDate: normalizeHandoverDate(draft.handoverDate),
               effectiveFromMonth:
-                normalizeMonthKey(draft.effectiveFromMonth) || getBuildingEffectiveFromMonth(draft),
+                normalizeHandoverDate(draft.handoverDate)?.slice(0, 7) ||
+                normalizeMonthKey(draft.effectiveFromMonth) ||
+                getBuildingEffectiveFromMonth(draft),
               periodUnlockDay: normalizePeriodUnlockDay(draft.periodUnlockDay),
               floors: nextFloors,
               district: nextDistrict,
@@ -557,8 +569,11 @@ export function BuildingDetailModal({
         ...draft,
         totalFloors: parsedFloors,
         defaultBillingDay: parsedBillingDay,
+        handoverDate: normalizeHandoverDate(draft.handoverDate),
         effectiveFromMonth:
-          normalizeMonthKey(draft.effectiveFromMonth) || getBuildingEffectiveFromMonth(draft),
+          normalizeHandoverDate(draft.handoverDate)?.slice(0, 7) ||
+          normalizeMonthKey(draft.effectiveFromMonth) ||
+          getBuildingEffectiveFromMonth(draft),
         periodUnlockDay: normalizePeriodUnlockDay(draft.periodUnlockDay),
         floors: nextFloors,
         district: nextDistrict,
@@ -1512,59 +1527,127 @@ export function BuildingDetailModal({
                   })()}
                 </div>
                 <div className="sm:col-span-2 min-w-0">
-                  <div className="rounded-xl border border-[#D9EFF1] bg-[#F6FBFB] px-3 py-2.5 space-y-2 min-w-0">
-                    <div className="grid grid-cols-2 gap-2 min-w-0">
+                  <div className="rounded-xl border border-[#D9EFF1] bg-[#F6FBFB] px-3 py-2.5 space-y-2.5 min-w-0">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
                       <div className="min-w-0">
-                        <label
-                          htmlFor="bld-effective-from-month"
-                          className="block text-xs font-semibold text-slate-700 mb-1 truncate"
-                        >
-                          Áp dụng Thu – Chi từ kỳ
-                        </label>
+                        <div className="flex items-center justify-between gap-1.5 mb-1">
+                          <label
+                            htmlFor="bld-handover-date"
+                            className="block text-xs font-semibold text-slate-700 truncate"
+                          >
+                            Ngày nhận bàn giao / Bắt đầu vận hành
+                          </label>
+                          {normalizeHandoverDate(draft.handoverDate) && (
+                            <span className="text-[10px] font-bold text-[#0B8A93] bg-[#E6F7F8] px-1.5 py-0.5 rounded tabular-nums shrink-0">
+                              {formatDateDdMmYy(draft.handoverDate)}
+                            </span>
+                          )}
+                        </div>
                         <input
-                          id="bld-effective-from-month"
-                          type="month"
+                          id="bld-handover-date"
+                          type="date"
                           disabled={!canEdit}
-                          value={getBuildingEffectiveFromMonth(draft)}
+                          value={normalizeHandoverDate(draft.handoverDate) || ''}
                           onChange={(e) => {
-                            const mk = normalizeMonthKey(e.target.value);
-                            if (mk) {
-                              setDraft((prev) => ({ ...prev, effectiveFromMonth: mk }));
-                            }
-                          }}
-                          className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#B2E5E8] bg-white text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums disabled:bg-slate-100 focus:outline-none focus:border-[#0FA9B3]"
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <label
-                          htmlFor="bld-period-unlock-day"
-                          className="block text-xs font-semibold text-slate-700 mb-1 truncate"
-                        >
-                          Ngày mở kỳ kế tiếp
-                        </label>
-                        <input
-                          id="bld-period-unlock-day"
-                          type="number"
-                          min={1}
-                          max={28}
-                          disabled={!canEdit}
-                          value={normalizePeriodUnlockDay(draft.periodUnlockDay)}
-                          onChange={(e) => {
+                            const val = normalizeHandoverDate(e.target.value);
                             setDraft((prev) => ({
                               ...prev,
-                              periodUnlockDay: normalizePeriodUnlockDay(e.target.value),
+                              handoverDate: val,
+                              effectiveFromMonth: val ? val.slice(0, 7) : prev.effectiveFromMonth,
                             }));
                           }}
                           className="w-full min-w-0 min-h-[40px] px-2.5 py-1.5 rounded-xl border border-[#B2E5E8] bg-white text-xs sm:text-sm font-semibold text-[#0F292E] tabular-nums disabled:bg-slate-100 focus:outline-none focus:border-[#0FA9B3]"
                         />
                       </div>
+                      <div className="grid grid-cols-2 gap-2 min-w-0">
+                        <div className="min-w-0">
+                          <label
+                            htmlFor="bld-effective-from-month"
+                            className="block text-xs font-semibold text-slate-700 mb-1 truncate"
+                          >
+                            Từ kỳ thu
+                          </label>
+                          <input
+                            id="bld-effective-from-month"
+                            type="month"
+                            disabled={!canEdit || Boolean(normalizeHandoverDate(draft.handoverDate))}
+                            value={getBuildingEffectiveFromMonth(draft)}
+                            onChange={(e) => {
+                              const mk = normalizeMonthKey(e.target.value);
+                              if (mk) {
+                                setDraft((prev) => ({ ...prev, effectiveFromMonth: mk }));
+                              }
+                            }}
+                            className="w-full min-w-0 min-h-[40px] px-2 py-1.5 rounded-xl border border-[#B2E5E8] bg-white text-xs font-semibold text-[#0F292E] tabular-nums disabled:bg-slate-100 focus:outline-none focus:border-[#0FA9B3]"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <label
+                            htmlFor="bld-period-unlock-day"
+                            className="block text-xs font-semibold text-slate-700 mb-1 truncate"
+                          >
+                            Mở kỳ kế
+                          </label>
+                          <input
+                            id="bld-period-unlock-day"
+                            type="number"
+                            min={1}
+                            max={28}
+                            disabled={!canEdit}
+                            value={normalizePeriodUnlockDay(draft.periodUnlockDay)}
+                            onChange={(e) => {
+                              setDraft((prev) => ({
+                                ...prev,
+                                periodUnlockDay: normalizePeriodUnlockDay(e.target.value),
+                              }));
+                            }}
+                            className="w-full min-w-0 min-h-[40px] px-2 py-1.5 rounded-xl border border-[#B2E5E8] bg-white text-xs font-semibold text-[#0F292E] tabular-nums disabled:bg-slate-100 focus:outline-none focus:border-[#0FA9B3]"
+                          />
+                        </div>
+                      </div>
                     </div>
-                    <p className="text-[11px] text-slate-600 leading-snug min-w-0">
-                      Trước mốc hiệu lực hiển thị <strong>0 ₫</strong> (
-                      <span className="font-semibold text-[#92400E]">Chưa đến kỳ thu</span>). Kỳ
-                      kế tiếp chỉ tự mở từ <strong>ngày {normalizePeriodUnlockDay(draft.periodUnlockDay)}</strong>{' '}
-                      của tháng trước; bấm đổi tháng không tự tạo dữ liệu mới.
-                    </p>
+                    {(() => {
+                      const hd = normalizeHandoverDate(draft.handoverDate);
+                      const billingDay = normalizeBillingDay(
+                        Number(billingDayInput) || draft.defaultBillingDay || 5
+                      );
+                      if (hd) {
+                        const firstMk = hd.slice(0, 7);
+                        const firstRange = getBuildingBillingPeriodRange(
+                          { ...draft, handoverDate: hd, defaultBillingDay: billingDay },
+                          firstMk
+                        );
+                        const [fy, fm] = firstMk.split('-').map(Number);
+                        const nextD = new Date(fy, fm, 1);
+                        const nextMk = `${nextD.getFullYear()}-${String(nextD.getMonth() + 1).padStart(2, '0')}`;
+                        const nextRange = getBuildingBillingPeriodRange(
+                          { ...draft, handoverDate: hd, defaultBillingDay: billingDay },
+                          nextMk
+                        );
+                        return (
+                          <p className="text-[11px] text-slate-600 leading-snug min-w-0">
+                            Trước <strong className="tabular-nums">{formatDateDdMmYy(hd)}</strong> tính{' '}
+                            <strong>0 ₫</strong>. Tháng đầu{' '}
+                            <strong className="text-[#0B8A93] tabular-nums">
+                              T{firstMk.slice(5, 7)}/{firstMk.slice(0, 4)}
+                            </strong>
+                            : <strong className="tabular-nums">{firstRange.labelVi}</strong>. Từ{' '}
+                            <strong className="tabular-nums">
+                              T{nextMk.slice(5, 7)}/{nextMk.slice(0, 4)}
+                            </strong>
+                            : theo ngày thu <strong>{billingDay}</strong> ({nextRange.labelVi}). Kỳ tương lai chưa có phát sinh sẽ không tự tính lỗ ảo.
+                          </p>
+                        );
+                      }
+                      return (
+                        <p className="text-[11px] text-slate-600 leading-snug min-w-0">
+                          Trước mốc hiệu lực hiển thị <strong>0 ₫</strong> (
+                          <span className="font-semibold text-[#92400E]">Chưa đến kỳ thu</span>). Kỳ
+                          tương lai chưa tới ngày bắt đầu hoặc chưa có phát sinh thực tế sẽ hiển thị{' '}
+                          <strong>Chưa tới kỳ</strong> và không tự tính lỗ ảo.
+                        </p>
+                      );
+                    })()}
                   </div>
                 </div>
                 <div className="sm:col-span-2">

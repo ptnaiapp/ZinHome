@@ -42,6 +42,9 @@ export type NavTab =
   | 'seo_portal'
   | 'cashflow_report'
   | 'shareholders'
+  | 'shareholder_portal'
+  | 'shareholder_projects'
+  | 'shareholder_team'
   | 'accounts'
   | 'profile'
   | 'tenant_billing'
@@ -64,6 +67,9 @@ export type AccountRole =
   | 'seo_leader'
   | 'seo'
   | 'viewer'
+  | 'shareholder'
+  | 'shareholder_1'
+  | 'shareholder_2'
   | 'tenant';
 export type AccountStatus = 'active' | 'locked';
 export type BuildingScopeMode = 'all' | 'specific';
@@ -155,6 +161,42 @@ export interface StaffAccount {
   bankName?: string;
   bankAccountNumber?: string;
   bankAccountHolder?: string;
+  canManageShareholder2?: boolean;
+  canManageSubShareholders?: boolean;
+  paybackSchedule?: Shareholder2PaybackSchedule;
+  shareholder2Schedule?: Shareholder2PaybackSchedule;
+}
+
+export interface Shareholder2ScheduleInstallment {
+  index: number;
+  months: number;
+  percent: number;
+  expectedDate: string;
+  principalAmount: number;
+}
+
+export interface Shareholder2PayoutRecord {
+  id: string;
+  kind: 'principal' | 'interest';
+  installmentIndex?: number;
+  label: string;
+  dueDate: string;
+  amount: number;
+  percent?: number;
+  months?: number;
+  status: 'paid' | 'pending';
+  paidAt?: string;
+}
+
+export interface Shareholder2PaybackSchedule {
+  totalCapital: number;
+  monthlyInterestPct: number;
+  startDate: string;
+  installmentCount: number;
+  interestOnRemainingPrincipal: boolean;
+  installments: Shareholder2ScheduleInstallment[];
+  payoutLedger: Shareholder2PayoutRecord[];
+  updatedAt?: string;
 }
 
 export interface RoomMember {
@@ -220,6 +262,7 @@ export interface Building {
   district?: string;
   totalFloors: number;
   defaultBillingDay?: number;
+  handoverDate?: string;
   effectiveFromMonth?: string;
   periodUnlockDay?: number;
   unlockedMonths?: string[];
@@ -808,11 +851,259 @@ export function normalizeUnlockedMonths(raw: unknown): string[] {
   return Array.from(set).sort();
 }
 
+export function normalizeHandoverDate(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return undefined;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return undefined;
+  const check = new Date(y, m - 1, d);
+  if (
+    check.getFullYear() !== y ||
+    check.getMonth() !== m - 1 ||
+    check.getDate() !== d
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 export function getBuildingEffectiveFromMonth(
-  building?: Pick<Building, 'effectiveFromMonth'> | null
+  building?: Pick<Building, 'effectiveFromMonth' | 'handoverDate'> | null
 ): string {
+  const handover = normalizeHandoverDate(building?.handoverDate);
+  if (handover) return handover.slice(0, 7);
   const valid = normalizeMonthKey(building?.effectiveFromMonth);
   return valid || DEFAULT_MIN_REPORT_MONTH;
+}
+
+export interface BuildingBillingPeriodRange {
+  monthKey: string;
+  handoverDate: string;
+  effectiveFromMonth: string;
+  billingDay: number;
+  startIso: string;
+  endIso: string;
+  isBeforeHandover: boolean;
+  isFirstHandoverMonth: boolean;
+  labelVi: string;
+}
+
+/**
+ * Standard billing period per building:
+ * - Before handover month (or effectiveFromMonth): inactive (0 đ).
+ * - First handover month (when handoverDate is set): handoverDate -> last day of that month.
+ * - Month 2+ (or when no handoverDate is set): billing cycle starting on defaultBillingDay of monthKey
+ *   through the day before defaultBillingDay of the following month (or end of month if billingDay === 1).
+ */
+export function getBuildingBillingPeriodRange(
+  building: Pick<Building, 'handoverDate' | 'effectiveFromMonth' | 'defaultBillingDay'> | null | undefined,
+  monthKey: string
+): BuildingBillingPeriodRange {
+  const handoverDate = normalizeHandoverDate(building?.handoverDate) || '';
+  const effectiveFromMonth = getBuildingEffectiveFromMonth(building);
+  const billingDay = normalizeBillingDay(building?.defaultBillingDay ?? 5);
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(monthKey);
+  if (!match) {
+    return {
+      monthKey,
+      handoverDate,
+      effectiveFromMonth,
+      billingDay,
+      startIso: '',
+      endIso: '',
+      isBeforeHandover: false,
+      isFirstHandoverMonth: false,
+      labelVi: '',
+    };
+  }
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const mm = String(m).padStart(2, '0');
+  const lastDayIso = `${y}-${mm}-${String(daysInMonth).padStart(2, '0')}`;
+
+  if (monthKey < effectiveFromMonth) {
+    return {
+      monthKey,
+      handoverDate,
+      effectiveFromMonth,
+      billingDay,
+      startIso: '',
+      endIso: '',
+      isBeforeHandover: true,
+      isFirstHandoverMonth: false,
+      labelVi: handoverDate ? 'Chưa đến ngày nhận bàn giao' : 'Chưa đến kỳ thu',
+    };
+  }
+
+  if (handoverDate && monthKey === handoverDate.slice(0, 7)) {
+    return {
+      monthKey,
+      handoverDate,
+      effectiveFromMonth,
+      billingDay,
+      startIso: handoverDate,
+      endIso: lastDayIso,
+      isBeforeHandover: false,
+      isFirstHandoverMonth: true,
+      labelVi: `${formatDateDdMmYy(handoverDate)} – ${formatDateDdMmYy(lastDayIso)}`,
+    };
+  }
+
+  const startDay = Math.min(billingDay, daysInMonth);
+  const startIso = `${y}-${mm}-${String(startDay).padStart(2, '0')}`;
+  let endIso = lastDayIso;
+  if (billingDay > 1) {
+    const nextDate = new Date(y, m, 1);
+    const ny = nextDate.getFullYear();
+    const nm = nextDate.getMonth() + 1;
+    const daysInNext = new Date(ny, nm, 0).getDate();
+    const nextCycleDay = Math.min(billingDay, daysInNext);
+    const endDate = new Date(ny, nm - 1, nextCycleDay - 1);
+    endIso = `${endDate.getFullYear()}-${String(endDate.getMonth() + 1).padStart(2, '0')}-${String(
+      endDate.getDate()
+    ).padStart(2, '0')}`;
+  }
+  return {
+    monthKey,
+    handoverDate,
+    effectiveFromMonth,
+    billingDay,
+    startIso,
+    endIso,
+    isBeforeHandover: false,
+    isFirstHandoverMonth: false,
+    labelVi: `${formatDateDdMmYy(startIso)} – ${formatDateDdMmYy(endIso)}`,
+  };
+}
+
+export interface BuildingPeriodActivityInfo {
+  isActive: boolean;
+  handoverDate: string;
+  effectiveFromMonth: string;
+  periodMonthKey: string;
+  reason: 'active' | 'before_handover' | 'future_unstarted';
+  labelVi: string;
+}
+
+/**
+ * Single source of truth determining whether a building is active in a given period ('YYYY-MM' or 'YYYY-MM-DD').
+ * - Before handoverDate month (or effectiveFromMonth): inactive (thu = 0, chi = 0, lợi nhuận = 0).
+ * - If period is a full date strictly before handoverDate: inactive.
+ * - If period is the handover month and today is strictly before handoverDate: inactive (not yet handed over).
+ * - If period is strictly after today's operating start month (future unstarted period): inactive.
+ */
+export function getBuildingPeriodActivityInfo(
+  building:
+    | Pick<Building, 'handoverDate' | 'effectiveFromMonth' | 'defaultBillingDay' | 'periodUnlockDay' | 'unlockedMonths'>
+    | null
+    | undefined,
+  period: string,
+  todayIsoRaw?: string
+): BuildingPeriodActivityInfo {
+  const handoverDate = normalizeHandoverDate(building?.handoverDate) || '';
+  const effectiveFromMonth = getBuildingEffectiveFromMonth(building);
+  const trimmed = String(period || '').trim();
+  const periodMonthKey = trimmed.slice(0, 7);
+  const periodDateIso = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : '';
+  const todayIso =
+    todayIsoRaw && /^\d{4}-\d{2}-\d{2}$/.test(todayIsoRaw) ? todayIsoRaw : getLocalTodayIso();
+
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodMonthKey)) {
+    return {
+      isActive: true,
+      handoverDate,
+      effectiveFromMonth,
+      periodMonthKey,
+      reason: 'active',
+      labelVi: '',
+    };
+  }
+
+  // Strictly before explicit handoverDate (date or month)
+  if (handoverDate) {
+    if (periodDateIso && periodDateIso < handoverDate) {
+      return {
+        isActive: false,
+        handoverDate,
+        effectiveFromMonth,
+        periodMonthKey,
+        reason: 'before_handover',
+        labelVi: `Bàn giao ${formatDateDdMmYy(handoverDate)}`,
+      };
+    }
+    if (periodMonthKey < handoverDate.slice(0, 7)) {
+      return {
+        isActive: false,
+        handoverDate,
+        effectiveFromMonth,
+        periodMonthKey,
+        reason: 'before_handover',
+        labelVi: `Bàn giao ${formatDateDdMmYy(handoverDate)}`,
+      };
+    }
+    if (periodMonthKey === handoverDate.slice(0, 7) && todayIso < handoverDate) {
+      return {
+        isActive: false,
+        handoverDate,
+        effectiveFromMonth,
+        periodMonthKey,
+        reason: 'future_unstarted',
+        labelVi: `Bàn giao ${formatDateDdMmYy(handoverDate)}`,
+      };
+    }
+  }
+
+  // Strictly before effectiveFromMonth
+  if (periodMonthKey < effectiveFromMonth) {
+    return {
+      isActive: false,
+      handoverDate,
+      effectiveFromMonth,
+      periodMonthKey,
+      reason: 'before_handover',
+      labelVi: 'Chưa đến kỳ thu',
+    };
+  }
+
+  // Future billing cycle check (allow baseline DEFAULT_MIN_REPORT_MONTH if no future handoverDate is set)
+  const range = getBuildingBillingPeriodRange(building, periodMonthKey);
+  const isBaselineWithoutHandover =
+    periodMonthKey === DEFAULT_MIN_REPORT_MONTH && !handoverDate;
+  if (!isBaselineWithoutHandover && range.startIso && todayIso < range.startIso) {
+    return {
+      isActive: false,
+      handoverDate,
+      effectiveFromMonth,
+      periodMonthKey,
+      reason: 'future_unstarted',
+      labelVi: `Chưa tới kỳ (${formatDateDdMmYy(range.startIso)})`,
+    };
+  }
+
+  return {
+    isActive: true,
+    handoverDate,
+    effectiveFromMonth,
+    periodMonthKey,
+    reason: 'active',
+    labelVi: range.labelVi,
+  };
+}
+
+export function isBuildingActiveInPeriod(
+  building:
+    | Pick<Building, 'handoverDate' | 'effectiveFromMonth' | 'defaultBillingDay' | 'periodUnlockDay' | 'unlockedMonths'>
+    | null
+    | undefined,
+  period: string,
+  todayIsoRaw?: string
+): boolean {
+  return getBuildingPeriodActivityInfo(building, period, todayIsoRaw).isActive;
 }
 
 export function getLocalTodayIso(): string {
@@ -879,9 +1170,15 @@ export function getPeriodUnlockInfo(
 
 export interface BuildingPeriodLockStatus {
   effectiveFromMonth: string;
+  handoverDate: string;
+  periodStartIso: string;
+  periodEndIso: string;
+  periodLabelVi: string;
+  isFirstHandoverMonth: boolean;
   isBeforeEffectiveMonth: boolean;
   isEarlyUnlocked: boolean;
   isPeriodLocked: boolean;
+  isFutureUnstarted: boolean;
   hasRecordedDocs: boolean;
   unlockDay: number;
   unlockDateIso: string;
@@ -891,23 +1188,35 @@ export interface BuildingPeriodLockStatus {
 }
 
 export function getBuildingPeriodLockStatus(
-  building: Pick<Building, 'id' | 'effectiveFromMonth' | 'periodUnlockDay' | 'unlockedMonths'>,
+  building: Pick<
+    Building,
+    'id' | 'effectiveFromMonth' | 'periodUnlockDay' | 'unlockedMonths' | 'handoverDate' | 'defaultBillingDay'
+  >,
   monthKey: string,
   hasRecordedDocs: boolean,
   todayIsoRaw?: string
 ): BuildingPeriodLockStatus {
-  const effectiveFromMonth = getBuildingEffectiveFromMonth(building);
+  const todayIso =
+    todayIsoRaw && /^\d{4}-\d{2}-\d{2}$/.test(todayIsoRaw) ? todayIsoRaw : getLocalTodayIso();
+  const periodRange = getBuildingBillingPeriodRange(building, monthKey);
+  const effectiveFromMonth = periodRange.effectiveFromMonth;
   const isValidMonth = /^\d{4}-\d{2}$/.test(monthKey);
-  const unlockInfo = getPeriodUnlockInfo(monthKey, building.periodUnlockDay, todayIsoRaw);
+  const unlockInfo = getPeriodUnlockInfo(monthKey, building.periodUnlockDay, todayIso);
   const isEarlyUnlocked = Boolean(
     isValidMonth && Array.isArray(building.unlockedMonths) && building.unlockedMonths.includes(monthKey)
   );
   if (!isValidMonth) {
     return {
       effectiveFromMonth,
+      handoverDate: periodRange.handoverDate,
+      periodStartIso: '',
+      periodEndIso: '',
+      periodLabelVi: '',
+      isFirstHandoverMonth: false,
       isBeforeEffectiveMonth: false,
       isEarlyUnlocked: false,
       isPeriodLocked: false,
+      isFutureUnstarted: false,
       hasRecordedDocs,
       unlockDay: unlockInfo.unlockDay,
       unlockDateIso: unlockInfo.unlockDateIso,
@@ -919,36 +1228,56 @@ export function getBuildingPeriodLockStatus(
   if (monthKey < effectiveFromMonth) {
     return {
       effectiveFromMonth,
+      handoverDate: periodRange.handoverDate,
+      periodStartIso: '',
+      periodEndIso: '',
+      periodLabelVi: periodRange.labelVi,
+      isFirstHandoverMonth: false,
       isBeforeEffectiveMonth: true,
       isEarlyUnlocked: false,
       isPeriodLocked: false,
+      isFutureUnstarted: true,
       hasRecordedDocs,
       unlockDay: unlockInfo.unlockDay,
       unlockDateIso: unlockInfo.unlockDateIso,
       unlockDisplayVi: unlockInfo.unlockDisplayVi,
       monthLabelShort: unlockInfo.monthLabelShort,
-      lockedLabel: 'Chưa đến kỳ thu',
+      lockedLabel: periodRange.handoverDate
+        ? `Chưa đến ngày nhận bàn giao (${formatDateDdMmYy(periodRange.handoverDate)})`
+        : 'Chưa đến kỳ thu',
     };
   }
-  // Baseline opening month ('2027-01') stays readable/active for buildings effective on '2027-01'
-  const isBaselineMonth = monthKey === DEFAULT_MIN_REPORT_MONTH;
+  // Future unstarted period check: if today is strictly before the period start date
+  const isFutureUnstarted = Boolean(periodRange.startIso && todayIso < periodRange.startIso);
+  // Baseline opening month ('2027-01') stays readable/active for buildings without a future handoverDate
+  const isBaselineMonth = monthKey === DEFAULT_MIN_REPORT_MONTH && !periodRange.handoverDate;
   const isPeriodLocked =
     !isBaselineMonth &&
     !hasRecordedDocs &&
     !isEarlyUnlocked &&
-    !unlockInfo.isUnlockDayReached;
+    (isFutureUnstarted || !unlockInfo.isUnlockDayReached);
   return {
     effectiveFromMonth,
+    handoverDate: periodRange.handoverDate,
+    periodStartIso: periodRange.startIso,
+    periodEndIso: periodRange.endIso,
+    periodLabelVi: periodRange.labelVi,
+    isFirstHandoverMonth: periodRange.isFirstHandoverMonth,
     isBeforeEffectiveMonth: false,
     isEarlyUnlocked,
     isPeriodLocked,
+    isFutureUnstarted,
     hasRecordedDocs,
     unlockDay: unlockInfo.unlockDay,
     unlockDateIso: unlockInfo.unlockDateIso,
     unlockDisplayVi: unlockInfo.unlockDisplayVi,
     monthLabelShort: unlockInfo.monthLabelShort,
     lockedLabel: isPeriodLocked
-      ? `Chưa mở kỳ ${unlockInfo.monthLabelShort} (mở từ ${unlockInfo.unlockDisplayVi})`
+      ? periodRange.isFirstHandoverMonth && periodRange.handoverDate
+        ? `Chưa tới kỳ (bàn giao ${formatDateDdMmYy(periodRange.handoverDate)})`
+        : isFutureUnstarted && periodRange.startIso
+          ? `Chưa tới kỳ (bắt đầu ${formatDateDdMmYy(periodRange.startIso)})`
+          : `Chưa tới kỳ ${unlockInfo.monthLabelShort} (mở từ ${unlockInfo.unlockDisplayVi})`
       : '',
   };
 }
@@ -956,6 +1285,7 @@ export function getBuildingPeriodLockStatus(
 export interface BuildingShareholder {
   id: string;
   userId: string;
+  shareholderId?: string;
   fullName: string;
   username: string;
   contributedAmount: number;
@@ -2037,10 +2367,10 @@ export const ACCOUNT_ROLE_META: Record<
   }
 > = {
   super_admin: {
-    label: 'Super Admin (Chủ hệ thống)',
-    shortLabel: 'Super Admin',
-    description: 'Quyền tối cao toàn hệ thống: cấp và quản lý Admin cùng toàn bộ người dùng, bảo vệ bất khả xâm phạm.',
-    badgeClass: 'bg-gradient-to-r from-[#E6F7F8] to-[#FEF3C7] text-[#0B8A93] border-[#0FA9B3]/60',
+    label: 'Quản trị viên',
+    shortLabel: 'Quản trị viên',
+    description: 'Quản trị toàn bộ hệ thống và tài khoản người dùng.',
+    badgeClass: 'bg-[#E6F7F8] text-[#0B8A93] border-[#B2E5E8]',
   },
   admin: {
     label: 'Admin (Quản trị viên)',
@@ -2083,6 +2413,24 @@ export const ACCOUNT_ROLE_META: Record<
     shortLabel: 'CTV SEO',
     description: 'Tự động khóa cứng trang Thông tin SEO theo phạm vi tòa nhà được cấp, ẩn toàn bộ dữ liệu nội bộ.',
     badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+  shareholder: {
+    label: 'Cổ đông',
+    shortLabel: 'Cổ đông',
+    description: 'Nhóm cổ đông gốc / đồng sáng lập. Tự động vào Cổng Cổ đông (Báo cáo Góp vốn, Dự án mới, Tài khoản của tôi).',
+    badgeClass: 'bg-[#E6F7F8] text-[#0B8A93] border-[#0FA9B3]/50',
+  },
+  shareholder_1: {
+    label: 'Cổ đông 1',
+    shortLabel: 'Cổ đông 1',
+    description: 'Nhóm cổ đông tiếp theo. Chỉ xem vốn & lãi cá nhân; Admin có thể bật quyền quản lý tài khoản Cổ đông 2.',
+    badgeClass: 'bg-teal-50 text-teal-800 border-teal-200',
+  },
+  shareholder_2: {
+    label: 'Cổ đông 2',
+    shortLabel: 'Cổ đông 2',
+    description: 'Nhóm cổ đông tuyến sau. Chỉ truy cập Cổng Cổ đông để xem đúng vốn góp & lợi nhuận của bản thân.',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
   },
   tenant: {
     label: 'Người thuê phòng',
@@ -2189,6 +2537,9 @@ export function getDefaultPermissionsForRole(role: AccountRole): AccountPermissi
         seo: { view: true },
         accounts: { manage: false },
       };
+    case 'shareholder':
+    case 'shareholder_1':
+    case 'shareholder_2':
     case 'tenant':
       return {
         overview: { view: false, viewProfitAndExpenses: false },
@@ -2382,12 +2733,67 @@ export function isSeoTeamLeader(
   return account?.role === 'seo_leader';
 }
 
-export type AccountPortalKind = 'admin' | 'tenant' | 'seo' | 'staff';
+export const SHAREHOLDER_ROLES: readonly AccountRole[] = [
+  'shareholder',
+  'shareholder_1',
+  'shareholder_2',
+];
+
+export function isShareholderRole(role?: string | null): boolean {
+  return role === 'shareholder' || role === 'shareholder_1' || role === 'shareholder_2';
+}
+
+export function isShareholderRoleAccount(
+  account?: Pick<StaffAccount, 'id' | 'role' | 'username' | 'isSuperAdmin'> | null
+): boolean {
+  if (!account) return false;
+  if (isAdminOrSuperAdmin(account)) return false;
+  return isShareholderRole(account.role);
+}
+
+export function canAccountManageSubShareholders(
+  account?: Pick<
+    StaffAccount,
+    'id' | 'role' | 'username' | 'isSuperAdmin' | 'canManageSubShareholders'
+  > | null
+): boolean {
+  if (!account) return false;
+  if (isAdminOrSuperAdmin(account)) return true;
+  return account.role === 'shareholder' && account.canManageSubShareholders === true;
+}
+
+export function getAllowedManagedShareholderRoles(
+  account?: Pick<
+    StaffAccount,
+    'id' | 'role' | 'username' | 'isSuperAdmin' | 'canManageShareholder2' | 'canManageSubShareholders'
+  > | null
+): Array<'shareholder_1' | 'shareholder_2'> {
+  if (!account) return [];
+  if (isAdminOrSuperAdmin(account)) return ['shareholder_1', 'shareholder_2'];
+  if (account.role === 'shareholder' && account.canManageSubShareholders === true) {
+    return ['shareholder_1', 'shareholder_2'];
+  }
+  if (account.role === 'shareholder_1' && account.canManageShareholder2 === true) {
+    return ['shareholder_2'];
+  }
+  return [];
+}
+
+export function canAccountManageShareholder2(
+  account?: Pick<
+    StaffAccount,
+    'id' | 'role' | 'username' | 'isSuperAdmin' | 'canManageShareholder2' | 'canManageSubShareholders'
+  > | null
+): boolean {
+  return getAllowedManagedShareholderRoles(account).length > 0;
+}
+
+export type AccountPortalKind = 'admin' | 'tenant' | 'shareholder' | 'seo' | 'staff';
 
 /**
  * Detects tenant accounts robustly — including legacy/corrupted Firestore docs
  * whose `role` was blank or accidentally saved as `viewer` / `seo` / `seo_member`.
- * Never coerces explicit admin/manager/accountant/staff/seo_leader roles.
+ * Never coerces explicit admin/manager/accountant/staff/seo_leader/shareholder roles.
  */
 export function hasTenantAccountMarkers(
   account?: {
@@ -2418,6 +2824,10 @@ export function hasTenantAccountMarkers(
     foldedRole === 'staff' ||
     foldedRole === 'seo_leader' ||
     foldedRole === 'seo leader' ||
+    foldedRole === 'shareholder' ||
+    foldedRole === 'shareholder_1' ||
+    foldedRole === 'shareholder_2' ||
+    foldedRole.includes('co dong') ||
     foldedRole.includes('truong nhom seo')
   ) {
     return false;
@@ -2474,6 +2884,7 @@ export function isTenantAccount(
 ): boolean {
   if (!account) return false;
   if (account.role === 'tenant') return true;
+  if (isShareholderRole(account.role)) return false;
   return hasTenantAccountMarkers(account);
 }
 
@@ -2495,6 +2906,7 @@ export function isSeoRestrictedAccount(
   if (!account) return false;
   if (isAdminOrSuperAdmin(account)) return false;
   if (isTenantAccount(account)) return false;
+  if (isShareholderRoleAccount(account)) return false;
   if (account.role === 'seo_leader' || account.role === 'seo' || account.role === 'viewer') {
     return true;
   }
@@ -2507,10 +2919,11 @@ export function isSeoRestrictedAccount(
 
 /**
  * Strict ordered role-routing classifier (never uses catch-all `else -> seo`):
- *  1. super_admin / admin -> 'admin'
- *  2. tenant              -> 'tenant' (locked Tenant Portal: Tiền phòng, Bảo trì, Tài khoản)
- *  3. seo_leader / seo    -> 'seo'    (locked SEO Portal)
- *  4. manager/staff/acct  -> 'staff'
+ *  1. super_admin / admin                          -> 'admin'
+ *  2. tenant                                       -> 'tenant'      (locked Tenant Portal: 3 tabs)
+ *  3. shareholder / shareholder_1 / shareholder_2  -> 'shareholder' (locked Cổng Cổ đông — strictly BEFORE SEO!)
+ *  4. seo_leader / seo / viewer                    -> 'seo'         (locked SEO Portal)
+ *  5. manager / staff / accountant                 -> 'staff'
  */
 export function resolveAccountPortalKind(
   account?: StaffAccount | null,
@@ -2519,6 +2932,7 @@ export function resolveAccountPortalKind(
   if (!account) return 'staff';
   if (isAdminOrSuperAdmin(account)) return 'admin';
   if (isTenantAccount(account)) return 'tenant';
+  if (isShareholderRoleAccount(account)) return 'shareholder';
   if (isSeoRestrictedAccount(account, permissions)) return 'seo';
   return 'staff';
 }
@@ -4045,18 +4459,197 @@ export function sumShareholderCashflowEntries(
   return { totalExpense, totalIncome, expenseByCategory };
 }
 
+export type ShareholderMatchableUser = Pick<StaffAccount, 'id' | 'username' | 'fullName'>;
+
+export interface ShareholderMatchOptions {
+  allUsers?: ReadonlyArray<ShareholderMatchableUser>;
+}
+
+function normalizeShareholderMatchText(value?: string | null): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFC');
+}
+
+function isUsableLinkedUserId(value?: string | null): boolean {
+  const trimmed = String(value || '').trim();
+  return Boolean(trimmed) && !trimmed.startsWith('unlinked_');
+}
+
+/**
+ * Canonical resolver: maps a BuildingShareholder record to the single unambiguous StaffAccount.
+ * Priority:
+ *  1. Exact userId / legacy shareholderId match.
+ *  2. If userId is missing, `unlinked_*`, or orphaned (not found in users), exact normalized username (unique).
+ *  3. Exact normalized fullName (unique, strict equality — never substring/fuzzy).
+ */
+export function resolveShareholderUserAccount<T extends ShareholderMatchableUser>(
+  sh?: Partial<Pick<BuildingShareholder, 'userId' | 'shareholderId' | 'username' | 'fullName'>> | null,
+  users?: ReadonlyArray<T>
+): T | undefined {
+  if (!sh || !users || users.length === 0) return undefined;
+
+  const rawUserId = String(sh.userId || '').trim();
+  const rawLegacyId = String(sh.shareholderId || '').trim();
+
+  if (isUsableLinkedUserId(rawUserId)) {
+    const exactById = users.find((u) => u.id === rawUserId);
+    if (exactById) return exactById;
+  }
+  if (isUsableLinkedUserId(rawLegacyId)) {
+    const exactByLegacy = users.find((u) => u.id === rawLegacyId);
+    if (exactByLegacy) return exactByLegacy;
+  }
+
+  const targetUsername = normalizeShareholderMatchText(sh.username);
+  if (targetUsername) {
+    const byUsername = users.filter(
+      (u) => normalizeShareholderMatchText(u.username) === targetUsername
+    );
+    if (byUsername.length === 1) return byUsername[0];
+  }
+
+  const targetFullName = normalizeShareholderMatchText(sh.fullName);
+  if (targetFullName) {
+    const byName = users.filter(
+      (u) => normalizeShareholderMatchText(u.fullName) === targetFullName
+    );
+    if (byName.length === 1) return byName[0];
+  }
+
+  return undefined;
+}
+
+/**
+ * Single canonical matcher shared across ShareholdersPage, AccountsPage, ShareholderPortalPage, and StoreContext.
+ * Never cross-matches a record whose valid userId already points to a different existing user.
+ */
+export function matchShareholderToUser(
+  sh?: Partial<Pick<BuildingShareholder, 'userId' | 'shareholderId' | 'username' | 'fullName'>> | null,
+  user?: ShareholderMatchableUser | null,
+  options?: ShareholderMatchOptions
+): boolean {
+  if (!sh || !user) return false;
+  const uid = String(user.id || '').trim();
+  const rawUserId = String(sh.userId || '').trim();
+  const rawLegacyId = String(sh.shareholderId || '').trim();
+
+  if (uid) {
+    if (isUsableLinkedUserId(rawUserId) && rawUserId === uid) return true;
+    if (isUsableLinkedUserId(rawLegacyId) && rawLegacyId === uid) return true;
+  }
+
+  if (options?.allUsers && options.allUsers.length > 0) {
+    const resolved = resolveShareholderUserAccount(sh, options.allUsers);
+    return Boolean(resolved && uid && resolved.id === uid);
+  }
+
+  // Without allUsers, only allow username/fullName fallback when the record has no real userId
+  if (isUsableLinkedUserId(rawUserId) || isUsableLinkedUserId(rawLegacyId)) {
+    return false;
+  }
+
+  const shUsername = normalizeShareholderMatchText(sh.username);
+  const userUsername = normalizeShareholderMatchText(user.username);
+  if (shUsername && userUsername && shUsername === userUsername) {
+    return true;
+  }
+
+  const shName = normalizeShareholderMatchText(sh.fullName);
+  const userName = normalizeShareholderMatchText(user.fullName);
+  if (shName && userName && shName === userName) {
+    return true;
+  }
+
+  return false;
+}
+
+export interface UserCapitalSummaryItem {
+  entryId: string;
+  buildingId: string;
+  buildingName: string;
+  contributedAmount: number;
+  percentage: number;
+  startMonth: string;
+  endMonth?: string;
+}
+
+export interface UserCapitalSummary {
+  buildingCount: number;
+  totalContributedAmount: number;
+  items: UserCapitalSummaryItem[];
+}
+
+export function getUserCapitalSummary(
+  buildings: ReadonlyArray<Building>,
+  user?: ShareholderMatchableUser | null,
+  allUsers?: ReadonlyArray<ShareholderMatchableUser>
+): UserCapitalSummary {
+  if (!user || !Array.isArray(buildings) || buildings.length === 0) {
+    return { buildingCount: 0, totalContributedAmount: 0, items: [] };
+  }
+
+  const items: UserCapitalSummaryItem[] = [];
+  const buildingIds = new Set<string>();
+  let totalContributedAmount = 0;
+
+  for (const b of buildings) {
+    if (isBuildingArchived(b)) continue;
+    const bCap = Math.max(0, Number(b.totalCapital) || 0);
+    for (const sh of b.shareholders || []) {
+      if (!matchShareholderToUser(sh, user, { allUsers })) continue;
+      const amt = Math.max(0, Number(sh.contributedAmount) || 0);
+      const pct =
+        bCap > 0 ? calculateShareholderPercentage(amt, bCap) : Math.max(0, Number(sh.percentage) || 0);
+      buildingIds.add(b.id);
+      totalContributedAmount += amt;
+      items.push({
+        entryId: sh.id,
+        buildingId: b.id,
+        buildingName: b.name,
+        contributedAmount: amt,
+        percentage: pct,
+        startMonth: getShareholderStartMonth(sh),
+        endMonth: normalizeMonthKey(sh.endMonth),
+      });
+    }
+  }
+
+  items.sort((a, b) => a.buildingName.localeCompare(b.buildingName, 'vi'));
+  return {
+    buildingCount: buildingIds.size,
+    totalContributedAmount,
+    items,
+  };
+}
+
 export function isUserBuildingShareholder(
   building?: Pick<Building, 'shareholders' | 'shareholderUserIds'> | null,
-  userId?: string | null
+  userOrId?: string | ShareholderMatchableUser | null,
+  allUsers?: ReadonlyArray<ShareholderMatchableUser>
 ): boolean {
-  if (!building || !userId) return false;
-  const trimmed = userId.trim();
-  if (!trimmed) return false;
-  if (Array.isArray(building.shareholderUserIds) && building.shareholderUserIds.includes(trimmed)) {
+  if (!building || !userOrId) return false;
+  if (typeof userOrId === 'string') {
+    const trimmed = userOrId.trim();
+    if (!trimmed) return false;
+    if (Array.isArray(building.shareholderUserIds) && building.shareholderUserIds.includes(trimmed)) {
+      return true;
+    }
+    if (Array.isArray(building.shareholders)) {
+      return building.shareholders.some(
+        (s) => s.userId === trimmed || (s.shareholderId && s.shareholderId === trimmed)
+      );
+    }
+    return false;
+  }
+
+  const uid = String(userOrId.id || '').trim();
+  if (uid && Array.isArray(building.shareholderUserIds) && building.shareholderUserIds.includes(uid)) {
     return true;
   }
   if (Array.isArray(building.shareholders)) {
-    return building.shareholders.some((s) => s.userId === trimmed);
+    return building.shareholders.some((s) => matchShareholderToUser(s, userOrId, { allUsers }));
   }
   return false;
 }
@@ -4067,4 +4660,74 @@ export function buildShareholderReportId(buildingId: string, monthKey: string): 
   return `${safeBuilding}__${safeMonth}`;
 }
 
+export type CapitalRegistrationStatus = 'pending' | 'approved' | 'rejected';
 
+export interface CapitalProject {
+  id: string;
+  ownerId: string;
+  name: string;
+  location: string;
+  imageUrl?: string;
+  totalTargetCapital: number;
+  raisedAmount: number;
+  deadline: string; // YYYY-MM-DD
+  expectedReturnNote: string;
+  description?: string;
+  bankName: string;
+  bankAccountNumber: string;
+  bankAccountHolder: string;
+  linkedBuildingId?: string;
+  active: boolean;
+  createdAt: string;
+  createdBy?: string;
+}
+
+export interface CapitalRegistration {
+  id: string;
+  ownerId: string;
+  projectId: string;
+  projectName: string;
+  userId: string;
+  fullName: string;
+  username: string;
+  amount: number;
+  payoutFrequencyNote?: string;
+  note?: string;
+  transferContent: string;
+  status: CapitalRegistrationStatus;
+  createdAt: string;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  reviewNote?: string;
+}
+
+export interface ShareholderPersonalPayoutItem {
+  id: string;
+  monthKey: string;
+  buildingId: string;
+  buildingName: string;
+  contributedAmount: number;
+  percentage: number;
+  shareAmount: number;
+  status: ShareholderPayoutStatus;
+  paidAt: string;
+  /** True when the period has not started yet and has no real recorded revenue/expense activity */
+  isUpcoming?: boolean;
+  /** Human-readable period range (dd/mm/yy – dd/mm/yy) */
+  periodLabelVi?: string;
+}
+
+export function formatDateDdMmYy(value?: string | null): string {
+  if (!value) return '---';
+  const trimmed = String(value).trim();
+  const isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1].slice(2)}`;
+  }
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return trimmed;
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yy = String(d.getFullYear()).slice(2);
+  return `${dd}/${mm}/${yy}`;
+}

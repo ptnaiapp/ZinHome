@@ -39,7 +39,9 @@ import {
 import { useStore } from '../context/StoreContext';
 import {
   ACCOUNT_ROLE_META,
+  DEFAULT_MIN_REPORT_MONTH,
   EXPENSE_CATEGORY_LABELS,
+  Expense,
   ExpenseCategory,
   NavTab,
   ROOM_STATUS_META,
@@ -50,8 +52,10 @@ import {
   buildTenantSeoRoomListingText,
   calculateRoomMonthlyTotal,
   createSafeId,
+  formatDateDdMmYy,
   formatSeoVacantCountLabel,
   formatVND,
+  getBuildingPeriodActivityInfo,
   getDaysUntil,
   getEffectiveBuildingDistrict,
   getEffectiveOccupants,
@@ -59,8 +63,11 @@ import {
   getRoomSeoAvailability,
   getSeoAndVacantRooms,
   isAdminOrSuperAdmin,
+  isBuildingActiveInPeriod,
   isSeoRestrictedAccount,
+  normalizeHandoverDate,
 } from '../types';
+import { getLedgerMonthKey, getLedgerSourceType } from '../lib/cashflowLedger';
 import { DistrictFilterBar } from '../components/DistrictFilterBar';
 import { ZinHomeBrandMark } from '../components/ZinHomeBrandMark';
 import { UserAvatar } from '../components/UserAvatar';
@@ -308,17 +315,74 @@ export function OverviewPage({
     buildingMap,
   ]);
 
-  // Tier 2 KPIs & Active calculations (scoped to active building/district)
+  // Active operating period for Dashboard Admin KPIs & Top 5 ranking
+  const activePeriod = useMemo(() => {
+    const now = new Date();
+    const cur = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    return cur >= DEFAULT_MIN_REPORT_MONTH ? cur : DEFAULT_MIN_REPORT_MONTH;
+  }, []);
+
+  // Helper: filter a building's expenses for the active operating period, honoring handoverDate
+  // and preventing premature unoverridden auto master-rent docs from causing fake losses.
+  const getActivePeriodExpensesForBuilding = useMemo(() => {
+    return (b: (typeof buildings)[number], bRooms: Room[], allExp: Expense[]): Expense[] => {
+      if (!isBuildingActiveInPeriod(b, activePeriod)) return [];
+      const handoverDate = normalizeHandoverDate(b.handoverDate);
+      const isHandoverMonth = Boolean(handoverDate && handoverDate.slice(0, 7) === activePeriod);
+      const hasPaidRoom = bRooms.some((r) => r.isPaidThisMonth && (Number(r.paidAmount) || 0) > 0);
+      const periodExps = allExp.filter((e) => {
+        if (e.buildingId !== b.id) return false;
+        const mk = getLedgerMonthKey(e);
+        if (mk !== activePeriod) return false;
+        if (isHandoverMonth && handoverDate && e.expenseDate && /^\d{4}-\d{2}-\d{2}$/.test(e.expenseDate)) {
+          if (e.expenseDate < handoverDate && getLedgerSourceType(e) !== 'master_rent_auto') {
+            return false;
+          }
+        }
+        return true;
+      });
+      const hasRealNonAutoExpense = periodExps.some((e) => {
+        const src = getLedgerSourceType(e);
+        if (src === 'master_rent_auto') return Boolean(e.overrideRent);
+        if (
+          src === 'room_rent_auto' ||
+          src === 'electricity_auto' ||
+          src === 'service_fee_auto' ||
+          src === 'parking_fee_auto' ||
+          src === 'water_fee_auto'
+        ) {
+          return false;
+        }
+        return (Math.round(Number(e.amount) || 0) > 0);
+      });
+      const hasRealOperatingActivity = hasPaidRoom || hasRealNonAutoExpense;
+      return periodExps.filter((e) => {
+        const src = getLedgerSourceType(e);
+        if (src === 'master_rent_auto' && !e.overrideRent && !hasRealOperatingActivity) {
+          return false;
+        }
+        return true;
+      });
+    };
+  }, [activePeriod]);
+
+  // Tier 2 KPIs & Active calculations (gated by isBuildingActiveInPeriod(building, activePeriod))
   const stats = useMemo(() => {
-    const totalRooms = scopedRooms.length;
-    const activeRooms = scopedRooms.filter(
+    const activeBuildings = scopedBuildings.filter((b) =>
+      isBuildingActiveInPeriod(b, activePeriod)
+    );
+    const activeBuildingIds = new Set(activeBuildings.map((b) => b.id));
+    const activePeriodRooms = scopedRooms.filter((r) => activeBuildingIds.has(r.buildingId));
+
+    const totalRooms = activePeriodRooms.length;
+    const activeRooms = activePeriodRooms.filter(
       (r) => r.status === 'occupied' || r.status === 'expiring'
     );
     const occupiedCount = activeRooms.length;
-    const vacantCount = scopedRooms.filter((r) => r.status === 'vacant').length;
+    const vacantCount = activePeriodRooms.filter((r) => r.status === 'vacant').length;
     const occupancyRate = totalRooms > 0 ? Math.round((occupiedCount / totalRooms) * 100) : 0;
 
-    const paidRooms = scopedRooms.filter((r) => r.isPaidThisMonth);
+    const paidRooms = activePeriodRooms.filter((r) => r.isPaidThisMonth);
     const unpaidRooms = activeRooms.filter((r) => !r.isPaidThisMonth);
 
     const actualCollected = paidRooms.reduce((sum, r) => sum + (r.paidAmount || 0), 0);
@@ -330,8 +394,14 @@ export function OverviewPage({
     const collectionProgress =
       expectedTotal > 0 ? Math.min(100, Math.round((actualCollected / expectedTotal) * 100)) : 0;
 
-    const totalExpense = scopedExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+    const activePeriodExpenses: Expense[] = [];
+    for (const b of activeBuildings) {
+      const bRooms = activePeriodRooms.filter((r) => r.buildingId === b.id);
+      activePeriodExpenses.push(...getActivePeriodExpensesForBuilding(b, bRooms, scopedExpenses));
+    }
+    const totalExpense = activePeriodExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
     const netProfit = actualCollected - totalExpense;
+    const inactiveBuildingsCount = Math.max(0, scopedBuildings.length - activeBuildings.length);
 
     return {
       totalRooms,
@@ -347,32 +417,54 @@ export function OverviewPage({
       netProfit,
       unpaidRooms,
       activeRooms,
+      activePeriodExpenses,
+      inactiveBuildingsCount,
     };
-  }, [scopedRooms, scopedExpenses, buildingMap]);
+  }, [
+    scopedBuildings,
+    scopedRooms,
+    scopedExpenses,
+    buildingMap,
+    activePeriod,
+    getActivePeriodExpensesForBuilding,
+  ]);
 
-  // Per-building metrics for Top 5 căn nhà ranking across all permitted buildings
+  // Per-building metrics for Top 5 căn nhà ranking across all permitted buildings (gated by handoverDate)
   const buildingMetrics = useMemo(() => {
     return buildings.map((b) => {
+      const activityInfo = getBuildingPeriodActivityInfo(b, activePeriod);
+      const isActiveInPeriod = isBuildingActiveInPeriod(b, activePeriod);
       const bRooms = rooms.filter((r) => r.buildingId === b.id);
-      const bExpenses = expenses.filter((e) => e.buildingId === b.id);
-      const totalRooms = bRooms.length;
-      const occupiedCount = bRooms.filter(
-        (r) => r.status === 'occupied' || r.status === 'expiring'
-      ).length;
-      const vacantCount = bRooms.filter((r) => r.status === 'vacant').length;
+      const totalRooms = isActiveInPeriod ? bRooms.length : 0;
+      const occupiedCount = isActiveInPeriod
+        ? bRooms.filter((r) => r.status === 'occupied' || r.status === 'expiring').length
+        : 0;
+      const vacantCount = isActiveInPeriod
+        ? bRooms.filter((r) => r.status === 'vacant').length
+        : 0;
       const occupancyRate =
         totalRooms > 0 ? Math.round((occupiedCount / totalRooms) * 100) : 0;
-      const actualCollected = bRooms
-        .filter((r) => r.isPaidThisMonth)
-        .reduce((sum, r) => sum + (r.paidAmount || 0), 0);
-      const totalExpense = bExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
-      const netProfit = actualCollected - totalExpense;
+      const bActiveExpenses = isActiveInPeriod
+        ? getActivePeriodExpensesForBuilding(b, bRooms, expenses)
+        : [];
+      const actualCollected = isActiveInPeriod
+        ? bRooms
+            .filter((r) => r.isPaidThisMonth)
+            .reduce((sum, r) => sum + (r.paidAmount || 0), 0)
+        : 0;
+      const totalExpense = isActiveInPeriod
+        ? bActiveExpenses.reduce((sum, e) => sum + (e.amount || 0), 0)
+        : 0;
+      const netProfit = isActiveInPeriod ? actualCollected - totalExpense : 0;
       const leaseDaysLeft = getDaysUntil(b.leaseEnd);
 
       return {
         building: b,
         shortName: b.name.replace('Zin Home — ', ''),
         district: getEffectiveBuildingDistrict(b),
+        isActiveInPeriod,
+        inactiveLabel: activityInfo.labelVi,
+        rawRoomsCount: bRooms.length,
         totalRooms,
         occupiedCount,
         vacantCount,
@@ -383,7 +475,7 @@ export function OverviewPage({
         leaseDaysLeft,
       };
     });
-  }, [buildings, rooms, expenses]);
+  }, [buildings, rooms, expenses, activePeriod, getActivePeriodExpensesForBuilding]);
 
   const effectiveTop5Criterion: Top5Criterion =
     !canViewFinance &&
@@ -393,18 +485,20 @@ export function OverviewPage({
 
   const top5Buildings = useMemo(() => {
     const list = [...buildingMetrics];
+    const activeFirst = (a: (typeof list)[number], b: (typeof list)[number]) =>
+      Number(b.isActiveInPeriod) - Number(a.isActiveInPeriod);
     switch (effectiveTop5Criterion) {
       case 'profit_desc':
-        list.sort((a, b) => b.netProfit - a.netProfit || b.actualCollected - a.actualCollected);
+        list.sort((a, b) => activeFirst(a, b) || b.netProfit - a.netProfit || b.actualCollected - a.actualCollected);
         break;
       case 'profit_asc':
-        list.sort((a, b) => a.netProfit - b.netProfit || a.actualCollected - b.actualCollected);
+        list.sort((a, b) => activeFirst(a, b) || a.netProfit - b.netProfit || a.actualCollected - b.actualCollected);
         break;
       case 'occ_desc':
-        list.sort((a, b) => b.occupancyRate - a.occupancyRate || b.occupiedCount - a.occupiedCount);
+        list.sort((a, b) => activeFirst(a, b) || b.occupancyRate - a.occupancyRate || b.occupiedCount - a.occupiedCount);
         break;
       case 'occ_asc':
-        list.sort((a, b) => a.occupancyRate - b.occupancyRate || b.vacantCount - a.vacantCount);
+        list.sort((a, b) => activeFirst(a, b) || a.occupancyRate - b.occupancyRate || b.vacantCount - a.vacantCount);
         break;
       case 'lease_asc':
         list.sort((a, b) => {
@@ -1540,6 +1634,9 @@ export function OverviewPage({
                 <span className="font-semibold text-[#0FA9B3]">
                   Trống {stats.vacantCount}
                 </span>
+                {stats.inactiveBuildingsCount > 0 && (
+                  <span className="text-amber-700"> · {stats.inactiveBuildingsCount} tòa chưa tới kỳ</span>
+                )}
               </p>
             </div>
           </button>
@@ -1662,7 +1759,7 @@ export function OverviewPage({
                   {formatVND(stats.totalExpense)}
                 </p>
                 <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums leading-snug">
-                  {scopedExpenses.length} khoản chi · Bấm để xem
+                  {stats.activePeriodExpenses.length} khoản chi · Bấm để xem
                 </p>
               </div>
             </button>
@@ -1831,10 +1928,18 @@ export function OverviewPage({
                               {item.district}
                             </span>
                           )}
+                          {!item.isActiveInPeriod && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-[#F59E0B]/40 text-[10px] font-semibold text-[#92400E] whitespace-nowrap">
+                              {item.inactiveLabel || 'Chưa tới kỳ'}
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] text-slate-500 tabular-nums truncate">
-                          {item.occupiedCount}/{item.totalRooms} phòng đang ở · Trống{' '}
-                          {item.vacantCount}
+                          {item.isActiveInPeriod
+                            ? `${item.occupiedCount}/${item.totalRooms} phòng đang ở · Trống ${item.vacantCount}`
+                            : item.building.handoverDate
+                              ? `Dự kiến bàn giao ${formatDateDdMmYy(item.building.handoverDate)}`
+                              : 'Chưa bắt đầu vận hành kỳ này'}
                         </p>
                       </div>
                     </div>
@@ -1853,6 +1958,15 @@ export function OverviewPage({
                               Hết hạn: {formatDateDDMMYY(item.building.leaseEnd)}
                             </span>
                           )}
+                        </div>
+                      ) : !item.isActiveInPeriod ? (
+                        <div>
+                          <p className="text-xs sm:text-sm font-bold text-slate-400 tabular-nums">
+                            0 ₫
+                          </p>
+                          <p className="text-[10px] text-amber-700 font-medium">
+                            Chưa tới kỳ
+                          </p>
                         </div>
                       ) : isOccTab ? (
                         <div>
@@ -3301,14 +3415,16 @@ export function OverviewPage({
 
               {/* Expense List */}
               <div className="space-y-2.5">
-                <h3 className="text-sm font-semibold text-[#0F292E]">Danh sách đã chi</h3>
-                {expenses.length === 0 ? (
+                <h3 className="text-sm font-semibold text-[#0F292E]">
+                  Danh sách đã chi (Kỳ {activePeriod.slice(5)}/{activePeriod.slice(0, 4)})
+                </h3>
+                {stats.activePeriodExpenses.length === 0 ? (
                   <p className="text-sm text-slate-500 py-4 text-center">
-                    Chưa có khoản chi phí nào trong tháng.
+                    Chưa có khoản chi phí nào phát sinh trong kỳ này.
                   </p>
                 ) : (
                   <div className="divide-y divide-slate-100">
-                    {expenses.map((exp) => {
+                    {stats.activePeriodExpenses.map((exp) => {
                       const bld = buildingMap.get(exp.buildingId);
                       return (
                         <div

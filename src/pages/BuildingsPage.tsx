@@ -23,9 +23,12 @@ import {
   createSafeId,
   formatBuildingWaterDefaultLabel,
   formatVND,
+  formatDateDdMmYy,
   getBuildingAlerts,
   getEffectiveBuildingDistrict,
   inferHcmcDistrict,
+  normalizeBillingDay,
+  normalizeHandoverDate,
 } from '../types';
 import {
   BUILDING_EXTERIOR_SAMPLE,
@@ -138,6 +141,8 @@ export function BuildingsPage({
   const [bFreeVehicles, setBFreeVehicles] = useState('0');
   const [bLandlordName, setBLandlordName] = useState('');
   const [bLandlordPhone, setBLandlordPhone] = useState('');
+  const [bHandoverDate, setBHandoverDate] = useState('');
+  const [bBillingDay, setBBillingDay] = useState('5');
   const [bLeaseEnd, setBLeaseEnd] = useState('');
 
   const filteredBuildings = useMemo(() => {
@@ -213,6 +218,8 @@ export function BuildingsPage({
     setBFreeVehicles('0');
     setBLandlordName('');
     setBLandlordPhone('');
+    setBHandoverDate('');
+    setBBillingDay('5');
     setBLeaseEnd('');
   };
 
@@ -238,7 +245,9 @@ export function BuildingsPage({
       address: bAddress.trim(),
       district: resolvedDistrict,
       totalFloors: Math.max(1, Number(bFloors) || 3),
-      defaultBillingDay: 5,
+      defaultBillingDay: normalizeBillingDay(Number(bBillingDay) || 5),
+      handoverDate: normalizeHandoverDate(bHandoverDate),
+      effectiveFromMonth: normalizeHandoverDate(bHandoverDate)?.slice(0, 7),
       operationNote: '',
       defaultElecPrice: Math.max(0, Number(bElec) || 0),
       waterMode: bWaterMode,
@@ -958,6 +967,37 @@ export function BuildingsPage({
                     onChange={(e) => setBLandlordPhone(e.target.value)}
                     placeholder="09xx xxx xxx"
                     className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700 truncate">
+                      Ngày nhận bàn giao / Bắt đầu vận hành
+                    </label>
+                    {normalizeHandoverDate(bHandoverDate) && (
+                      <span className="text-[10px] font-bold text-[#0B8A93] bg-[#E6F7F8] px-1.5 py-0.5 rounded tabular-nums shrink-0">
+                        {formatDateDdMmYy(bHandoverDate)}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="date"
+                    value={bHandoverDate}
+                    onChange={(e) => setBHandoverDate(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1 truncate">
+                    Ngày thu tiền (1–31)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={bBillingDay}
+                    onChange={(e) => setBBillingDay(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#D9EFF1] text-sm tabular-nums focus:outline-none focus:border-[#0FA9B3]"
                   />
                 </div>
                 <div className="sm:col-span-2">

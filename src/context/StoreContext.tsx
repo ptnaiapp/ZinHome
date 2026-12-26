@@ -31,6 +31,8 @@ import {
   Building,
   BuildingFloorConfig,
   BuildingShareholder,
+  CapitalProject,
+  CapitalRegistration,
   CloudSyncStatus,
   Expense,
   ExpenseCategory,
@@ -52,6 +54,8 @@ import {
   ShareholderMonthlyReport,
   ShareholderPayoutRecord,
   ShareholderPayoutStatus,
+  Shareholder2PaybackSchedule,
+  ShareholderPersonalPayoutItem,
   StaffAccount,
   TENANT_DEFAULT_PASSWORD,
   buildElectricityBillExpenseId,
@@ -64,6 +68,8 @@ import {
   buildServiceFeeIncomeId,
   buildShareholderReportId,
   buildWaterFeeIncomeId,
+  canAccountManageShareholder2,
+  getAllowedManagedShareholderRoles,
   canEditFinance,
   calculateRoomMonthlyTotal,
   calculateRoomParkingFee,
@@ -87,9 +93,15 @@ import {
   isAdminOrSuperAdmin,
   isBuildingArchived,
   isSeoRestrictedAccount,
+  isShareholderActiveInMonth,
+  isShareholderRole,
+  isShareholderRoleAccount,
   isSuperAdminAccount,
   isTenantAccount,
+  getUserCapitalSummary,
   isUserBuildingShareholder,
+  matchShareholderToUser,
+  resolveShareholderUserAccount,
   normalizeAccountPermissions,
   normalizeBillingDay,
   normalizeBuildingFloors,
@@ -100,6 +112,7 @@ import {
   normalizeBuildingRentCycles,
   normalizeBuildingWaterMode,
   normalizeHcmcDistrict,
+  normalizeHandoverDate,
   normalizeMonthKey,
   normalizePeriodUnlockDay,
   normalizeRoomWaterBillingMode,
@@ -117,8 +130,13 @@ import {
   computeBuildingRoomRentAuto,
   computeBuildingServiceFeeAuto,
   computeBuildingWaterFeeAuto,
+  getBuildingMonthCashflowSummary,
   getLedgerMonthKey,
 } from '../lib/cashflowLedger';
+import {
+  normalizeShareholder2Schedule,
+  syncShareholder2PayoutLedger,
+} from '../lib/shareholder2Schedule';
 import {
   FIRESTORE_COLLECTIONS,
   MAX_FIRESTORE_DOC_BYTES,
@@ -667,6 +685,65 @@ interface StoreContextValue extends WorkspaceData {
     error?: string;
   }>;
   unlockBuildingPeriodsEarly: (buildingIds: string[], monthKey: string) => Promise<boolean>;
+
+  // Cổng Cổ đông (isolated personal capital view + online projects + shareholder_2 delegation)
+  myShareholderContributions: Array<{
+    entryId: string;
+    buildingId: string;
+    buildingName: string;
+    contributedAmount: number;
+    percentage: number;
+    startMonth: string;
+    endMonth?: string;
+  }>;
+  myShareholderPayoutHistory: ShareholderPersonalPayoutItem[];
+  capitalProjects: CapitalProject[];
+  capitalRegistrations: CapitalRegistration[];
+  capitalCloudError: string | null;
+  saveCapitalProject: (
+    project: Omit<CapitalProject, 'id' | 'ownerId' | 'createdAt'> & { id?: string }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  toggleCapitalProjectActive: (
+    projectId: string,
+    active: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
+  deleteCapitalProject: (projectId: string) => Promise<{ ok: boolean; error?: string }>;
+  submitCapitalRegistration: (input: {
+    projectId: string;
+    amount: number;
+    payoutFrequencyNote?: string;
+    note?: string;
+  }) => Promise<{ ok: boolean; registration?: CapitalRegistration; error?: string }>;
+  approveCapitalRegistration: (
+    registrationId: string,
+    reviewNote?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  rejectCapitalRegistration: (
+    registrationId: string,
+    reviewNote?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  managedShareholder2Accounts: StaffAccount[];
+  saveShareholder2Account: (
+    member: {
+      id?: string;
+      role?: 'shareholder_1' | 'shareholder_2';
+      fullName: string;
+      username: string;
+      email: string;
+      phone: string;
+      password: string;
+      status: AccountStatus;
+      note: string;
+      paybackSchedule?: Shareholder2PaybackSchedule;
+      shareholder2Schedule?: Shareholder2PaybackSchedule;
+    },
+    isNew: boolean
+  ) => Promise<{ ok: boolean; error?: string }>;
+  toggleShareholder2Status: (
+    accountId: string,
+    status: AccountStatus
+  ) => Promise<{ ok: boolean; error?: string }>;
+  deleteShareholder2Account: (accountId: string) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export interface BatchRoomBillingUpdate {
@@ -727,7 +804,9 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
     district: rawDistrict,
     totalFloors: Math.max(1, Number(b.totalFloors) || fallback?.totalFloors || 3),
     defaultBillingDay: normalizeBillingDay(b.defaultBillingDay ?? fallback?.defaultBillingDay ?? 5),
+    handoverDate: normalizeHandoverDate(b.handoverDate ?? fallback?.handoverDate),
     effectiveFromMonth:
+      normalizeHandoverDate(b.handoverDate ?? fallback?.handoverDate)?.slice(0, 7) ??
       normalizeMonthKey(b.effectiveFromMonth) ??
       normalizeMonthKey(fallback?.effectiveFromMonth) ??
       DEFAULT_MIN_REPORT_MONTH,
@@ -809,21 +888,29 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
         : Array.isArray(fallback?.shareholders)
           ? fallback.shareholders
           : [];
-      const seenUserIds = new Set<string>();
+      const seenEntryIds = new Set<string>();
       const shareholders: BuildingShareholder[] = [];
-      for (const item of rawShareholders) {
+      for (let idx = 0; idx < rawShareholders.length; idx++) {
+        const item = rawShareholders[idx];
         if (!item || typeof item !== 'object') continue;
-        const userId = String(item.userId || '').trim();
-        if (!userId || seenUserIds.has(userId)) continue;
-        seenUserIds.add(userId);
+        const legacyShId = String((item as Partial<BuildingShareholder>).shareholderId || '').trim();
+        const rawUserId = String(item.userId || legacyShId || '').trim();
+        const rawEntryId = String(item.id || legacyShId || (rawUserId ? `sh_${rawUserId}` : `sh_idx_${idx}`)).trim();
+        let entryId = rawEntryId || `sh_idx_${idx}`;
+        if (seenEntryIds.has(entryId)) {
+          entryId = `${entryId}_${idx}`;
+        }
+        seenEntryIds.add(entryId);
+        const userId = rawUserId || `unlinked_${entryId}`;
         const contributedAmount = Math.max(0, Math.round(Number(item.contributedAmount) || 0));
         const percentage =
           totalCapital > 0
             ? calculateShareholderPercentage(contributedAmount, totalCapital)
             : Math.max(0, Math.round((Number(item.percentage) || 0) * 100) / 100);
         shareholders.push({
-          id: String(item.id || `sh_${userId}`),
+          id: entryId,
           userId,
+          shareholderId: legacyShId || undefined,
           fullName: String(item.fullName || item.username || 'Cổ đông').trim(),
           username: String(item.username || '').trim().toLowerCase(),
           contributedAmount,
@@ -841,7 +928,7 @@ function normalizeBuildingRecord(b: Partial<Building> & { id?: string }, fallbac
         ? b.shareholderUserIds.map((u) => String(u || '').trim()).filter(Boolean)
         : [];
       const shareholderUserIds = Array.from(
-        new Set([...rawUserIds, ...shareholders.map((s) => s.userId)])
+        new Set([...rawUserIds, ...shareholders.map((s) => s.userId).filter(Boolean)])
       );
       return { totalCapital, shareholders, shareholderUserIds };
     })(),
@@ -1331,20 +1418,30 @@ function normalizeAccountRecord(
             foldedRole === 'staff' ||
             foldedRole === 'seo_leader'
           ? (foldedRole as AccountRole)
-          : implicitTenant
-            ? 'tenant'
-            : foldedRole === 'seo' || foldedRole === 'viewer' || foldedRole === 'tenant'
-              ? (foldedRole as AccountRole)
-              : foldedRole.includes('truong nhom seo') || foldedRole.includes('seo leader')
-                ? 'seo_leader'
-                : foldedRole.includes('seo')
-                  ? 'seo'
-                  : foldedRole.includes('chi xem') ||
-                      foldedRole.includes('ctv') ||
-                      foldedRole.includes('collab') ||
-                      foldedRole.includes('cong tac')
-                    ? 'viewer'
-                    : fallback?.role || 'viewer';
+          : foldedRole === 'shareholder_2' ||
+              foldedRole === 'shareholder 2' ||
+              foldedRole.includes('co dong 2')
+            ? 'shareholder_2'
+            : foldedRole === 'shareholder_1' ||
+                foldedRole === 'shareholder 1' ||
+                foldedRole.includes('co dong 1')
+              ? 'shareholder_1'
+              : foldedRole === 'shareholder' || foldedRole.includes('co dong')
+                ? 'shareholder'
+                : implicitTenant
+                  ? 'tenant'
+                  : foldedRole === 'seo' || foldedRole === 'viewer' || foldedRole === 'tenant'
+                    ? (foldedRole as AccountRole)
+                    : foldedRole.includes('truong nhom seo') || foldedRole.includes('seo leader')
+                      ? 'seo_leader'
+                      : foldedRole.includes('seo')
+                        ? 'seo'
+                        : foldedRole.includes('chi xem') ||
+                            foldedRole.includes('ctv') ||
+                            foldedRole.includes('collab') ||
+                            foldedRole.includes('cong tac')
+                          ? 'viewer'
+                          : fallback?.role || 'viewer';
 
   const isSuperAdmin =
     parsedRole === 'super_admin' ||
@@ -1442,11 +1539,32 @@ function normalizeAccountRecord(
     permissions: normalizeAccountPermissions(role, a.permissions || fallback?.permissions),
     note: a.note ?? fallback?.note ?? '',
     createdAt: coerceDateString(a.createdAt, fallback?.createdAt || '2026-12-12'),
-    seoTeamId: isTenant ? undefined : resolvedSeoTeamId,
+    seoTeamId: isTenant || isShareholderRole(role) ? undefined : resolvedSeoTeamId,
     createdBy: resolvedCreatedBy,
     linkedBuildingId: resolvedLinkedBuildingId,
     linkedRoomId: resolvedLinkedRoomId,
     linkedMemberId: resolvedLinkedMemberId,
+    bankName: typeof a.bankName === 'string' ? a.bankName : fallback?.bankName,
+    bankAccountNumber:
+      typeof a.bankAccountNumber === 'string' ? a.bankAccountNumber : fallback?.bankAccountNumber,
+    bankAccountHolder:
+      typeof a.bankAccountHolder === 'string' ? a.bankAccountHolder : fallback?.bankAccountHolder,
+    canManageShareholder2: role === 'shareholder_1' ? a.canManageShareholder2 === true : false,
+    canManageSubShareholders:
+      role === 'shareholder' ? a.canManageSubShareholders === true : false,
+    paybackSchedule:
+      role === 'shareholder_1'
+        ? normalizeShareholder2Schedule(
+            a.paybackSchedule ??
+              a.shareholder2Schedule ??
+              fallback?.paybackSchedule ??
+              fallback?.shareholder2Schedule
+          )
+        : undefined,
+    shareholder2Schedule:
+      role === 'shareholder_2'
+        ? normalizeShareholder2Schedule(a.shareholder2Schedule ?? fallback?.shareholder2Schedule)
+        : undefined,
     linkedRoomCode:
       typeof a.linkedRoomCode === 'string' && a.linkedRoomCode.trim()
         ? a.linkedRoomCode.trim()
@@ -1655,6 +1773,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     Record<string, ArchivedBuildingDetails>
   >({});
   const [loadingArchivedBuildingId, setLoadingArchivedBuildingId] = useState<string | null>(null);
+  const [capitalProjects, setCapitalProjects] = useState<CapitalProject[]>([]);
+  const [allCapitalRegistrations, setAllCapitalRegistrations] = useState<CapitalRegistration[]>([]);
+  const [capitalCloudError, setCapitalCloudError] = useState<string | null>(null);
 
   const [data, setData] = useState<WorkspaceData>(() => loadLocalWorkspace());
   const [activeAccountId, setActiveAccountId] = useState<string>(() =>
@@ -1667,6 +1788,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const sessionStartedAtRef = useRef<number>(0);
   const tenantRoleRepairIdsRef = useRef<Set<string>>(new Set());
   const repairedHieuNhatLinkRef = useRef(false);
+  const syncedShareholderLinksRef = useRef(false);
 
   const clearForcedLogoutNotice = useCallback(() => {
     setForcedLogoutNotice(null);
@@ -2548,11 +2670,251 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     if (isTenantAccount(activeAccount)) {
       return matchedActiveAccount ? [matchedActiveAccount] : [activeAccount];
     }
+    if (isShareholderRoleAccount(activeAccount)) {
+      const allowedManagedRoles = getAllowedManagedShareholderRoles(activeAccount);
+      if (allowedManagedRoles.length > 0) {
+        return data.accounts.filter(
+          (a) =>
+            a.id === activeAccount.id ||
+            (allowedManagedRoles.includes(a.role as 'shareholder_1' | 'shareholder_2') &&
+              a.createdBy === activeAccount.id)
+        );
+      }
+      return matchedActiveAccount ? [matchedActiveAccount] : [activeAccount];
+    }
     if (isSuperAdmin) {
       return data.accounts;
     }
     return data.accounts.filter((a) => !isSuperAdminAccount(a));
   }, [activeAccount, matchedActiveAccount, isSuperAdmin, data.accounts]);
+
+  const managedShareholder2Accounts = useMemo<StaffAccount[]>(() => {
+    if (isAdminOrSuperAdmin(activeAccount)) {
+      return data.accounts.filter(
+        (a) =>
+          !isSuperAdminAccount(a) &&
+          (a.role === 'shareholder_1' || a.role === 'shareholder_2')
+      );
+    }
+    const allowedManagedRoles = getAllowedManagedShareholderRoles(activeAccount);
+    if (allowedManagedRoles.length > 0) {
+      return data.accounts.filter(
+        (a) =>
+          !isSuperAdminAccount(a) &&
+          a.id !== activeAccount.id &&
+          allowedManagedRoles.includes(a.role as 'shareholder_1' | 'shareholder_2') &&
+          a.createdBy === activeAccount.id
+      );
+    }
+    return [];
+  }, [activeAccount, data.accounts]);
+
+  // Isolated Firestore listeners for Capital Projects & Online Capital Registrations
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let active = true;
+    const unsubProjects = onSnapshot(
+      collection(db, FIRESTORE_COLLECTIONS.capital_projects),
+      (snap) => {
+        if (!active) return;
+        setCapitalCloudError(null);
+        const list = snap.docs
+          .map((d) => {
+            const raw = d.data() as Partial<CapitalProject>;
+            return {
+              id: d.id,
+              ownerId: String(raw.ownerId || DEFAULT_OWNER_ID),
+              name: String(raw.name || 'Dự án Zin Home'),
+              location: String(raw.location || ''),
+              imageUrl: typeof raw.imageUrl === 'string' && raw.imageUrl.trim() ? raw.imageUrl.trim() : undefined,
+              totalTargetCapital: Math.max(0, Math.round(Number(raw.totalTargetCapital) || 0)),
+              raisedAmount: Math.max(0, Math.round(Number(raw.raisedAmount) || 0)),
+              deadline: typeof raw.deadline === 'string' ? raw.deadline : '',
+              expectedReturnNote: String(raw.expectedReturnNote || ''),
+              description: typeof raw.description === 'string' ? raw.description : undefined,
+              bankName: String(raw.bankName || ''),
+              bankAccountNumber: String(raw.bankAccountNumber || ''),
+              bankAccountHolder: String(raw.bankAccountHolder || ''),
+              linkedBuildingId:
+                typeof raw.linkedBuildingId === 'string' && raw.linkedBuildingId.trim()
+                  ? raw.linkedBuildingId.trim()
+                  : undefined,
+              active: raw.active !== false,
+              createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+              createdBy: typeof raw.createdBy === 'string' ? raw.createdBy : undefined,
+            } as CapitalProject;
+          })
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        setCapitalProjects(list);
+      },
+      (err) => {
+        if (!active) return;
+        setCapitalCloudError(formatFirestoreErrorMessage(err));
+      }
+    );
+
+    const unsubRegs = onSnapshot(
+      collection(db, FIRESTORE_COLLECTIONS.capital_registrations),
+      (snap) => {
+        if (!active) return;
+        const list = snap.docs
+          .map((d) => {
+            const raw = d.data() as Partial<CapitalRegistration>;
+            const status =
+              raw.status === 'approved' || raw.status === 'rejected' ? raw.status : 'pending';
+            return {
+              id: d.id,
+              ownerId: String(raw.ownerId || DEFAULT_OWNER_ID),
+              projectId: String(raw.projectId || ''),
+              projectName: String(raw.projectName || 'Dự án Zin Home'),
+              userId: String(raw.userId || ''),
+              fullName: String(raw.fullName || ''),
+              username: String(raw.username || ''),
+              amount: Math.max(0, Math.round(Number(raw.amount) || 0)),
+              payoutFrequencyNote:
+                typeof raw.payoutFrequencyNote === 'string' ? raw.payoutFrequencyNote : undefined,
+              note: typeof raw.note === 'string' ? raw.note : undefined,
+              transferContent: String(raw.transferContent || ''),
+              status,
+              createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+              reviewedAt: typeof raw.reviewedAt === 'string' ? raw.reviewedAt : undefined,
+              reviewedBy: typeof raw.reviewedBy === 'string' ? raw.reviewedBy : undefined,
+              reviewNote: typeof raw.reviewNote === 'string' ? raw.reviewNote : undefined,
+            } as CapitalRegistration;
+          })
+          .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+        setAllCapitalRegistrations(list);
+      },
+      (err) => {
+        if (!active) return;
+        setCapitalCloudError(formatFirestoreErrorMessage(err));
+      }
+    );
+
+    return () => {
+      active = false;
+      unsubProjects();
+      unsubRegs();
+    };
+  }, [isAuthenticated, listenerNonce]);
+
+  const capitalRegistrations = useMemo<CapitalRegistration[]>(() => {
+    if (isAdminOrSuperAdmin(activeAccount)) return allCapitalRegistrations;
+    if (isShareholderRoleAccount(activeAccount)) {
+      return allCapitalRegistrations.filter((r) => r.userId === activeAccount.id);
+    }
+    return [];
+  }, [activeAccount, allCapitalRegistrations]);
+
+  // Strictly personal capital entries (never exposes building totalCapital, expenses, or other shareholders)
+  const myShareholderContributions = useMemo(() => {
+    if (!activeAccount.id) return [];
+    const allowFullUsers = isAdminOrSuperAdmin(activeAccount) ? data.accounts : undefined;
+    return getUserCapitalSummary(data.buildings, activeAccount, allowFullUsers).items;
+  }, [activeAccount, data.buildings, data.accounts]);
+
+  // Strictly personal payout history (never exposes building expenses/revenue/totalCapital)
+  const myShareholderPayoutHistory = useMemo<ShareholderPersonalPayoutItem[]>(() => {
+    if (!activeAccount.id) return [];
+    const allowFullUsers = isAdminOrSuperAdmin(activeAccount) ? data.accounts : undefined;
+    const activeBuildings = data.buildings.filter((b) => !isBuildingArchived(b));
+    const currentMk = buildCurrentMonthKey();
+    const defaultMk = currentMk >= DEFAULT_MIN_REPORT_MONTH ? currentMk : DEFAULT_MIN_REPORT_MONTH;
+    const rows: ShareholderPersonalPayoutItem[] = [];
+
+    for (const b of activeBuildings) {
+      const myEntries = (b.shareholders || []).filter((sh) =>
+        matchShareholderToUser(sh, activeAccount, { allUsers: allowFullUsers })
+      );
+      if (myEntries.length === 0) continue;
+
+      const bCap = Math.max(0, Number(b.totalCapital) || 0);
+      const effFrom = getBuildingEffectiveFromMonth(b);
+      const minMk = effFrom > DEFAULT_MIN_REPORT_MONTH ? effFrom : DEFAULT_MIN_REPORT_MONTH;
+
+      const monthSet = new Set<string>([defaultMk]);
+      data.shareholderReports.forEach((r) => {
+        if (r.buildingId === b.id && /^\d{4}-\d{2}$/.test(r.monthKey) && r.monthKey >= minMk) {
+          monthSet.add(r.monthKey);
+        }
+      });
+      data.invoices.forEach((inv) => {
+        if (inv.buildingId === b.id && /^\d{4}-\d{2}$/.test(inv.monthKey) && inv.monthKey >= minMk) {
+          monthSet.add(inv.monthKey);
+        }
+      });
+      data.expenses.forEach((e) => {
+        const mk = getLedgerMonthKey(e);
+        if (e.buildingId === b.id && /^\d{4}-\d{2}$/.test(mk) && mk >= minMk) {
+          monthSet.add(mk);
+        }
+      });
+
+      const bRooms = data.rooms.filter((r) => r.buildingId === b.id);
+      const bReports = data.shareholderReports.filter((r) => r.buildingId === b.id);
+      const bInvoices = data.invoices.filter((inv) => inv.buildingId === b.id);
+      const bExpenses = data.expenses.filter((e) => e.buildingId === b.id);
+
+      const months = Array.from(monthSet).sort((a, z) => z.localeCompare(a));
+      for (const mk of months) {
+        if (mk < minMk) continue;
+        const ledger = getBuildingMonthCashflowSummary(
+          bExpenses,
+          b,
+          bInvoices.filter((inv) => inv.monthKey === mk),
+          mk,
+          bRooms,
+          bReports
+        );
+        if (ledger.isBeforeEffectiveMonth) continue;
+        const rep = bReports.find((r) => r.buildingId === b.id && r.monthKey === mk);
+        const payouts = rep?.payouts || {};
+        const isUpcoming = ledger.isPeriodLocked || ledger.isFutureWithoutActivity;
+
+        for (const sh of myEntries) {
+          if (!isShareholderActiveInMonth(sh, mk)) continue;
+          const amt = Math.max(0, Number(sh.contributedAmount) || 0);
+          const pct = bCap > 0 ? calculateShareholderPercentage(amt, bCap) : Math.max(0, Number(sh.percentage) || 0);
+          const payout = payouts[sh.id] || payouts[sh.userId];
+          if (isUpcoming && payout?.status !== 'paid') {
+            rows.push({
+              id: `${b.id}__${sh.id}__${mk}`,
+              monthKey: mk,
+              buildingId: b.id,
+              buildingName: b.name,
+              contributedAmount: amt,
+              percentage: pct,
+              shareAmount: 0,
+              status: 'unpaid',
+              paidAt: '',
+              isUpcoming: true,
+              periodLabelVi: ledger.periodLabelVi || undefined,
+            });
+            continue;
+          }
+          const shareAmount = Math.round((ledger.netProfit * pct) / 100);
+          rows.push({
+            id: `${b.id}__${sh.id}__${mk}`,
+            monthKey: mk,
+            buildingId: b.id,
+            buildingName: b.name,
+            contributedAmount: amt,
+            percentage: pct,
+            shareAmount,
+            status: payout?.status === 'paid' ? 'paid' : 'unpaid',
+            paidAt: payout?.status === 'paid' ? payout.paidAt || '' : '',
+            isUpcoming: false,
+            periodLabelVi: ledger.periodLabelVi || undefined,
+          });
+        }
+      }
+    }
+
+    return rows.sort(
+      (a, b) =>
+        b.monthKey.localeCompare(a.monthKey) || a.buildingName.localeCompare(b.buildingName, 'vi')
+    );
+  }, [activeAccount, data.accounts, data.buildings, data.shareholderReports, data.invoices, data.expenses, data.rooms]);
 
   const seoTeamMembers = useMemo<StaffAccount[]>(() => {
     if (activeAccount.role !== 'seo_leader' || !activeAccount.seoTeamId) {
@@ -2584,10 +2946,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
     }
     const allowedActiveBuildings = activeBuildings.filter((b) =>
-      isUserBuildingShareholder(b, activeAccount.id)
+      isUserBuildingShareholder(b, activeAccount)
     );
     const allowedArchivedBuildings = archivedAll.filter((b) =>
-      isUserBuildingShareholder(b, activeAccount.id)
+      isUserBuildingShareholder(b, activeAccount)
     );
     const allowedSet = new Set(allowedActiveBuildings.map((b) => b.id));
     if (allowedSet.size === 0) {
@@ -2957,10 +3319,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const role: AccountRole = mustPreserveSuperAdmin ? 'super_admin' : account.role;
       const nextIsSuperAdmin = role === 'super_admin' || isPrimaryOwnerTarget;
       const isTenantTarget = role === 'tenant';
-      const cleanPermissions = isTenantTarget
-        ? getDefaultPermissionsForRole('tenant')
+      const isShareholderTarget = isShareholderRole(role);
+      const isIsolatedTarget = isTenantTarget || isShareholderTarget;
+      const cleanPermissions = isIsolatedTarget
+        ? getDefaultPermissionsForRole(role)
         : normalizeAccountPermissions(role, account.permissions);
-      if (!callerIsSuperAdmin && role !== 'super_admin' && !isTenantTarget) {
+      if (!callerIsSuperAdmin && role !== 'super_admin' && !isIsolatedTarget) {
         cleanPermissions.overview.viewProfitAndExpenses =
           role === 'admin'
             ? false
@@ -2981,7 +3345,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ? clampStr(account.seoTeamId.trim(), 128)
             : undefined;
       const resolvedCreatedBy =
-        clampStr((account.createdBy || activeAccountId || '').trim(), 128) || undefined;
+        clampStr((existingTarget?.createdBy || account.createdBy || activeAccountId || '').trim(), 128) || undefined;
 
       const resolvedLinkedBuildingId =
         account.linkedBuildingId ?? existingTarget?.linkedBuildingId;
@@ -2989,6 +3353,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         account.linkedRoomId ?? existingTarget?.linkedRoomId;
       const resolvedLinkedMemberId =
         account.linkedMemberId ?? existingTarget?.linkedMemberId;
+      // Only Admin/Super Admin can toggle delegation flags on shareholder accounts
+      const resolvedCanManageShareholder2 =
+        role === 'shareholder_1'
+          ? isAdminOrSuperAdmin(activeAccount)
+            ? Boolean(account.canManageShareholder2)
+            : Boolean(existingTarget?.canManageShareholder2)
+          : false;
+      const resolvedCanManageSubShareholders =
+        role === 'shareholder'
+          ? isAdminOrSuperAdmin(activeAccount)
+            ? Boolean(account.canManageSubShareholders)
+            : Boolean(existingTarget?.canManageSubShareholders)
+          : false;
 
       const clean: StaffAccount = stripUndefined({
         id: account.id,
@@ -3007,22 +3384,55 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         active: isAccountActive,
         buildingScope: isTenantTarget
           ? 'specific'
-          : nextIsSuperAdmin || role === 'admin' || account.buildingScope !== 'specific'
-            ? 'all'
-            : 'specific',
+          : isShareholderTarget
+            ? 'specific'
+            : nextIsSuperAdmin || role === 'admin' || account.buildingScope !== 'specific'
+              ? 'all'
+              : 'specific',
         allowedBuildingIds: isTenantTarget
           ? resolvedLinkedBuildingId
             ? [resolvedLinkedBuildingId]
             : cleanBuildingIds.slice(0, 1)
-          : cleanBuildingIds,
+          : isShareholderTarget
+            ? []
+            : cleanBuildingIds,
         permissions: cleanPermissions,
         note: clampStr(account.note.trim(), LIMITS.NOTE_MAX),
         createdAt: coerceDateString(account.createdAt, new Date().toISOString().slice(0, 10)),
-        seoTeamId: isTenantTarget ? undefined : resolvedSeoTeamId,
+        seoTeamId: isIsolatedTarget ? undefined : resolvedSeoTeamId,
         createdBy: resolvedCreatedBy,
         linkedBuildingId: resolvedLinkedBuildingId,
         linkedRoomId: resolvedLinkedRoomId,
         linkedMemberId: resolvedLinkedMemberId,
+        bankName: account.bankName ?? existingTarget?.bankName,
+        bankAccountNumber: account.bankAccountNumber ?? existingTarget?.bankAccountNumber,
+        bankAccountHolder: account.bankAccountHolder ?? existingTarget?.bankAccountHolder,
+        canManageShareholder2: resolvedCanManageShareholder2,
+        canManageSubShareholders: resolvedCanManageSubShareholders,
+        paybackSchedule:
+          role === 'shareholder_1'
+            ? (() => {
+                const rawSched =
+                  account.paybackSchedule ??
+                  account.shareholder2Schedule ??
+                  existingTarget?.paybackSchedule ??
+                  existingTarget?.shareholder2Schedule;
+                const norm = normalizeShareholder2Schedule(rawSched);
+                if (!norm) return undefined;
+                const prevPaidLedger =
+                  existingTarget?.paybackSchedule?.payoutLedger ||
+                  existingTarget?.shareholder2Schedule?.payoutLedger ||
+                  norm.payoutLedger;
+                return {
+                  ...norm,
+                  payoutLedger: syncShareholder2PayoutLedger(norm, prevPaidLedger),
+                };
+              })()
+            : undefined,
+        shareholder2Schedule:
+          role === 'shareholder_2'
+            ? existingTarget?.shareholder2Schedule
+            : undefined,
         activeSessionId: account.activeSessionId,
         lastLoginAt: account.lastLoginAt,
         lastDeviceInfo: account.lastDeviceInfo,
@@ -3048,7 +3458,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             ...clean,
             shareholderId: deleteField(),
             isShareholder: deleteField(),
-            ...(isTenantTarget
+            ...(isIsolatedTarget
               ? {
                   seoTeamId: deleteField(),
                   isSeo: deleteField(),
@@ -3490,6 +3900,564 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [activeAccount, beginWrite, endWrite, showToast]
   );
 
+  // Scoped CRUD for Cổ đông 1 & Cổ đông 2 accounts
+  // (Admin/Super Admin OR shareholder with canManageSubShareholders === true OR shareholder_1 with canManageShareholder2 === true for Cổ đông 2)
+  const saveShareholder2Account = useCallback(
+    async (
+      member: {
+        id?: string;
+        role?: 'shareholder_1' | 'shareholder_2';
+        fullName: string;
+        username: string;
+        email: string;
+        phone: string;
+        password: string;
+        status: AccountStatus;
+        note: string;
+        paybackSchedule?: Shareholder2PaybackSchedule;
+        shareholder2Schedule?: Shareholder2PaybackSchedule;
+      },
+      isNew: boolean
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const allowedManagedRoles = getAllowedManagedShareholderRoles(activeAccount);
+      if (allowedManagedRoles.length === 0) {
+        return { ok: false, error: 'Bạn chưa được cấp quyền quản lý tài khoản Cổ đông tuyến dưới.' };
+      }
+      const isAdminCaller = isAdminOrSuperAdmin(activeAccount);
+      const fullName = clampStr(member.fullName.trim(), LIMITS.NAME_MAX);
+      const username = clampStr(member.username.trim().toLowerCase(), 80);
+      const email = clampStr(member.email.trim(), 160);
+      const phone = clampStr(member.phone.trim(), LIMITS.PHONE_MAX);
+      const password = clampStr(member.password.trim(), 64);
+      const note = clampStr(member.note.trim(), LIMITS.NOTE_MAX);
+
+      if (!fullName || !username) {
+        return { ok: false, error: 'Vui lòng nhập đầy đủ họ tên và tên đăng nhập.' };
+      }
+      if (username === SUPER_ADMIN_USERNAME) {
+        return { ok: false, error: 'Tên đăng nhập không hợp lệ.' };
+      }
+
+      const requestedRole: 'shareholder_1' | 'shareholder_2' =
+        member.role === 'shareholder_1' ? 'shareholder_1' : 'shareholder_2';
+      if (!allowedManagedRoles.includes(requestedRole)) {
+        return {
+          ok: false,
+          error: `Bạn chưa được cấp quyền quản lý nhóm ${ACCOUNT_ROLE_META[requestedRole].shortLabel}.`,
+        };
+      }
+
+      const targetId = isNew
+        ? createSafeId(requestedRole === 'shareholder_1' ? 'acc_sh1' : 'acc_sh2')
+        : String(member.id || '').trim();
+      const existingTarget = isNew
+        ? undefined
+        : dataRef.current.accounts.find((a) => a.id === targetId);
+      if (!isNew) {
+        if (
+          !existingTarget ||
+          isSuperAdminAccount(existingTarget) ||
+          !allowedManagedRoles.includes(existingTarget.role as 'shareholder_1' | 'shareholder_2') ||
+          (!isAdminCaller && existingTarget.createdBy !== activeAccount.id)
+        ) {
+          return {
+            ok: false,
+            error: 'Chỉ được phép chỉnh sửa tài khoản Cổ đông thuộc phạm vi quản lý của bạn.',
+          };
+        }
+      }
+
+      const resolvedRole: 'shareholder_1' | 'shareholder_2' = isNew
+        ? requestedRole
+        : (existingTarget?.role === 'shareholder_1' ? 'shareholder_1' : 'shareholder_2');
+      const roleShortLabel = ACCOUNT_ROLE_META[resolvedRole].shortLabel;
+
+      const dup = dataRef.current.accounts.find(
+        (a) =>
+          a.id !== targetId &&
+          ((username && a.username.toLowerCase() === username) ||
+            (email && a.email && a.email.toLowerCase() === email.toLowerCase()))
+      );
+      if (dup) {
+        return { ok: false, error: 'Tên đăng nhập hoặc email đã tồn tại.' };
+      }
+
+      const resolvedPass = password || existingTarget?.password || existingTarget?.accessCode || '';
+      if (!resolvedPass) {
+        return { ok: false, error: 'Vui lòng nhập mật khẩu đăng nhập.' };
+      }
+
+      const isActive = member.status !== 'locked';
+      const clean: StaffAccount = stripUndefined({
+        id: targetId,
+        ownerId: activeAccount.ownerId || DEFAULT_OWNER_ID,
+        fullName,
+        username,
+        email,
+        phone,
+        password: resolvedPass,
+        accessCode: resolvedPass,
+        role: resolvedRole,
+        roleLabel: roleShortLabel,
+        isSuperAdmin: false,
+        status: isActive ? 'active' : 'locked',
+        active: isActive,
+        buildingScope: 'specific',
+        allowedBuildingIds: [],
+        permissions: getDefaultPermissionsForRole(resolvedRole),
+        note,
+        createdAt: coerceDateString(
+          existingTarget?.createdAt,
+          new Date().toISOString().slice(0, 10)
+        ),
+        createdBy: existingTarget?.createdBy || activeAccount.id,
+        canManageShareholder2:
+          resolvedRole === 'shareholder_1' ? Boolean(existingTarget?.canManageShareholder2) : false,
+        canManageSubShareholders: false,
+        paybackSchedule:
+          resolvedRole === 'shareholder_1'
+            ? (() => {
+                const rawSched =
+                  member.paybackSchedule ??
+                  member.shareholder2Schedule ??
+                  existingTarget?.paybackSchedule ??
+                  existingTarget?.shareholder2Schedule;
+                const norm = normalizeShareholder2Schedule(rawSched);
+                if (!norm) return undefined;
+                const prevPaidLedger =
+                  existingTarget?.paybackSchedule?.payoutLedger ||
+                  existingTarget?.shareholder2Schedule?.payoutLedger ||
+                  norm.payoutLedger;
+                return {
+                  ...norm,
+                  payoutLedger: syncShareholder2PayoutLedger(norm, prevPaidLedger),
+                };
+              })()
+            : undefined,
+        shareholder2Schedule:
+          resolvedRole === 'shareholder_2'
+            ? existingTarget?.shareholder2Schedule
+            : undefined,
+        avatarUrl: sanitizeAvatarUrl(existingTarget?.avatarUrl),
+        bankName: existingTarget?.bankName,
+        bankAccountNumber: existingTarget?.bankAccountNumber,
+        bankAccountHolder: existingTarget?.bankAccountHolder,
+        activeSessionId: existingTarget?.activeSessionId,
+        lastLoginAt: existingTarget?.lastLoginAt,
+        lastDeviceInfo: existingTarget?.lastDeviceInfo,
+      });
+
+      setData((prev) => ({
+        ...prev,
+        accounts: isNew
+          ? [clean, ...prev.accounts]
+          : prev.accounts.map((a) => (a.id === clean.id ? clean : a)),
+      }));
+
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.users, clean.id),
+          {
+            ...clean,
+            seoTeamId: deleteField(),
+            isSeo: deleteField(),
+            isSeoLead: deleteField(),
+            seoOnly: deleteField(),
+            seoRole: deleteField(),
+            seoPermissions: deleteField(),
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast(
+          isNew
+            ? `Đã thêm tài khoản ${roleShortLabel}: ${clean.fullName}`
+            : `Đã cập nhật tài khoản ${roleShortLabel}: ${clean.fullName}`
+        );
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const toggleShareholder2Status = useCallback(
+    async (accountId: string, status: AccountStatus): Promise<{ ok: boolean; error?: string }> => {
+      const allowedManagedRoles = getAllowedManagedShareholderRoles(activeAccount);
+      if (allowedManagedRoles.length === 0) {
+        return { ok: false, error: 'Bạn chưa được cấp quyền thao tác trên tài khoản Cổ đông tuyến dưới.' };
+      }
+      const isAdminCaller = isAdminOrSuperAdmin(activeAccount);
+      const target = dataRef.current.accounts.find((a) => a.id === accountId);
+      if (
+        !target ||
+        isSuperAdminAccount(target) ||
+        target.id === activeAccount.id ||
+        !allowedManagedRoles.includes(target.role as 'shareholder_1' | 'shareholder_2') ||
+        (!isAdminCaller && target.createdBy !== activeAccount.id)
+      ) {
+        return { ok: false, error: 'Không tìm thấy tài khoản Cổ đông hợp lệ trong phạm vi của bạn.' };
+      }
+      const roleShortLabel = ACCOUNT_ROLE_META[target.role].shortLabel;
+      const nextActive = status === 'active';
+      setData((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.id === accountId ? { ...a, status, active: nextActive } : a
+        ),
+      }));
+      beginWrite();
+      try {
+        await updateDoc(doc(db, FIRESTORE_COLLECTIONS.users, accountId), {
+          status,
+          active: nextActive,
+          _updatedAt: serverTimestamp(),
+        });
+        endWrite();
+        showToast(
+          status === 'locked'
+            ? `Đã tạm khóa ${roleShortLabel}: ${target.fullName}`
+            : `Đã mở khóa ${roleShortLabel}: ${target.fullName}`
+        );
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const deleteShareholder2Account = useCallback(
+    async (accountId: string): Promise<{ ok: boolean; error?: string }> => {
+      const allowedManagedRoles = getAllowedManagedShareholderRoles(activeAccount);
+      if (allowedManagedRoles.length === 0) {
+        return { ok: false, error: 'Bạn chưa được cấp quyền xóa tài khoản Cổ đông tuyến dưới.' };
+      }
+      const isAdminCaller = isAdminOrSuperAdmin(activeAccount);
+      const target = dataRef.current.accounts.find((a) => a.id === accountId);
+      if (
+        !target ||
+        isSuperAdminAccount(target) ||
+        target.id === activeAccount.id ||
+        !allowedManagedRoles.includes(target.role as 'shareholder_1' | 'shareholder_2') ||
+        (!isAdminCaller && target.createdBy !== activeAccount.id)
+      ) {
+        return { ok: false, error: 'Không tìm thấy tài khoản Cổ đông hợp lệ trong phạm vi của bạn.' };
+      }
+      const roleShortLabel = ACCOUNT_ROLE_META[target.role].shortLabel;
+      setData((prev) => ({
+        ...prev,
+        accounts: prev.accounts.filter((a) => a.id !== accountId),
+      }));
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.users, accountId));
+        endWrite();
+        showToast(`Đã xóa tài khoản ${roleShortLabel}: ${target.fullName}`);
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  // Admin Capital Project CRUD & Online Capital Registration Review
+  const saveCapitalProject = useCallback(
+    async (
+      project: Omit<CapitalProject, 'id' | 'ownerId' | 'createdAt'> & { id?: string }
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return { ok: false, error: 'Chỉ Admin mới có quyền tạo hoặc chỉnh sửa dự án góp vốn.' };
+      }
+      const isNew = !project.id;
+      const id = project.id || createSafeId('proj');
+      const existing = capitalProjects.find((p) => p.id === id);
+      const clean: CapitalProject = stripUndefined({
+        id,
+        ownerId: activeAccount.ownerId || DEFAULT_OWNER_ID,
+        name: clampStr(project.name.trim(), LIMITS.NAME_MAX),
+        location: clampStr(project.location.trim(), 200),
+        imageUrl: project.imageUrl?.trim() ? project.imageUrl.trim() : undefined,
+        totalTargetCapital: Math.max(0, Math.round(Number(project.totalTargetCapital) || 0)),
+        raisedAmount: Math.max(0, Math.round(Number(project.raisedAmount) || 0)),
+        deadline: project.deadline || '',
+        expectedReturnNote: clampStr(project.expectedReturnNote.trim(), 300),
+        description: project.description?.trim()
+          ? clampStr(project.description.trim(), LIMITS.NOTE_MAX)
+          : undefined,
+        bankName: clampStr(project.bankName.trim(), 120),
+        bankAccountNumber: clampStr(project.bankAccountNumber.trim(), 60),
+        bankAccountHolder: clampStr(project.bankAccountHolder.trim(), 120),
+        linkedBuildingId: project.linkedBuildingId?.trim() || undefined,
+        active: project.active !== false,
+        createdAt: existing?.createdAt || new Date().toISOString(),
+        createdBy: existing?.createdBy || activeAccount.id,
+      });
+      if (!clean.name || clean.totalTargetCapital <= 0) {
+        return { ok: false, error: 'Vui lòng nhập tên dự án và tổng vốn đầu tư dự kiến hợp lệ.' };
+      }
+      beginWrite();
+      try {
+        await setDoc(
+          doc(db, FIRESTORE_COLLECTIONS.capital_projects, id),
+          {
+            ...clean,
+            _updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+        endWrite();
+        showToast(isNew ? `Đã tạo dự án: ${clean.name}` : `Đã cập nhật dự án: ${clean.name}`);
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, capitalProjects, beginWrite, endWrite, showToast]
+  );
+
+  const toggleCapitalProjectActive = useCallback(
+    async (projectId: string, active: boolean): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return { ok: false, error: 'Chỉ Admin mới có quyền bật/tắt dự án.' };
+      }
+      beginWrite();
+      try {
+        await updateDoc(doc(db, FIRESTORE_COLLECTIONS.capital_projects, projectId), {
+          active,
+          _updatedAt: serverTimestamp(),
+        });
+        endWrite();
+        showToast(active ? 'Đã mở lại dự án gọi vốn' : 'Đã tạm đóng dự án gọi vốn');
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const deleteCapitalProject = useCallback(
+    async (projectId: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return { ok: false, error: 'Chỉ Admin mới có quyền xóa dự án.' };
+      }
+      beginWrite();
+      try {
+        await deleteDoc(doc(db, FIRESTORE_COLLECTIONS.capital_projects, projectId));
+        endWrite();
+        showToast('Đã xóa dự án gọi vốn');
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, beginWrite, endWrite, showToast]
+  );
+
+  const submitCapitalRegistration = useCallback(
+    async (input: {
+      projectId: string;
+      amount: number;
+      payoutFrequencyNote?: string;
+      note?: string;
+    }): Promise<{ ok: boolean; registration?: CapitalRegistration; error?: string }> => {
+      if (!isShareholderRoleAccount(activeAccount) && !isAdminOrSuperAdmin(activeAccount)) {
+        return { ok: false, error: 'Chỉ tài khoản Cổ đông mới có thể đăng ký góp vốn online.' };
+      }
+      const project = capitalProjects.find((p) => p.id === input.projectId && p.active);
+      if (!project) {
+        return { ok: false, error: 'Dự án không còn mở nhận vốn.' };
+      }
+      const amount = Math.max(0, Math.round(Number(input.amount) || 0));
+      if (amount <= 0) {
+        return { ok: false, error: 'Vui lòng nhập số tiền góp vốn hợp lệ.' };
+      }
+      const id = createSafeId('capreg');
+      const shortCode = id.slice(-5).toUpperCase();
+      const safeUser = (activeAccount.username || 'CD').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const safeProj = project.name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .replace(/[^a-zA-Z0-9 ]/g, '')
+        .trim()
+        .toUpperCase()
+        .slice(0, 20);
+      const transferContent = `GV ${safeProj || 'ZINHOME'} ${safeUser} ${shortCode}`.trim();
+
+      const reg: CapitalRegistration = stripUndefined({
+        id,
+        ownerId: activeAccount.ownerId || DEFAULT_OWNER_ID,
+        projectId: project.id,
+        projectName: project.name,
+        userId: activeAccount.id,
+        fullName: activeAccount.fullName,
+        username: activeAccount.username,
+        amount,
+        payoutFrequencyNote: input.payoutFrequencyNote?.trim() || undefined,
+        note: input.note?.trim() ? clampStr(input.note.trim(), LIMITS.NOTE_MAX) : undefined,
+        transferContent,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      });
+
+      beginWrite();
+      try {
+        await setDoc(doc(db, FIRESTORE_COLLECTIONS.capital_registrations, id), {
+          ...reg,
+          _updatedAt: serverTimestamp(),
+        });
+        endWrite();
+        showToast('Đã gửi đăng ký góp vốn — Chờ Admin duyệt');
+        return { ok: true, registration: reg };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, capitalProjects, beginWrite, endWrite, showToast]
+  );
+
+  const approveCapitalRegistration = useCallback(
+    async (
+      registrationId: string,
+      reviewNote?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return { ok: false, error: 'Chỉ Admin mới có quyền duyệt đăng ký góp vốn.' };
+      }
+      const reg = allCapitalRegistrations.find((r) => r.id === registrationId);
+      if (!reg) return { ok: false, error: 'Không tìm thấy yêu cầu đăng ký góp vốn.' };
+      if (reg.status !== 'pending') {
+        return { ok: false, error: 'Yêu cầu này đã được xử lý trước đó.' };
+      }
+
+      const project = capitalProjects.find((p) => p.id === reg.projectId);
+      beginWrite();
+      try {
+        await updateDoc(doc(db, FIRESTORE_COLLECTIONS.capital_registrations, reg.id), stripUndefined({
+          status: 'approved',
+          reviewedAt: new Date().toISOString(),
+          reviewedBy: activeAccount.fullName || activeAccount.username,
+          reviewNote: reviewNote?.trim() || undefined,
+          _updatedAt: serverTimestamp(),
+        }));
+
+        if (project) {
+          const nextRaised = Math.max(0, project.raisedAmount + reg.amount);
+          await updateDoc(doc(db, FIRESTORE_COLLECTIONS.capital_projects, project.id), {
+            raisedAmount: nextRaised,
+            _updatedAt: serverTimestamp(),
+          });
+
+          if (project.linkedBuildingId) {
+            const targetBld = dataRef.current.buildings.find(
+              (b) => b.id === project.linkedBuildingId
+            );
+            if (targetBld) {
+              const existingList = [...(targetBld.shareholders || [])];
+              const idx = existingList.findIndex((s) => s.userId === reg.userId);
+              const nextSum =
+                existingList.reduce((acc, s) => acc + Math.max(0, Number(s.contributedAmount) || 0), 0) +
+                reg.amount;
+              const nextTotalCapital = Math.max(
+                Math.max(0, Number(targetBld.totalCapital) || 0),
+                nextSum
+              );
+              const curMk = buildCurrentMonthKey();
+              const startMk = curMk >= DEFAULT_MIN_REPORT_MONTH ? curMk : DEFAULT_MIN_REPORT_MONTH;
+              if (idx >= 0) {
+                const prev = existingList[idx];
+                existingList[idx] = {
+                  ...prev,
+                  contributedAmount: Math.max(0, Number(prev.contributedAmount) || 0) + reg.amount,
+                };
+              } else {
+                existingList.push({
+                  id: createSafeId('sh'),
+                  userId: reg.userId,
+                  fullName: reg.fullName || reg.username || 'Cổ đông',
+                  username: reg.username || '',
+                  contributedAmount: reg.amount,
+                  percentage: calculateShareholderPercentage(reg.amount, nextTotalCapital),
+                  startMonth: startMk,
+                  note: `Góp vốn online: ${reg.projectName} (${reg.transferContent})`,
+                  addedAt: new Date().toISOString(),
+                });
+              }
+              const recomputed = existingList.map((s) => ({
+                ...s,
+                percentage: calculateShareholderPercentage(s.contributedAmount, nextTotalCapital),
+              }));
+              const shUserIds = Array.from(new Set(recomputed.map((s) => s.userId).filter(Boolean)));
+              await setDoc(
+                doc(db, FIRESTORE_COLLECTIONS.buildings, targetBld.id),
+                stripUndefined({
+                  totalCapital: nextTotalCapital,
+                  shareholders: recomputed,
+                  shareholderUserIds: shUserIds,
+                  _updatedAt: serverTimestamp(),
+                }),
+                { merge: true }
+              );
+            }
+          }
+        }
+        endWrite();
+        showToast(`Đã duyệt khoản góp vốn ${formatVND(reg.amount)} của ${reg.fullName}`);
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, allCapitalRegistrations, capitalProjects, beginWrite, endWrite, showToast]
+  );
+
+  const rejectCapitalRegistration = useCallback(
+    async (
+      registrationId: string,
+      reviewNote?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (!isAdminOrSuperAdmin(activeAccount)) {
+        return { ok: false, error: 'Chỉ Admin mới có quyền từ chối đăng ký góp vốn.' };
+      }
+      const reg = allCapitalRegistrations.find((r) => r.id === registrationId);
+      if (!reg) return { ok: false, error: 'Không tìm thấy yêu cầu đăng ký góp vốn.' };
+      if (reg.status !== 'pending') {
+        return { ok: false, error: 'Yêu cầu này đã được xử lý trước đó.' };
+      }
+      beginWrite();
+      try {
+        await updateDoc(doc(db, FIRESTORE_COLLECTIONS.capital_registrations, reg.id), stripUndefined({
+          status: 'rejected',
+          reviewedAt: new Date().toISOString(),
+          reviewedBy: activeAccount.fullName || activeAccount.username,
+          reviewNote: reviewNote?.trim() || undefined,
+          _updatedAt: serverTimestamp(),
+        }));
+        endWrite();
+        showToast(`Đã từ chối khoản góp vốn của ${reg.fullName}`);
+        return { ok: true };
+      } catch (err) {
+        endWrite(err);
+        return { ok: false, error: formatFirestoreErrorMessage(err) };
+      }
+    },
+    [activeAccount, allCapitalRegistrations, beginWrite, endWrite, showToast]
+  );
+
   const updateMyAccountProfile = useCallback(
     async (input: {
       fullName: string;
@@ -3750,7 +4718,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
                 (r) => r.buildingId === targetBuilding.id && r.monthKey === mk
               );
             const st = getBuildingPeriodLockStatus(targetBuilding, mk, hasDocs);
-            return !st.isBeforeEffectiveMonth && !st.isPeriodLocked;
+            if (st.isBeforeEffectiveMonth || st.isPeriodLocked) return false;
+            if (st.isFutureUnstarted && !hasDocs) return false;
+            return true;
           })
         )
       );
@@ -4513,7 +5483,17 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         defaultBillingDay: normalizeBillingDay(
           building.defaultBillingDay ?? existingBuilding?.defaultBillingDay ?? 5
         ),
+        handoverDate: normalizeHandoverDate(
+          building.handoverDate !== undefined
+            ? building.handoverDate
+            : existingBuilding?.handoverDate
+        ),
         effectiveFromMonth:
+          normalizeHandoverDate(
+            building.handoverDate !== undefined
+              ? building.handoverDate
+              : existingBuilding?.handoverDate
+          )?.slice(0, 7) ??
           normalizeMonthKey(building.effectiveFromMonth) ??
           normalizeMonthKey(existingBuilding?.effectiveFromMonth) ??
           DEFAULT_MIN_REPORT_MONTH,
@@ -4740,6 +5720,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             prevCyclesSig !== nextCyclesSig ||
             (existingBuilding.leaseStart || '') !== (clean.leaseStart || '') ||
             (existingBuilding.leaseEnd || '') !== (clean.leaseEnd || '') ||
+            (existingBuilding.handoverDate || '') !== (clean.handoverDate || '') ||
             (existingBuilding.effectiveFromMonth || '') !== (clean.effectiveFromMonth || '') ||
             Number(existingBuilding.masterRent || 0) !== Number(clean.masterRent || 0)
           ) {
@@ -8788,17 +9769,29 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (!target) return false;
 
       const cleanCapital = Math.max(0, Math.round(Number(totalCapital) || 0));
-      const seenUserIds = new Set<string>();
+      const seenEntryIds = new Set<string>();
       const cleanShareholders: BuildingShareholder[] = [];
-      for (const item of shareholders) {
-        const userId = clampStr(String(item.userId || '').trim(), 128);
-        if (!userId || seenUserIds.has(userId)) continue;
-        seenUserIds.add(userId);
+      for (let idx = 0; idx < shareholders.length; idx++) {
+        const item = shareholders[idx];
+        if (!item || typeof item !== 'object') continue;
+        const legacyShId = clampStr(String(item.shareholderId || '').trim(), 128);
+        const rawUserId = clampStr(String(item.userId || legacyShId || '').trim(), 128);
+        const rawEntryId = clampStr(
+          String(item.id || legacyShId || (rawUserId ? `sh_${rawUserId}` : `sh_idx_${idx}`)).trim(),
+          128
+        );
+        let entryId = rawEntryId || `sh_idx_${idx}`;
+        if (seenEntryIds.has(entryId)) {
+          entryId = `${entryId}_${idx}`;
+        }
+        seenEntryIds.add(entryId);
+        const userId = rawUserId || `unlinked_${entryId}`;
         const contributedAmount = Math.max(0, Math.round(Number(item.contributedAmount) || 0));
         cleanShareholders.push(
           stripUndefined({
-            id: clampStr(String(item.id || `sh_${userId}`).trim(), 128),
+            id: entryId,
             userId,
+            shareholderId: legacyShId || undefined,
             fullName: clampStr(
               String(item.fullName || item.username || 'Cổ đông').trim(),
               LIMITS.NAME_MAX
@@ -8820,7 +9813,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           })
         );
       }
-      const shareholderUserIds = Array.from(new Set(cleanShareholders.map((s) => s.userId)));
+      const shareholderUserIds = Array.from(new Set(cleanShareholders.map((s) => s.userId).filter(Boolean)));
 
       const patchPayload = stripUndefined({
         totalCapital: cleanCapital,
@@ -9724,132 +10717,116 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     syncExistingTenantAccounts,
   ]);
 
-  // One-time safe cleanup: remove accidental binding between `hieu.nc` and `Thạch Xuân Nhật (@nhat.tx)`
+  // Auto-rewrite disabled to prevent accidentally collapsing or colliding shareholder userIds
+  useEffect(() => {
+    repairedHieuNhatLinkRef.current = true;
+  }, []);
+
+  // Safe, idempotent Admin-only sync: repairs ONLY blank/unlinked/orphaned userId or drifted username
+  // when resolveShareholderUserAccount finds a single unambiguous StaffAccount. Never cross-matches.
   useEffect(() => {
     if (
-      repairedHieuNhatLinkRef.current ||
+      syncedShareholderLinksRef.current ||
       !isAuthenticated ||
       !accountResolved ||
       loadingData ||
       isCloudEmpty ||
-      cloudStatus !== 'connected'
+      cloudStatus !== 'connected' ||
+      !isAdminOrSuperAdmin(activeAccount) ||
+      data.accounts.length === 0 ||
+      data.buildings.length === 0
     ) {
       return;
     }
-    if (!isAdminOrSuperAdmin(activeAccount)) return;
 
-    const hieuAcc = data.accounts.find(
-      (a) => a.username.trim().toLowerCase() === 'hieu.nc'
-    );
-    if (!hieuAcc) {
-      repairedHieuNhatLinkRef.current = true;
-      return;
+    syncedShareholderLinksRef.current = true;
+    const validAccountIds = new Set(data.accounts.map((a) => a.id));
+    const patches: Array<{
+      buildingId: string;
+      nextShareholders: BuildingShareholder[];
+      nextUserIds: string[];
+    }> = [];
+
+    for (const b of data.buildings) {
+      const currentList = b.shareholders || [];
+      if (currentList.length === 0) continue;
+      let changed = false;
+
+      const nextShareholders = currentList.map((sh) => {
+        const matched = resolveShareholderUserAccount(sh, data.accounts);
+        if (!matched) return sh;
+
+        const currentUid = String(sh.userId || '').trim();
+        const isCurrentUidValid =
+          Boolean(currentUid) &&
+          !currentUid.startsWith('unlinked_') &&
+          validAccountIds.has(currentUid);
+        // Never overwrite a valid link pointing to a different real account
+        if (isCurrentUidValid && currentUid !== matched.id) {
+          return sh;
+        }
+
+        const expectedUsername = String(matched.username || '').trim().toLowerCase();
+        const currentUsername = String(sh.username || '').trim().toLowerCase();
+        const needsUidFix = currentUid !== matched.id;
+        const needsUsernameFix = Boolean(expectedUsername) && currentUsername !== expectedUsername;
+
+        if (!needsUidFix && !needsUsernameFix) {
+          return sh;
+        }
+
+        changed = true;
+        return stripUndefined({
+          ...sh,
+          userId: matched.id,
+          username: expectedUsername || sh.username,
+        });
+      });
+
+      if (!changed) continue;
+      const nextUserIds = Array.from(
+        new Set(nextShareholders.map((s) => String(s.userId || '').trim()).filter(Boolean))
+      );
+      const existingUserIds = Array.isArray(b.shareholderUserIds) ? b.shareholderUserIds : [];
+      const userIdsChanged =
+        nextUserIds.length !== existingUserIds.length ||
+        nextUserIds.some((id) => !existingUserIds.includes(id));
+
+      if (changed || userIdsChanged) {
+        patches.push({ buildingId: b.id, nextShareholders, nextUserIds });
+      }
     }
-    const nhatAcc = data.accounts.find(
-      (a) =>
-        a.id !== hieuAcc.id &&
-        !isSuperAdminAccount(a) &&
-        a.username.trim().toLowerCase() === 'nhat.tx'
-    );
 
-    const foldText = (val: string) =>
-      val
-        .trim()
-        .toLowerCase()
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .replace(/đ/g, 'd');
+    if (patches.length === 0) return;
 
-    const affectedBuildings = data.buildings.filter((b) =>
-      (b.shareholders || []).some(
-        (sh) =>
-          sh.userId === hieuAcc.id &&
-          (sh.username.trim().toLowerCase() === 'nhat.tx' ||
-            foldText(sh.fullName || '').includes('thach xuan nhat'))
-      )
-    );
-
-    repairedHieuNhatLinkRef.current = true;
-    if (affectedBuildings.length === 0) return;
+    setData((prev) => ({
+      ...prev,
+      buildings: prev.buildings.map((b) => {
+        const patch = patches.find((p) => p.buildingId === b.id);
+        if (!patch) return b;
+        return {
+          ...b,
+          shareholders: patch.nextShareholders,
+          shareholderUserIds: patch.nextUserIds,
+        };
+      }),
+    }));
 
     void (async () => {
-      const removedBuildingIds = new Set<string>();
-      for (const b of affectedBuildings) {
-        removedBuildingIds.add(b.id);
-        const nextShareholders = (b.shareholders || []).map((sh) => {
-          const isMismatch =
-            sh.userId === hieuAcc.id &&
-            (sh.username.trim().toLowerCase() === 'nhat.tx' ||
-              foldText(sh.fullName || '').includes('thach xuan nhat'));
-          if (!isMismatch) return sh;
-          return nhatAcc
-            ? {
-                ...sh,
-                userId: nhatAcc.id,
-                fullName: nhatAcc.fullName || sh.fullName,
-                username: nhatAcc.username || sh.username,
-              }
-            : {
-                ...sh,
-                userId: `unlinked_${sh.id}`,
-              };
-        });
-        const nextShareholderUserIds = Array.from(
-          new Set(nextShareholders.map((s) => s.userId).filter(Boolean))
-        );
-        setData((prev) => ({
-          ...prev,
-          buildings: prev.buildings.map((item) =>
-            item.id === b.id
-              ? {
-                  ...item,
-                  shareholders: nextShareholders,
-                  shareholderUserIds: nextShareholderUserIds,
-                }
-              : item
-          ),
-        }));
+      for (const patch of patches) {
         try {
           await setDoc(
-            doc(db, FIRESTORE_COLLECTIONS.buildings, b.id),
+            doc(db, FIRESTORE_COLLECTIONS.buildings, patch.buildingId),
             stripUndefined({
-              shareholders: nextShareholders,
-              shareholderUserIds: nextShareholderUserIds,
-              _updatedAt: serverTimestamp(),
+              shareholders: patch.nextShareholders,
+              shareholderUserIds: patch.nextUserIds,
             }),
             { merge: true }
           );
-        } catch {
-          // Ignore transient network errors; next admin save can retry via "Gỡ liên kết"
+        } catch (err) {
+          console.error('[Zin Home] sync shareholder links error:', err);
         }
       }
-
-      const nextAllowedIds = (hieuAcc.allowedBuildingIds || []).filter(
-        (id) => !removedBuildingIds.has(id)
-      );
-      if (nextAllowedIds.length !== (hieuAcc.allowedBuildingIds || []).length) {
-        setData((prev) => ({
-          ...prev,
-          accounts: prev.accounts.map((a) =>
-            a.id === hieuAcc.id ? { ...a, allowedBuildingIds: nextAllowedIds } : a
-          ),
-        }));
-      }
-      try {
-        await setDoc(
-          doc(db, FIRESTORE_COLLECTIONS.users, hieuAcc.id),
-          {
-            allowedBuildingIds: nextAllowedIds,
-            shareholderId: deleteField(),
-            isShareholder: deleteField(),
-            _updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        );
-      } catch {
-        // Ignore transient network errors
-      }
-      showToast('Đã gỡ liên kết nhầm Thạch Xuân Nhật (@nhat.tx) khỏi tài khoản hieu.nc');
     })();
   }, [
     isAuthenticated,
@@ -9860,7 +10837,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     activeAccount,
     data.accounts,
     data.buildings,
-    showToast,
   ]);
 
 
@@ -11322,6 +12298,21 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         deleteMaintenanceReportsBatch,
         syncExistingTenantAccounts,
         mergeDuplicateTenantAccounts,
+        myShareholderContributions,
+        myShareholderPayoutHistory,
+        capitalProjects,
+        capitalRegistrations,
+        capitalCloudError,
+        saveCapitalProject,
+        toggleCapitalProjectActive,
+        deleteCapitalProject,
+        submitCapitalRegistration,
+        approveCapitalRegistration,
+        rejectCapitalRegistration,
+        managedShareholder2Accounts,
+        saveShareholder2Account,
+        toggleShareholder2Status,
+        deleteShareholder2Account,
       }}
     >
       {children}

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   Check,
   Copy,
   Eye,
@@ -35,9 +36,12 @@ import {
   TENANT_DEFAULT_PASSWORD,
   createSafeId,
   detectDuplicateTenantGroups,
+  formatVND,
   getDefaultPermissionsForRole,
+  getUserCapitalSummary,
   isAdminOrSuperAdmin,
   isSeoRestrictedAccount,
+  isShareholderRoleAccount,
   isSuperAdminAccount,
   isTenantAccount,
   normalizeAccountPermissions,
@@ -52,6 +56,7 @@ import { useConfirmDelete } from '../components/ConfirmDeleteModal';
 import { UserAvatar } from '../components/UserAvatar';
 import { AvatarUploadField } from '../components/AvatarUploadField';
 import { ViewModeIconToggle } from '../components/ViewModeIconToggle';
+import { Shareholder2ScheduleEditor } from '../components/Shareholder2ScheduleEditor';
 
 const ADMIN_ROLE_OPTIONS: AccountRole[] = [
   'admin',
@@ -59,6 +64,9 @@ const ADMIN_ROLE_OPTIONS: AccountRole[] = [
   'accountant',
   'staff',
   'seo_leader',
+  'shareholder',
+  'shareholder_1',
+  'shareholder_2',
 ];
 
 const SUPER_ADMIN_ROLE_OPTIONS: AccountRole[] = [
@@ -306,7 +314,44 @@ export function AccountsPage() {
     await deleteAccount(acc.id);
   };
 
+  const capitalSummaryByAccountId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getUserCapitalSummary>>();
+    for (const acc of accounts) {
+      if (isShareholderRoleAccount(acc)) {
+        map.set(acc.id, getUserCapitalSummary(allBuildings, acc, accounts));
+      }
+    }
+    return map;
+  }, [accounts, allBuildings]);
+
+  const getShareholderScopeInfo = (acc: StaffAccount): { text: string; title: string } => {
+    const summary =
+      capitalSummaryByAccountId.get(acc.id) || getUserCapitalSummary(allBuildings, acc, accounts);
+    if (summary.buildingCount === 0) {
+      return { text: 'Chưa gán tòa nhà nào', title: 'Chưa gán tòa nhà nào' };
+    }
+    const uniqueNames = Array.from(
+      new Set(
+        summary.items
+          .map((item) => item.buildingName.replace('Zin Home — ', '').trim())
+          .filter(Boolean)
+      )
+    );
+    if (uniqueNames.length === 0) {
+      const label = `${summary.buildingCount} tòa`;
+      return { text: label, title: label };
+    }
+    const fullLabel = `${summary.buildingCount} tòa (${uniqueNames.join(', ')})`;
+    if (uniqueNames.length > 3) {
+      return { text: `${summary.buildingCount} tòa`, title: fullLabel };
+    }
+    return { text: fullLabel, title: fullLabel };
+  };
+
   const getScopeSummary = (acc: StaffAccount) => {
+    if (isShareholderRoleAccount(acc)) {
+      return getShareholderScopeInfo(acc).text;
+    }
     if (isAdminOrSuperAdmin(acc) || acc.buildingScope === 'all') {
       return 'Tất cả tòa nhà';
     }
@@ -318,6 +363,13 @@ export function AccountsPage() {
       .filter((name): name is string => Boolean(name));
     if (names.length === 0) return `${acc.allowedBuildingIds.length} tòa nhà`;
     return names.join(', ');
+  };
+
+  const getScopeTitle = (acc: StaffAccount) => {
+    if (isShareholderRoleAccount(acc)) {
+      return getShareholderScopeInfo(acc).title;
+    }
+    return getScopeSummary(acc);
   };
 
   const getPermSummaryList = (acc: StaffAccount): string[] => {
@@ -628,10 +680,14 @@ export function AccountsPage() {
             const canDelete = !isCurrent && !isPrimaryOwner && !isLastActiveAdmin;
             const permSummary = getPermSummaryList(acc);
             const permCount = permSummary.length;
-            const scopeText =
+            const rawScopeText = getScopeSummary(acc);
+            const rawScopeTitle = getScopeTitle(acc);
+            const roomPrefix =
               isTenantAccount(acc) && acc.linkedRoomId && roomByIdMap.get(acc.linkedRoomId)
-                ? `P.${roomByIdMap.get(acc.linkedRoomId)?.code} · ${getScopeSummary(acc)}`
-                : getScopeSummary(acc);
+                ? `P.${roomByIdMap.get(acc.linkedRoomId)?.code} · `
+                : '';
+            const scopeText = `${roomPrefix}${rawScopeText}`;
+            const scopeTitle = `${roomPrefix}${rawScopeTitle}`;
             const isTenant = isTenantAccount(acc);
             const isActive = acc.status === 'active';
 
@@ -716,8 +772,8 @@ export function AccountsPage() {
 
                   {/* Single clean Role · Scope strip */}
                   <div
-                    className="w-full min-w-0 rounded-lg px-2 py-1 text-[11px] leading-snug truncate bg-[#F0FDFA]"
-                    title={`${roleMeta.label} · ${scopeText}`}
+                    className="w-full min-w-0 rounded-lg px-2 py-1 text-[11px] leading-snug bg-[#F0FDFA] line-clamp-2 break-words"
+                    title={`${roleMeta.label} · ${scopeTitle}`}
                   >
                     <span className="font-semibold text-[#0B8A93]">
                       {roleMeta.label}
@@ -862,10 +918,14 @@ export function AccountsPage() {
                   const canDelete = !isCurrent && !isPrimaryOwner && !isLastActiveAdmin;
                   const permSummary = getPermSummaryList(acc);
                   const permCount = permSummary.length;
-                  const scopeText =
+                  const rawScopeText = getScopeSummary(acc);
+                  const rawScopeTitle = getScopeTitle(acc);
+                  const roomPrefix =
                     isTenantAccount(acc) && acc.linkedRoomId && roomByIdMap.get(acc.linkedRoomId)
-                      ? `Phòng ${roomByIdMap.get(acc.linkedRoomId)?.code} · ${getScopeSummary(acc)}`
-                      : getScopeSummary(acc);
+                      ? `Phòng ${roomByIdMap.get(acc.linkedRoomId)?.code} · `
+                      : '';
+                  const scopeText = `${roomPrefix}${rawScopeText}`;
+                  const scopeTitle = `${roomPrefix}${rawScopeTitle}`;
                   const isTenant = isTenantAccount(acc);
 
                   return (
@@ -940,14 +1000,14 @@ export function AccountsPage() {
                       </td>
 
                       <td className="border border-[#D9EFF1] px-2.5 py-2 align-middle">
-                        <div className="flex items-center gap-1.5 min-w-[180px] max-w-[300px]">
+                        <div className="flex items-center gap-1.5 min-w-[180px] max-w-[340px]">
                           <span
                             className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 ${roleMeta.badgeClass}`}
                           >
                             {roleMeta.label}
                           </span>
                           <span className="text-slate-400 shrink-0">·</span>
-                          <span className="text-[#0F292E] font-medium truncate" title={scopeText}>
+                          <span className="text-[#0F292E] font-medium truncate min-w-0" title={scopeTitle}>
                             {scopeText}
                           </span>
                         </div>
@@ -1173,6 +1233,10 @@ function AccountEditorModal({
         nextRole === 'seo_leader'
           ? prev.seoTeamId || createSafeId('team')
           : undefined,
+      canManageShareholder2:
+        nextRole === 'shareholder_1' ? Boolean(prev.canManageShareholder2) : false,
+      canManageSubShareholders:
+        nextRole === 'shareholder' ? Boolean(prev.canManageSubShareholders) : false,
       permissions: (() => {
         const nextPerms = getDefaultPermissionsForRole(nextRole);
         if (!isCurrentUserSuperAdmin && nextRole !== 'super_admin') {
@@ -1206,6 +1270,18 @@ function AccountEditorModal({
     });
   };
 
+  const isShareholderLockedRole =
+    form.role === 'shareholder' ||
+    form.role === 'shareholder_1' ||
+    form.role === 'shareholder_2';
+
+  const capitalSummary = useMemo(
+    () =>
+      isNew
+        ? { buildingCount: 0, totalContributedAmount: 0, items: [] }
+        : getUserCapitalSummary(allBuildings, form, existingAccounts),
+    [isNew, allBuildings, form, existingAccounts]
+  );
   const isSeoLockedRole =
     form.role === 'seo_leader' || form.role === 'seo' || form.role === 'viewer';
   const isSeoOnlyEffective = isSeoRestrictedAccount(
@@ -1646,7 +1722,139 @@ function AccountEditorModal({
                   </div>
                 )}
 
-                {/* Building Access Scope */}
+                {isShareholderLockedRole && (
+                  <div className="rounded-xl border border-[#0FA9B3]/40 bg-[#E6F7F8]/60 px-3.5 py-3 space-y-2.5 text-xs">
+                    <p className="text-[#0F292E] leading-relaxed">
+                      <strong>Cô lập Cổng Cổ đông:</strong> Tài khoản{' '}
+                      <strong>{ACCOUNT_ROLE_META[form.role].shortLabel}</strong> chỉ truy cập Cổng Cổ đông (Báo cáo Góp vốn, Dự án mới, Tài khoản của tôi), ẩn toàn bộ menu quản trị nội bộ và không xem được dữ liệu của cổ đông khác.
+                    </p>
+                    {form.role === 'shareholder' && (
+                      <label className="flex items-start gap-2.5 pt-2 border-t border-[#B2E5E8] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(form.canManageSubShareholders)}
+                          onChange={(e) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              canManageSubShareholders: e.target.checked,
+                            }))
+                          }
+                          className="mt-0.5 rounded border-[#0FA9B3] text-[#0FA9B3] focus:ring-[#0FA9B3]"
+                        />
+                        <span>
+                          <strong className="text-[#0B8A93] block">
+                            Được quản lý Cổ đông 1 & Cổ đông 2
+                          </strong>
+                          <span className="text-[11px] text-slate-600">
+                            Chỉ Admin mới bật/tắt được. Cho phép thêm, sửa, khóa và quản lý các tài khoản Cổ đông 1 và Cổ đông 2 thuộc phạm vi được cấp.
+                          </span>
+                        </span>
+                      </label>
+                    )}
+                    {form.role === 'shareholder_1' && (
+                      <div className="space-y-2.5 pt-2 border-t border-[#B2E5E8]">
+                        <Shareholder2ScheduleEditor
+                          value={form.paybackSchedule ?? form.shareholder2Schedule}
+                          onChange={(nextSchedule) =>
+                            setForm((prev) => ({
+                              ...prev,
+                              paybackSchedule: nextSchedule,
+                            }))
+                          }
+                        />
+                        <label className="flex items-start gap-2.5 pt-2 border-t border-[#B2E5E8]/80 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(form.canManageShareholder2)}
+                            onChange={(e) =>
+                              setForm((prev) => ({
+                                ...prev,
+                                canManageShareholder2: e.target.checked,
+                              }))
+                            }
+                            className="mt-0.5 rounded border-[#0FA9B3] text-[#0FA9B3] focus:ring-[#0FA9B3]"
+                          />
+                          <span>
+                            <strong className="text-[#0B8A93] block">
+                              Được quản lý tài khoản Cổ đông 2
+                            </strong>
+                            <span className="text-[11px] text-slate-600">
+                              Chỉ Admin mới bật/tắt được. Cho phép thêm, sửa, khóa, đổi mật khẩu và xóa các tài khoản Cổ đông 2 do người này quản lý.
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+                    )}
+                    {form.role === 'shareholder_2' && (
+                      <div className="pt-2 border-t border-[#B2E5E8]">
+                        <div className="rounded-xl border border-dashed border-[#B2E5E8] bg-white/80 px-3 py-2.5 text-[11px] text-slate-500">
+                          Tạm thời chưa cấu hình lãi và lộ trình hoàn vốn riêng cho <strong className="text-slate-700">Cổ đông 2</strong>. Phần này sẽ được thiết lập sau.
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!isNew && (isShareholderLockedRole || capitalSummary.items.length > 0) && (
+                  <div className="rounded-xl border border-[#D9EFF1] bg-white px-3.5 py-3 space-y-2.5 text-xs min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Building2 className="w-3.5 h-3.5 text-[#0FA9B3] shrink-0" />
+                        <span className="font-bold text-[#0F292E] truncate">
+                          Vốn góp đã liên kết
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-md bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] font-semibold text-[11px] tabular-nums shrink-0">
+                          {capitalSummary.buildingCount} tòa nhà
+                        </span>
+                      </div>
+                      {capitalSummary.items.length > 0 && (
+                        <div className="text-right tabular-nums shrink-0">
+                          <span className="text-[11px] text-slate-500 mr-1">Tổng vốn góp:</span>
+                          <span className="font-bold text-[#0B8A93]">
+                            {formatVND(capitalSummary.totalContributedAmount)}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {capitalSummary.items.length === 0 ? (
+                      <p className="text-[11px] text-[#92400E] bg-[#FEF3C7]/60 border border-[#F59E0B]/35 rounded-lg px-2.5 py-2">
+                        Chưa có khoản góp vốn nào khớp với tài khoản này.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-[#EEF6F7] border border-[#E6F0F1] rounded-lg overflow-hidden">
+                        {capitalSummary.items.map((item) => {
+                          const shortName = item.buildingName.replace('Zin Home — ', '');
+                          const pctLabel = item.percentage.toLocaleString('vi-VN', {
+                            minimumFractionDigits: item.percentage % 1 === 0 ? 0 : 1,
+                            maximumFractionDigits: 2,
+                          });
+                          return (
+                            <div
+                              key={item.entryId}
+                              className="flex items-center justify-between gap-2 px-2.5 py-2 bg-[#F8FCFC] min-w-0"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <span className="font-semibold text-[#0F292E] truncate block">
+                                  {shortName}
+                                </span>
+                                <span className="text-[10px] text-slate-500 tabular-nums">
+                                  Tỷ lệ: {pctLabel}%
+                                </span>
+                              </div>
+                              <span className="font-bold text-[#0F292E] tabular-nums shrink-0">
+                                {formatVND(item.contributedAmount)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Building Access Scope (hidden for shareholder portal roles) */}
+                {!isShareholderLockedRole && (
                 <div className="rounded-xl border border-[#D9EFF1] bg-[#F4FAFB] p-3.5 space-y-3">
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <span className="text-xs font-bold text-[#0F292E]">
@@ -1728,12 +1936,13 @@ function AccountEditorModal({
                     </div>
                   )}
                 </div>
+                )}
               </>
             )}
           </div>
 
           {/* Section 3: Granular Per-Menu & Action Permissions */}
-          {!isTenantRole && (
+          {!isTenantRole && !isShareholderLockedRole && (
           <div className="space-y-3.5 pt-4 border-t border-[#D9EFF1]">
             <div className="space-y-2">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">

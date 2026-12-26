@@ -25,6 +25,7 @@ import {
   PieChart,
   Plus,
   Receipt,
+  Rocket,
   RotateCcw,
   Rows3,
   Save,
@@ -40,6 +41,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { useConfirmDelete } from '../components/ConfirmDeleteModal';
 import { ArchivedBuildingReportModal } from '../components/ArchivedBuildingReportModal';
+import { AdminCapitalProjectsModal } from '../components/AdminCapitalProjectsModal';
 import { getBuildingMonthCashflowSummary } from '../lib/cashflowLedger';
 import {
   ACCOUNT_ROLE_META,
@@ -67,7 +69,9 @@ import {
   isShareholderActiveInMonth,
   isSuperAdminAccount,
   isTenantAccount,
+  matchShareholderToUser,
   normalizeMonthKey,
+  resolveShareholderUserAccount,
   sumShareholderCashflowEntries,
   sumShareholderExpenses,
 } from '../types';
@@ -445,10 +449,16 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     saveShareholderMonthlyReport,
     toggleShareholderPayout,
     unlockBuildingPeriodsEarly,
+    capitalRegistrations,
     showToast,
   } = useStore();
   const { requestDelete, requestConfirm } = useConfirmDelete();
   const [unlockingEarly, setUnlockingEarly] = useState(false);
+  const [showProjectsModal, setShowProjectsModal] = useState(false);
+  const pendingCapitalRegCount = useMemo(
+    () => capitalRegistrations.filter((r) => r.status === 'pending').length,
+    [capitalRegistrations]
+  );
 
   const initialNav = useMemo(() => loadPersistedNavState(), []);
   const [lifecycleTab, setLifecycleTab] = useState<'active' | 'archived'>('active');
@@ -950,7 +960,12 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
         bRooms,
         shareholderReports
       );
-      if (ledger.isBeforeEffectiveMonth || ledger.isPeriodLocked || mKey < effFrom) {
+      if (
+        ledger.isBeforeEffectiveMonth ||
+        ledger.isPeriodLocked ||
+        ledger.isFutureWithoutActivity ||
+        mKey < effFrom
+      ) {
         const emptyRev = {
           roomRentTotal: 0,
           electricityTotal: 0,
@@ -972,8 +987,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           activeRoomsCount: 0,
           hasRealCashActivity: false,
           isBeforeEffectiveMonth: ledger.isBeforeEffectiveMonth || mKey < effFrom,
-          isPeriodLocked: ledger.isPeriodLocked,
-          lockedLabel: ledger.lockedLabel,
+          isPeriodLocked: ledger.isPeriodLocked || ledger.isFutureWithoutActivity,
+          lockedLabel: ledger.lockedLabel || 'Chưa tới kỳ',
           unlockDisplayVi: ledger.unlockDisplayVi,
           effectiveFromMonth: effFrom,
           estimated: {
@@ -1493,15 +1508,18 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
         const bCapital = Math.max(0, Number(b.totalCapital) || 0);
         const bPayouts = snap.report?.payouts || {};
         for (const sh of b.shareholders || []) {
-          if (!sh.userId) continue;
+          const linkedAcc = resolveShareholderUserAccount(sh, accounts);
+          const rowKey =
+            linkedAcc?.id ||
+            String(sh.userId || sh.shareholderId || '').trim() ||
+            `unlinked_${sh.id}`;
           const shPct =
             bCapital > 0 ? calculateShareholderPercentage(sh.contributedAmount, bCapital) : 0;
           const bActive = !bBlocked && isShareholderActiveInMonth(sh, selectedMonth);
           const bShare = bActive ? Math.round((snap.netProfit * shPct) / 100) : 0;
-          const payout = bPayouts[sh.id] || bPayouts[sh.userId];
+          const payout = bPayouts[sh.id] || bPayouts[rowKey] || bPayouts[sh.userId];
           const isPaid = payout?.status === 'paid';
-          const linkedAcc = accountById.get(sh.userId);
-          const existing = map.get(sh.userId);
+          const existing = map.get(rowKey);
           if (existing) {
             existing.contributedAmount += Math.max(0, Number(sh.contributedAmount) || 0);
             existing.shareAmount += bShare;
@@ -1513,8 +1531,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
               }
             }
           } else {
-            map.set(sh.userId, {
-              userId: sh.userId,
+            map.set(rowKey, {
+              userId: rowKey,
               fullName: linkedAcc?.fullName || sh.fullName || sh.username || 'Cổ đông',
               username: linkedAcc?.username || sh.username || '',
               contributedAmount: Math.max(0, Number(sh.contributedAmount) || 0),
@@ -1576,7 +1594,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     shareholderBuildings,
     computeBuildingMonthFinancials,
     selectedMonth,
-    accountById,
+    accounts,
     savedTotalCapital,
     shareholdersWithPct,
     activeBuildingSnapshot,
@@ -1732,15 +1750,16 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     for (const b of shareholderBuildings) {
       const seenInBuilding = new Set<string>();
       for (const sh of b.shareholders || []) {
-        if (!sh.userId || seenInBuilding.has(sh.userId)) continue;
-        seenInBuilding.add(sh.userId);
-        const existing = map.get(sh.userId);
+        const acc = resolveShareholderUserAccount(sh, accounts);
+        const resolvedId = acc?.id || String(sh.userId || sh.shareholderId || '').trim();
+        if (!resolvedId || seenInBuilding.has(resolvedId)) continue;
+        seenInBuilding.add(resolvedId);
+        const existing = map.get(resolvedId);
         if (existing) {
           existing.buildingCount += 1;
         } else {
-          const acc = accountById.get(sh.userId);
-          map.set(sh.userId, {
-            userId: sh.userId,
+          map.set(resolvedId, {
+            userId: resolvedId,
             fullName: acc?.fullName || sh.fullName || sh.username || 'Cổ đông',
             username: acc?.username || sh.username || '',
             buildingCount: 1,
@@ -1752,7 +1771,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       if (b.buildingCount !== a.buildingCount) return b.buildingCount - a.buildingCount;
       return a.fullName.localeCompare(b.fullName, 'vi');
     });
-  }, [isSuperAdmin, shareholderBuildings, accountById]);
+  }, [isSuperAdmin, shareholderBuildings, accounts]);
 
   const effectivePortfolioUserId = useMemo(() => {
     if (!isSuperAdmin) return activeAccount.id;
@@ -1770,13 +1789,15 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
     for (const b of shareholderBuildings) {
       const seen = new Set<string>();
       for (const sh of b.shareholders || []) {
-        if (!sh.userId || seen.has(sh.userId)) continue;
-        seen.add(sh.userId);
-        counts.set(sh.userId, (counts.get(sh.userId) || 0) + 1);
+        const acc = isSuperAdmin ? resolveShareholderUserAccount(sh, accounts) : undefined;
+        const resolvedId = acc?.id || String(sh.userId || sh.shareholderId || '').trim();
+        if (!resolvedId || seen.has(resolvedId)) continue;
+        seen.add(resolvedId);
+        counts.set(resolvedId, (counts.get(resolvedId) || 0) + 1);
       }
     }
     return counts;
-  }, [shareholderBuildings]);
+  }, [shareholderBuildings, isSuperAdmin, accounts]);
 
   // Shared per-shareholder aggregation across strictly whitelist-scoped shareholderBuildings
   const buildShareholderPortfolio = useCallback(
@@ -1793,8 +1814,17 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       let matchedFullName = '';
       let matchedUsername = '';
 
+      const targetUserObj =
+        accountById.get(targetUserId) ||
+        (targetUserId === activeAccount.id ? activeAccount : undefined);
+      const allowAllUsers = isSuperAdmin ? accounts : undefined;
+
       for (const b of shareholderBuildings) {
-        const sh = (b.shareholders || []).find((s) => s.userId === targetUserId);
+        const sh = (b.shareholders || []).find((s) =>
+          targetUserObj
+            ? matchShareholderToUser(s, targetUserObj, { allUsers: allowAllUsers })
+            : s.userId === targetUserId || (s.shareholderId && s.shareholderId === targetUserId)
+        );
         if (!sh) continue;
         if (!matchedFullName && sh.fullName) matchedFullName = sh.fullName;
         if (!matchedUsername && sh.username) matchedUsername = sh.username;
@@ -1934,8 +1964,8 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
       isExpensesDirty,
       portfolioInvestors,
       accountById,
-      activeAccount.id,
-      activeAccount.fullName,
+      accounts,
+      activeAccount,
     ]
   );
 
@@ -2033,14 +2063,21 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
 
   const getShareholderMemberships = useCallback(
     (userId: string) => {
+      const targetUserObj =
+        accountById.get(userId) || (userId === activeAccount.id ? activeAccount : undefined);
+      const allowAllUsers = isSuperAdmin ? accounts : undefined;
       const list: Array<{ building: Building; entry: BuildingShareholder }> = [];
       for (const b of shareholderBuildings) {
-        const entry = (b.shareholders || []).find((s) => s.userId === userId);
+        const entry = (b.shareholders || []).find((s) =>
+          targetUserObj
+            ? matchShareholderToUser(s, targetUserObj, { allUsers: allowAllUsers })
+            : s.userId === userId || (s.shareholderId && s.shareholderId === userId)
+        );
         if (entry) list.push({ building: b, entry });
       }
       return list;
     },
-    [shareholderBuildings]
+    [shareholderBuildings, accountById, activeAccount, isSuperAdmin, accounts]
   );
 
   const handleStartEditShareholder = (sh: BuildingShareholder) => {
@@ -2432,7 +2469,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
               const roi = s?.roiPercent ?? null;
               const isLoss = cumProfit < 0;
               const ownRow = !isSuperAdmin
-                ? s?.shareholders?.find((sh) => sh.userId === activeAccount.id)
+                ? s?.shareholders?.find((sh) => matchShareholderToUser(sh, activeAccount))
                 : undefined;
 
               return (
@@ -2909,7 +2946,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             {isSuperAdmin ? (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200/90 text-amber-800 text-xs font-semibold shrink-0">
                 <Crown className="w-3.5 h-3.5 text-[#F59E0B]" />
-                <span>Super Admin</span>
+                <span>Quản trị viên</span>
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-xs font-semibold shrink-0">
@@ -2943,7 +2980,7 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                   {isSuperAdmin && detailLinkedAccount && (
                     <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-semibold">
                       {detailIsSuper
-                        ? 'Super Admin'
+                        ? 'Quản trị viên'
                         : ACCOUNT_ROLE_META[detailLinkedAccount.role]?.shortLabel ||
                           detailLinkedAccount.role}
                     </span>
@@ -3746,10 +3783,26 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             </button>
           </div>
 
+          {canManageShareholders && (
+            <button
+              type="button"
+              onClick={() => setShowProjectsModal(true)}
+              className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0FA9B3] hover:bg-[#0B8A93] text-white text-xs font-semibold shadow-xs transition-colors whitespace-nowrap"
+            >
+              <Rocket className="w-3.5 h-3.5" />
+              <span>Dự án & Duyệt góp vốn</span>
+              {pendingCapitalRegCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#F59E0B] text-white text-[10px] font-bold inline-flex items-center justify-center tabular-nums">
+                  {pendingCapitalRegCount}
+                </span>
+              )}
+            </button>
+          )}
+
           {isSuperAdmin ? (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200/90 text-amber-800 text-xs font-semibold">
               <Crown className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span>Toàn quyền Super Admin</span>
+              <span>Toàn quyền quản trị</span>
             </span>
           ) : canManageShareholders ? (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#E6F7F8] border border-[#B2E5E8] text-[#0B8A93] text-xs font-semibold">
@@ -3764,6 +3817,11 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
           )}
         </div>
       </header>
+
+      <AdminCapitalProjectsModal
+        open={showProjectsModal}
+        onClose={() => setShowProjectsModal(false)}
+      />
 
       {/* Optional Cloud Error Banner for shareholder_reports */}
       {shareholderCloudError && (
@@ -5093,8 +5151,10 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
             {shareholderViewMode === 'card' && (
               <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 min-w-0">
                 {profitRows.map((row) => {
-                  const linkedAccount = accountById.get(row.userId);
-                  const isMe = row.userId === activeAccount.id;
+                  const linkedAccount =
+                    accountById.get(row.userId) || resolveShareholderUserAccount(row, accounts);
+                  const isMe =
+                    row.userId === activeAccount.id || linkedAccount?.id === activeAccount.id;
                   const memberships = isAllBuildingsMode
                     ? getShareholderMemberships(row.userId)
                     : [];
@@ -5513,8 +5573,10 @@ export function ShareholdersPage({ onBackOverview }: ShareholdersPageProps) {
                     </thead>
                     <tbody className="text-[#0F292E]">
                       {profitRows.map((row, idx) => {
-                        const linkedAccount = accountById.get(row.userId);
-                        const isMe = row.userId === activeAccount.id;
+                        const linkedAccount =
+                          accountById.get(row.userId) || resolveShareholderUserAccount(row, accounts);
+                        const isMe =
+                          row.userId === activeAccount.id || linkedAccount?.id === activeAccount.id;
                         const canMutateRow = canManageShareholders && !isAllBuildingsMode;
                         const isEditing = canMutateRow && editingShareholderId === row.id;
                         const linkedIsSuper = linkedAccount

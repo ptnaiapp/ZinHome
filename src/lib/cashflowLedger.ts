@@ -1263,10 +1263,16 @@ export interface BuildingMonthCashflowSummary {
   isBeforeEffectiveMonth: boolean;
   /** True when monthKey is a future uncreated period before unlock day (default 25th of previous month) */
   isPeriodLocked: boolean;
+  /** True when today is before the period start date AND no real revenue/expense activity exists yet */
+  isFutureWithoutActivity: boolean;
   isEarlyUnlocked: boolean;
   unlockDisplayVi: string;
   lockedLabel: string;
   effectiveFromMonth: string;
+  periodStartIso: string;
+  periodEndIso: string;
+  periodLabelVi: string;
+  isFirstHandoverMonth: boolean;
   rowCount: number;
 }
 
@@ -1280,15 +1286,54 @@ export function getBuildingMonthCashflowSummary(
 ): BuildingMonthCashflowSummary {
   const effectiveFromMonth = getBuildingEffectiveFromMonth(building);
   const isValidMonthKey = /^\d{4}-\d{2}$/.test(monthKey);
-  const hasRecordedDocs = isValidMonthKey
-    ? expenses.some((e) => e.buildingId === building.id && getLedgerMonthKey(e) === monthKey) ||
-      invoices.some((inv) => inv.buildingId === building.id && inv.monthKey === monthKey) ||
-      reports.some((r) => r.buildingId === building.id && r.monthKey === monthKey)
+  const isOverriddenExpenseDoc = (e: Expense) =>
+    Boolean(
+      e.overrideRent ||
+        e.overrideRoomRent ||
+        e.overrideElectricity ||
+        e.overrideServiceFee ||
+        e.overrideParkingFee ||
+        e.overrideWaterFee
+    );
+  const hasRealRecordedDocs = isValidMonthKey
+    ? expenses.some((e) => {
+        if (e.buildingId !== building.id || getLedgerMonthKey(e) !== monthKey) return false;
+        const src = getLedgerSourceType(e);
+        if (
+          src === 'master_rent_auto' ||
+          src === 'room_rent_auto' ||
+          src === 'electricity_auto' ||
+          src === 'service_fee_auto' ||
+          src === 'parking_fee_auto' ||
+          src === 'water_fee_auto'
+        ) {
+          return isOverriddenExpenseDoc(e);
+        }
+        return (Math.round(Number(e.amount) || 0) > 0) || src === 'maintenance' || src === 'manual';
+      }) ||
+      invoices.some(
+        (inv) =>
+          inv.buildingId === building.id &&
+          inv.monthKey === monthKey &&
+          (inv.isPaid ||
+            inv.paymentStatus === 'paid' ||
+            Math.round(Number(inv.paidAmount) || 0) > 0 ||
+            Math.round(Number(inv.totalAmount) || 0) > 0)
+      ) ||
+      reports.some(
+        (r) =>
+          r.buildingId === building.id &&
+          r.monthKey === monthKey &&
+          (Object.values(r.payouts || {}).some((p) => p?.status === 'paid') ||
+            (Array.isArray(r.entries) && r.entries.some((ce) => (Number(ce.amount) || 0) > 0)))
+      )
     : false;
-  const lockStatus = getBuildingPeriodLockStatus(building, monthKey, hasRecordedDocs);
+  const lockStatus = getBuildingPeriodLockStatus(building, monthKey, hasRealRecordedDocs);
   if (isValidMonthKey && (lockStatus.isBeforeEffectiveMonth || lockStatus.isPeriodLocked)) {
     const reasonNote = lockStatus.isBeforeEffectiveMonth
-      ? `Chưa đến kỳ thu (áp dụng từ ${formatMonthKeyVi(effectiveFromMonth)})`
+      ? lockStatus.handoverDate
+        ? `Chưa đến ngày nhận bàn giao (${lockStatus.lockedLabel})`
+        : `Chưa đến kỳ thu (áp dụng từ ${formatMonthKeyVi(effectiveFromMonth)})`
       : lockStatus.lockedLabel;
     return {
       buildingId: building.id,
@@ -1414,10 +1459,15 @@ export function getBuildingMonthCashflowSummary(
       paidInInvoicesTotal: 0,
       isBeforeEffectiveMonth: lockStatus.isBeforeEffectiveMonth,
       isPeriodLocked: lockStatus.isPeriodLocked,
+      isFutureWithoutActivity: lockStatus.isFutureUnstarted && !hasRealRecordedDocs,
       isEarlyUnlocked: lockStatus.isEarlyUnlocked,
       unlockDisplayVi: lockStatus.unlockDisplayVi,
       lockedLabel: lockStatus.lockedLabel,
       effectiveFromMonth,
+      periodStartIso: lockStatus.periodStartIso,
+      periodEndIso: lockStatus.periodEndIso,
+      periodLabelVi: lockStatus.periodLabelVi,
+      isFirstHandoverMonth: lockStatus.isFirstHandoverMonth,
       rowCount: 0,
     };
   }
@@ -1604,6 +1654,67 @@ export function getBuildingMonthCashflowSummary(
     actualNonRentExpenseTotal > 0 ||
     hasAnyOverriddenAuto;
 
+  // Guard against fake future profit/loss when a future period is unlocked early
+  // (or visited before its start date) without any real recorded revenue/expense activity.
+  const isFutureWithoutActivity =
+    isValidMonthKey && lockStatus.isFutureUnstarted && !hasRecordedActivityInMonth && !hasRealRecordedDocs;
+
+  if (isFutureWithoutActivity) {
+    return {
+      buildingId: building.id,
+      monthKey,
+      autoRoomRent,
+      autoElectricity,
+      autoServiceFee,
+      autoParkingFee,
+      autoWaterFee,
+      autoMasterRent: {
+        ...autoMasterRent,
+        effectiveAmount: 0,
+        entry: autoMasterRent.entry ? { ...autoMasterRent.entry, amount: 0 } : null,
+      },
+      electricityBillManual,
+      propertyManagementFeeManual,
+      manualIncomeRows,
+      maintenanceAutoRows,
+      manualExpenseRows,
+      allRows,
+      totalIncome: 0,
+      manualIncomeTotal: 0,
+      autoRoomRentAmount: 0,
+      autoElectricityAmount: 0,
+      autoServiceFeeAmount: 0,
+      autoParkingFeeAmount: 0,
+      autoWaterFeeAmount: 0,
+      totalExpense: 0,
+      autoMasterRentAmount: 0,
+      electricityBillAmount: 0,
+      propertyManagementFeeAmount: 0,
+      maintenanceTotal: 0,
+      manualExpenseTotal: 0,
+      netProfit: 0,
+      expenseByShareholderKey: createEmptyShareholderExpenses(),
+      extraIncomeForShareholders: 0,
+      actualNonRentExpenseTotal: 0,
+      hasRecordedActivityInMonth: false,
+      paidInInvoicesTotal: 0,
+      isBeforeEffectiveMonth: false,
+      isPeriodLocked: false,
+      isFutureWithoutActivity: true,
+      isEarlyUnlocked: lockStatus.isEarlyUnlocked,
+      unlockDisplayVi: lockStatus.unlockDisplayVi,
+      lockedLabel: lockStatus.periodStartIso
+        ? `Chưa tới kỳ (bắt đầu ${lockStatus.periodLabelVi.split(' – ')[0]})`
+        : 'Chưa tới kỳ',
+      effectiveFromMonth,
+      periodStartIso: lockStatus.periodStartIso,
+      periodEndIso: lockStatus.periodEndIso,
+      periodLabelVi: lockStatus.periodLabelVi,
+      isFirstHandoverMonth: lockStatus.isFirstHandoverMonth,
+      rowCount: allRows.length,
+    };
+  }
+
   return {
     buildingId: building.id,
     monthKey,
@@ -1640,10 +1751,15 @@ export function getBuildingMonthCashflowSummary(
     paidInInvoicesTotal,
     isBeforeEffectiveMonth: false,
     isPeriodLocked: false,
+    isFutureWithoutActivity: false,
     isEarlyUnlocked: lockStatus.isEarlyUnlocked,
     unlockDisplayVi: lockStatus.unlockDisplayVi,
     lockedLabel: '',
     effectiveFromMonth,
+    periodStartIso: lockStatus.periodStartIso,
+    periodEndIso: lockStatus.periodEndIso,
+    periodLabelVi: lockStatus.periodLabelVi,
+    isFirstHandoverMonth: lockStatus.isFirstHandoverMonth,
     rowCount: allRows.length,
   };
 }

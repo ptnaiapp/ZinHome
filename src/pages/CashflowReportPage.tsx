@@ -276,8 +276,8 @@ export function CashflowReportPage() {
           maintenanceAmount: s.maintenanceTotal,
           rows: s.allRows,
           isBeforeEffectiveMonth: s.isBeforeEffectiveMonth,
-          isPeriodLocked: s.isPeriodLocked,
-          lockedLabel: s.lockedLabel,
+          isPeriodLocked: s.isPeriodLocked || s.isFutureWithoutActivity,
+          lockedLabel: s.lockedLabel || (s.isFutureWithoutActivity ? 'Chưa tới kỳ' : ''),
           unlockDisplayVi: s.unlockDisplayVi,
           effectiveFromMonth: s.effectiveFromMonth,
         };
@@ -307,7 +307,7 @@ export function CashflowReportPage() {
           rooms,
           shareholderReports
         );
-        if (s.isBeforeEffectiveMonth || s.isPeriodLocked) continue;
+        if (s.isBeforeEffectiveMonth || s.isPeriodLocked || s.isFutureWithoutActivity) continue;
         totalIncome += s.totalIncome;
         totalExpense += s.totalExpense;
         autoElecAmount += s.autoElectricityAmount;
@@ -418,8 +418,8 @@ export function CashflowReportPage() {
         maintenanceAmount: s.maintenanceTotal,
         rows: s.allRows,
         isBeforeEffectiveMonth: s.isBeforeEffectiveMonth,
-        isPeriodLocked: s.isPeriodLocked,
-        lockedLabel: s.lockedLabel,
+        isPeriodLocked: s.isPeriodLocked || s.isFutureWithoutActivity,
+        lockedLabel: s.lockedLabel || (s.isFutureWithoutActivity ? 'Chưa tới kỳ' : ''),
         unlockDisplayVi: s.unlockDisplayVi,
         effectiveFromMonth: s.effectiveFromMonth,
       };
@@ -448,7 +448,7 @@ export function CashflowReportPage() {
         rooms,
         shareholderReports
       );
-      if (s.isBeforeEffectiveMonth || s.isPeriodLocked) continue;
+      if (s.isBeforeEffectiveMonth || s.isPeriodLocked || s.isFutureWithoutActivity) continue;
       totalIncome += s.totalIncome;
       totalExpense += s.totalExpense;
       autoElecAmount += s.autoElectricityAmount;
